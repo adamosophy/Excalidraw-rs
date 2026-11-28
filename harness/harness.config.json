@@ -1,0 +1,8 @@
+{
+  "static": "python harness/gha_gate.py static",
+  "unit": "python harness/gha_gate.py unit",
+  "unit_count_pattern": "TESTS_PASSED=(\\d+)",
+  "required_checks": "ci",
+  "protected_paths": "MISSION.md,PRD.md,FACTORY.md,FACTORY_RULES.md,engineering.md,.github/workflows/**,harness/**,.factory/**,factory/**,.claude/settings.json,.ignore",
+  "description": "Ordinary project checks dispatch and verify GitHub Actions CI (rustfmt, clippy, cargo test, trunk wasm build, Playwright E2E) via gh with zero local Rust compilation."
+}

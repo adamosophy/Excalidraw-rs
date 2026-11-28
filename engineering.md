@@ -1,0 +1,22 @@
+# Engineering Conventions — Excalidraw-rs
+
+## Architecture & Rust Standards
+- **Workspace crates:** Keep domain logic strictly separated from browser bindings:
+  - `excalidraw-math`, `excalidraw-model`, `excalidraw-rough`, `excalidraw-engine` must have **zero** dependencies on `wasm-bindgen`, `web-sys`, `js-sys`, or `leptos`, and must pass `cargo test --workspace` on Linux x86_64.
+  - `excalidraw-render`, `excalidraw-io`, and `excalidraw-app` implement browser traits over `web-sys` / Canvas2D / `IndexedDB` / **Leptos CSR**.
+- **Type safety:** Use phantom-typed coordinate spaces (`Point2D<SceneSpace>` vs `Point2D<ViewportSpace>`), newtype IDs (`ElementId`, `GroupId`, `FrameId`, `FileId`), and exhaustive enum matching.
+- **No panics in WASM:** Never call `.unwrap()` or `.expect()` in production crate paths (`#![deny(clippy::unwrap_used)]` or explicit `Result`/graceful fallback). Every user interaction path must be panic-free.
+- **Pure-Rust rendering & geometry:** Never shell out to JS Excalidraw or RoughJS libraries.
+- **Determinism:** Procedural rough drawing must be deterministically seeded by `Element.seed`.
+
+## Build, CI & GitHub Pages
+- **GitHub Actions is the sole Rust/WASM compiler and test runner.** Do not attempt to install or compile with `cargo`/`rustc`/`trunk` inside the local factory container if not present; push commits to your branch and use `python harness/ci.py` (which watches/validates `.github/workflows/ci.yml` via `gh`).
+- **CI gates (`.github/workflows/ci.yml`):**
+  1. `cargo fmt --all -- --check`
+  2. `cargo clippy --workspace --all-targets -- -D warnings`
+  3. `cargo test --workspace`
+  4. `trunk build --release` (targeting `wasm32-unknown-unknown`)
+  5. Playwright Chromium E2E tests against `dist/`
+- **GitHub Pages:** `Trunk.toml` and `index.html` must work cleanly under both root (`/`) and repository subpath (`/<repo>/`) via `--public-url`.
+
+See [factory workflow policy](factory/WORKFLOW_POLICY.md) for factory-specific shared-workflow requirements.
