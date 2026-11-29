@@ -19,3 +19,6 @@ harness/.results/
 *.pem
 secrets.json
 credentials.json
+session.md
+.opencode/
+

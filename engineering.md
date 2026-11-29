@@ -19,4 +19,10 @@
   5. Playwright Chromium E2E tests against `dist/`
 - **GitHub Pages:** `Trunk.toml` and `index.html` must work cleanly under both root (`/`) and repository subpath (`/<repo>/`) via `--public-url`.
 
-See [factory workflow policy](factory/WORKFLOW_POLICY.md) for factory-specific shared-workflow requirements.
+## Upstream Reference & Parity Synchronization
+- **Specification reference:** Upstream `excalidraw/excalidraw` source (`packages/` and `dev-docs/docs/`, also mounted locally at `/root/excalidraw-upstream` in the factory environment) serves strictly as behavioral, mathematical, and `.excalidraw` v2/v1 schema reference.
+- **No syntax porting or JS wrapping:** Study upstream intent, then design idiomatic Rust crates/Leptos modules under `UPSTREAM.md` and `MISSION.md`.
+- **Watermark advancement:** PRs resolving `upstream-sync` issues must update `docs/upstream-baseline.json` to the synced upstream commit SHA.
+
+See [factory workflow policy](factory/WORKFLOW_POLICY.md) and [upstream synchronization contract](UPSTREAM.md) for full rules.
+
