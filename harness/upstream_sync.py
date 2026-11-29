@@ -23,13 +23,14 @@ CRATE_HINTS = [
     ("packages/common/", "crates/excalidraw-model, crates/excalidraw-io"),
     ("packages/utils/", "crates/excalidraw-io"),
     ("packages/excalidraw/", "crates/excalidraw-render, crates/excalidraw-io, crates/excalidraw-app"),
+    ("excalidraw-app/collab/", "crates/excalidraw-sync, crates/excalidraw-app"),
     ("excalidraw-app/", "crates/excalidraw-app"),
     ("dev-docs/docs/", "PRD.md / architectural reference"),
 ]
 
 OUT_OF_SCOPE_KEYWORDS = (
-    "collab",
     "firebase",
+    "socket.io",
     "excalidraw+",
     "plus/",
     "text-to-diagram",
@@ -207,7 +208,7 @@ Area: upstream-sync
 ## Architectural Mandate (`UPSTREAM.md` & `MISSION.md`)
 Re-engineer relevant behavioral, geometric, schema, or UX improvements idiomatically in Rust/Leptos.
 - **Do NOT** port TypeScript/React syntax literally or wrap JS/RoughJS packages.
-- Skip/exclude collaboration, Firebase, accounts, SaaS billing, or AI generator changes per `MISSION.md`.
+- Translate collaboration UX updates onto our P2P stack (`Loro` + `Willow25` + `Iroh` + `LadybugDB`), and skip Firebase/Socket.io SaaS plumbing, accounts, billing, or AI generator changes per `MISSION.md`.
 - Refer to upstream commits via GitHub or `/root/excalidraw-upstream` (pulling latest `{branch}` if stale).
 
 ## Target Rust Crates

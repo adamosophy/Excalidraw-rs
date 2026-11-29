@@ -16,7 +16,6 @@
     "dev-docs/docs/"
   ],
   "ignored_path_prefixes": [
-    "excalidraw-app/collab/",
     "firebase-project/",
     "packages/excalidraw/locales/",
     "crowdin.yml"

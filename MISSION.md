@@ -1,17 +1,17 @@
 # Mission
 
-**Derived from:** PRD.md
-**Last reconciled with it:** 2026-11-28
+**Derived from:** PRD.md and `docs/adr/`
+**Last reconciled with them:** 2026-11-29
 
 ## What Excalidraw-rs is
-Excalidraw-rs is a full, ground-up Rust re-engineering of the Excalidraw virtual hand-drawn whiteboard, built on **Leptos (CSR / `wasm32-unknown-unknown`)** and deployed as a static WebAssembly application to **GitHub Pages**. Every geometric, procedural drawing, scene management, undo/redo, and file-format subsystem is designed idiomatically in Rust from first principles rather than ported syntactically from JavaScript.
+Excalidraw-rs is a full, ground-up Rust re-engineering of the Excalidraw virtual hand-drawn whiteboard, built on **Leptos (CSR / `wasm32-unknown-unknown`)** and deployed as a static WebAssembly application to **GitHub Pages**, paired with serverless peer-to-peer live collaboration (**Loro** CRDT, **Willow25/Meadowcap**, **Iroh**), native community pinner/archiver daemons (`excalidraw-pinner`), and an embedded **LadybugDB** collaborative operational memory.
 
-The application runs entirely client-side in the browser with local persistence (`IndexedDB` / `localStorage`) and file import/export (`.excalidraw`, `.excalidrawlib`, SVG, PNG). All Rust compilation, unit/property testing, Trunk WASM bundling, and headless Chromium Playwright verification execute in **GitHub Actions**.
+Every geometric, procedural drawing, scene management, undo/redo, file-format, peer-sync, and operational-memory subsystem is designed idiomatically in Rust from first principles rather than ported syntactically from JavaScript.
 
 ## Who it is for
-- Engineers, architects, designers, and technical writers creating hand-drawn diagrams, flowcharts, wireframes, and sketches in the browser with local-first privacy and `.excalidraw` file interoperability.
+- Engineers, architects, designers, and teams diagramming complex ideas together in the browser with local-first privacy, lossless `.excalidraw` file interoperability, and serverless peer-to-peer collaboration.
 
-Excalidraw-rs is not a React/JavaScript wrapper around upstream `@excalidraw/excalidraw`, and it is not a hosted SaaS collaboration backend.
+Excalidraw-rs is not a React/JavaScript wrapper around `@excalidraw/excalidraw`, and it does not depend on a centralized proprietary SaaS collaboration backend.
 
 ## Core capabilities (in scope)
 **Idiomatic Rust Geometry, Rough Engine & Scene Model**
@@ -22,19 +22,27 @@ Excalidraw-rs is not a React/JavaScript wrapper around upstream `@excalidraw/exc
 - Multi-element selection, 8-handle resize, rotation, smart alignment & spacing snap guides, grouping/ungrouping, z-order layering, copy/paste/duplicate, style clipboard, and event-sourced multi-step Undo/Redo.
 - Full workspace UI: floating toolbar with tool lock, context-sensitive Properties Inspector, Zoom & Undo/Redo controls, Shape Library drawer, Find-on-Canvas, Context Menu, Keyboard Shortcuts modal, Light/Dark theme, Zen mode, and View-only mode.
 
+**Serverless P2P Social Collaboration & Community Pinners**
+- Multi-user live scene convergence (`LoroDoc`: `LoroMap`, `LoroTree`, `LoroText`, local-origin undo filtering) and 60fps ephemeral awareness (`EphemeralStore`: live cursors, laser trails, active selections, follow-mode viewport bounds).
+- Capability-based decentralized permissions and subspace sync (`willow25` + Meadowcap) over `iroh` browser WASM transport (WebSocket relay fallback + `iroh-webrtc-transport` direct DataChannels), enabling capability-composed Leptos UI panels, live shared shape libraries, and anchored comments/reactions without central user accounts.
+- Distinct native `iroh-willow` daemon peers (`crates/excalidraw-pinner`) acting as self-hostable community pinners and archivers for persistent board availability and asynchronous catch-up.
+
+**Collaborative Operational Knowledge Graph (LadybugDB)**
+- Embedded **LadybugDB** (MIT license: `@ladybugdb/wasm-core` Web Worker with browser persistence in `excalidraw-app` + native `lbug` crate in `excalidraw-pinner`), updated deterministically from synced peer drawing and interaction events.
+- Step-by-step contextual proposals surfaced naturally while drawing, plus automatic context orientation for late-arriving collaborators without forcing manual log reading or interrupting active peers.
+
 **Interoperability & Local Persistence**
 - Lossless `.excalidraw` v2 JSON and `.excalidrawlib` import/export, SVG & PNG export (with optional embedded scene metadata), clipboard PNG/SVG/JSON support, and automatic `IndexedDB` / `localStorage` persistence.
 
 ## Out of scope -- the factory must never build this
-**Backend Services & Accounts**
-- Real-time multiplayer collaboration servers, WebSocket/WebRTC rooms, presence cursors, or backend sync endpoints.
-- User authentication, user accounts, cloud document storage, or server-side databases.
-- Server-side rendering (SSR) or Rust backend binaries (the shipped artifact is strictly static CSR WASM for GitHub Pages).
+**Centralized SaaS Gatekeeping & Proprietary Backends**
+- Centralized corporate SaaS collaboration servers, Firebase/Socket.io SaaS clones, mandatory cloud accounts, or Excalidraw+ billing/paywalls.
+- Server-side rendering (SSR) of the main web UI (the shipped web app remains static CSR WebAssembly on GitHub Pages; only `crates/excalidraw-pinner` ships as a native peer archival daemon).
 
 **JS/AI & Platform Drift**
-- Wrapping, bundling, or delegating rendering/scene/interaction logic to upstream JavaScript/React `@excalidraw/excalidraw` or `roughjs` npm packages.
-- Built-in AI diagram generators, text-to-diagram LLM prompts, or chatbot/assistant sidebars.
-- Native desktop (Tauri/egui) or mobile (iOS/Android) shells outside the Leptos browser WASM app.
+- Wrapping, bundling, or delegating rendering/scene/interaction logic to JavaScript/React `@excalidraw/excalidraw` or `roughjs` npm packages.
+- Unrelated generic AI chatbots or cloud-hosted LLM diagram-generation sidebars unrelated to the board's live LadybugDB operational memory.
+- Native desktop/mobile GUI shells (Tauri/egui/iOS/Android) outside the Leptos browser WebAssembly app.
 - Proprietary binary document formats that replace `.excalidraw` JSON v2 interoperability.
 
 ## Hard invariants -- not tunable by any issue
@@ -45,7 +53,7 @@ Excalidraw-rs is not a React/JavaScript wrapper around upstream `@excalidraw/exc
 5. **The factory cannot modify its own judge.** `harness/` and `.factory/holdout/` define acceptance truth. Adding assertions requires owner approval; loosening or removing checks is never allowed.
 
 ## Allowed evolutions
-- Internal crate refactoring, trait decomposition, rendering performance optimizations (dirty-rect / path caching / spatial index tuning), and UI styling refinements that preserve `.excalidraw` compatibility and Leptos CSR architecture.
+- Internal crate refactoring, trait decomposition, rendering performance optimizations (dirty-rect / path caching / spatial index tuning), P2P transport/sync refinements, operational memory scoring improvements, and UI styling refinements that preserve `.excalidraw` compatibility and Leptos CSR architecture.
 
 ## Definition of done
 Every change the factory ships clears all three gates:
@@ -61,11 +69,14 @@ Every change the factory ships clears all three gates:
 - **Q2** Should SVG/PNG export with embedded scene metadata use standard `tEXt` PNG chunks (`application/vnd.excalidraw+json`) matching upstream Excalidraw? (Factory may implement upstream-compatible chunk format.)
 
 ## Decisions
-- 2026-11-28 **Framework & hosting target** Use Leptos (CSR / `wasm32-unknown-unknown`) built with Trunk for static hosting on GitHub Pages.
-- 2026-11-28 **Testing & CI boundary** Run all Rust/WASM compilation, unit tests, and Playwright E2E in GitHub Actions; keep `harness/ci.py` in the container as a thin `gh` dispatcher/watcher with zero local Rust compilation.
+- 2026-11-28 **Framework & hosting target** Use Leptos (CSR / `wasm32-unknown-unknown`) built with Trunk for static hosting on GitHub Pages (`docs/adr/002-rust-leptos.md`).
+- 2026-11-28 **Testing & CI boundary** Run all Rust/WASM compilation, unit tests, and Playwright E2E in GitHub Actions; keep `harness/ci.py` in the container as a thin `gh` dispatcher/watcher with zero local Rust compilation (`docs/adr/002-rust-leptos.md`).
 - 2026-11-28 **Scope parity** Build a complete, full-featured, idiomatic Rust re-engineering of Excalidraw rather than a reduced subset.
+- 2026-11-29 **Architecture Decision Records** Adopt MADR 4.0.0 under `docs/adr/` (`docs/adr/001-madr.md`).
+- 2026-11-29 **P2P social collaboration & native pinners** Use Loro CRDT + Willow25/Meadowcap + Iroh WASM (relay + WebRTC custom transport) plus distinct native `iroh-willow` community pinner/archiver daemons (`docs/adr/003-p2p-collab.md`).
+- 2026-11-29 **Collaborative operational memory** Embed LadybugDB (MIT: `@ladybugdb/wasm-core` single-threaded Web Worker in browser + `lbug` crate in native pinners) for live in-context drawing proposals and natural latecomer orientation (`docs/adr/004-collab-memory.md`).
 
 ## What the factory does NOT own -- permanently human
 - Visual craft & hand-drawn aesthetic feel (stroke wobble balance, spacing, toolbar ergonomics)
 - Final GitHub Pages live deployment & visual sign-off
-- Product direction changes to `MISSION.md` or `PRD.md`
+- Product direction changes to `MISSION.md`, `PRD.md`, or `docs/adr/` decisions

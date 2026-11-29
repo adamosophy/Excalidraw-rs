@@ -9,10 +9,10 @@
 ## Philosophy: Re-Engineered Behavior Parity, Never Translation
 1. **Upstream is specification, not implementation.** Study `excalidraw/excalidraw` source code and `dev-docs/docs/` (available locally when mounted at `/root/excalidraw-upstream` or via GitHub) to extract mathematical formulas, pointer/keyboard interaction semantics, `.excalidraw` v2 / `.excalidrawlib` schemas, and UX behaviors.
 2. **Design idiomatically in Rust + Leptos.** Translate upstream concepts into phantom-typed coordinate spaces, algebraic `ElementKind` enums, deterministic seeded `excalidraw-rough` generators, transactional `HistoryLog` deltas, and fine-grained Leptos CSR signals. Never introduce JavaScript/React shims or wrap upstream npm packages.
-3. **Strict Scope Filter (`MISSION.md`).** Only sync changes that fit our local-first client-side architecture. Automatically skip/close upstream commits restricted to:
-   - Real-time multiplayer collaboration (`excalidraw-app/collab/`, WebSocket/Firebase sync)
-   - User authentication, SaaS billing/Excalidraw+, or cloud storage backends
-   - AI diagram generators / LLM assistants
+3. **Strict Scope Filter (`MISSION.md`).** Sync behavioral, geometric, schema, and collaborative UX improvements (`UserList`, `FollowMode`, cursor/laser presence, `reconcile` semantics) while translating replication onto our serverless P2P stack (`Loro` + `Willow25` + `Iroh` + `LadybugDB`). Automatically skip/close upstream commits restricted to:
+   - Centralized Firebase / Socket.io backend plumbing
+   - User authentication, SaaS billing/Excalidraw+, or proprietary cloud storage backends
+   - AI diagram generators / LLM prompt assistants
    - Localization crowdin JSON churn without behavior changes
 
 ---
@@ -26,8 +26,9 @@
 | `packages/element` | `crates/excalidraw-model`, `crates/excalidraw-rough`, `crates/excalidraw-engine` | `Element` / `ElementKind` algebraic types, procedural hand-drawn stroke/fill generators, arrow/elbow bindings, snap/drag/resize FSM |
 | `packages/laser-pointer` | `crates/excalidraw-engine`, `crates/excalidraw-render` | Time-decaying laser trail state & vector ribbon renderer |
 | `packages/common`, `packages/utils` | `crates/excalidraw-model`, `crates/excalidraw-io` | Color utilities, clipboard helpers, `.excalidraw` v2 / `.excalidrawlib` / SVG / PNG (`tEXt` chunk) codecs, `IndexedDB` persistence |
-| `packages/excalidraw`, `excalidraw-app` | `crates/excalidraw-render`, `crates/excalidraw-io`, `crates/excalidraw-app` | HiDPI Canvas2D + SVG renderers, Leptos CSR workspace UI, floating toolbar, inspector, library drawer, shortcuts, themes |
-| `dev-docs/docs` | `PRD.md`, `harness/END-TO-END.md`, holdouts | Behavioral specifications & schema compatibility contracts |
+| `excalidraw-app/collab/`, `packages/excalidraw/data/reconcile.ts` | `crates/excalidraw-sync`, `crates/excalidraw-memory`, `crates/excalidraw-pinner` | Reference UX/presence behavior translated onto Loro CRDT, Willow25/Meadowcap, Iroh P2P, community pinners, and LadybugDB operational memory |
+| `packages/excalidraw`, `excalidraw-app` | `crates/excalidraw-render`, `crates/excalidraw-io`, `crates/excalidraw-app` | HiDPI Canvas2D + SVG renderers, capability-composed Leptos CSR workspace UI, toolbar, inspector, library drawer, shortcuts, themes |
+| `dev-docs/docs` | `PRD.md`, `docs/adr/`, `harness/END-TO-END.md` | Behavioral specifications & schema compatibility contracts |
 
 ---
 

@@ -1,9 +1,11 @@
 # Engineering Conventions — Excalidraw-rs
 
 ## Architecture & Rust Standards
-- **Workspace crates:** Keep domain logic strictly separated from browser bindings:
+- **Workspace crates:** Keep domain logic strictly separated from browser bindings and native daemons:
   - `excalidraw-math`, `excalidraw-model`, `excalidraw-rough`, `excalidraw-engine` must have **zero** dependencies on `wasm-bindgen`, `web-sys`, `js-sys`, or `leptos`, and must pass `cargo test --workspace` on Linux x86_64.
-  - `excalidraw-render`, `excalidraw-io`, and `excalidraw-app` implement browser traits over `web-sys` / Canvas2D / `IndexedDB` / **Leptos CSR**.
+  - `excalidraw-sync` and `excalidraw-memory` keep core CRDT/Willow25 protocol traits, graph extraction, query builders, proposal scoring, and latecomer orientation logic pure-Rust and natively testable, isolating browser WebWorker (`@ladybugdb/wasm-core`) and WebRTC/relay adapters behind `wasm32` feature gates.
+  - `excalidraw-pinner` runs natively (`iroh-willow` daemon + native `lbug` crate) and is tested in `cargo test --workspace`; `excalidraw-app` remains strictly static Leptos CSR WASM.
+  - `excalidraw-render`, `excalidraw-io`, and `excalidraw-app` implement browser traits over `web-sys` / Canvas2D / `IndexedDB` / `OPFS` / **Leptos CSR**.
 - **Type safety:** Use phantom-typed coordinate spaces (`Point2D<SceneSpace>` vs `Point2D<ViewportSpace>`), newtype IDs (`ElementId`, `GroupId`, `FrameId`, `FileId`), and exhaustive enum matching.
 - **No panics in WASM:** Never call `.unwrap()` or `.expect()` in production crate paths (`#![deny(clippy::unwrap_used)]` or explicit `Result`/graceful fallback). Every user interaction path must be panic-free.
 - **Pure-Rust rendering & geometry:** Never shell out to JS Excalidraw or RoughJS libraries.
