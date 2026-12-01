@@ -1,0 +1,16 @@
+defaultAssistant: opencode
+
+assistants:
+  opencode:
+    model: opencode/hy4-flash-free
+
+tiers:
+  large:
+    provider: opencode
+    model: opencode/hy4-flash-free
+  medium:
+    provider: opencode
+    model: opencode/deepseek-v4.1-flash-free
+  small:
+    provider: opencode
+    model: opencode/nemotron-3.5-lightning-free

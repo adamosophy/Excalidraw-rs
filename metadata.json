@@ -1,0 +1,5 @@
+{
+  "name": "Excalidraw-rs Software Factory",
+  "description": "Mission control workspace orchestrating Archon, OpenCode v2, LadybugDB operational memory, and codebase-memory-mcp for Excalidraw-rs.",
+  "requestFramePermissions": []
+}
