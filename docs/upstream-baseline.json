@@ -1,0 +1,23 @@
+{
+  "upstream_repo": "excalidraw/excalidraw",
+  "upstream_branch": "master",
+  "tracked_sha": "a0d99e7191a5a0c6c08268c7a3742a36bb5c0fe6",
+  "tracked_date": "2026-11-28T21:41:26Z",
+  "tracked_subject": "feat(editor): Elbow arrow inline binding on Alt (#12652)",
+  "watched_paths": [
+    "packages/excalidraw/",
+    "packages/element/",
+    "packages/math/",
+    "packages/common/",
+    "packages/utils/",
+    "packages/laser-pointer/",
+    "packages/fractional-indexing/",
+    "excalidraw-app/",
+    "dev-docs/docs/"
+  ],
+  "ignored_path_prefixes": [
+    "firebase-project/",
+    "packages/excalidraw/locales/",
+    "crowdin.yml"
+  ]
+}

@@ -43,6 +43,104 @@ export interface McpServerStatus {
   detail: string;
 }
 
+export interface McpActivityEvent {
+  id: string;
+  server: 'ladybug-memory' | 'codebase-memory' | string;
+  ts: string;
+  op: string;
+  target: string;
+  status: 'ok' | 'error' | string;
+  durationMs: number;
+  detail?: string;
+}
+
+export interface McpActiveOp {
+  id: number | string;
+  op: string;
+  target: string;
+  startedAt: string;
+}
+
+export interface McpServerActivity {
+  name: string;
+  status: string;
+  stateLabel: string;
+  activeOp: McpActiveOp | null;
+  lastEvent: McpActivityEvent | null;
+  indexedRepos?: string[];
+  recentEvents: McpActivityEvent[];
+}
+
+export interface MemoryActivityPayload {
+  ok: boolean;
+  checkedAt: string;
+  servers: McpServerActivity[];
+  events: McpActivityEvent[];
+}
+
+export type CrateBuildStatus = 'planned' | 'written' | 'verified';
+
+export interface CrateStatusCounts {
+  planned: number;
+  written: number;
+  verified: number;
+}
+
+export interface MemoryCrateNode {
+  name: string;
+  path: string;
+  layer: string;
+  browserFree: boolean;
+  responsibility: string;
+  implemented: boolean;
+  status: CrateBuildStatus;
+}
+
+export interface MemoryDepEdge {
+  from: string;
+  to: string;
+}
+
+export interface MemoryUpstreamMap {
+  crate: string;
+  upstream: string;
+  summary: string;
+}
+
+export interface MemoryGovernsEdge {
+  doc: string;
+  title: string;
+  kind: string;
+  crate: string;
+}
+
+export interface MemoryDocSummary {
+  path: string;
+  kind: string;
+  title: string;
+  status: string;
+  excerpt: string;
+}
+
+export interface MemoryLesson {
+  id: string;
+  category: string;
+  summary: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface MemoryGraphPayload {
+  ok: boolean;
+  crates: MemoryCrateNode[];
+  dependsOn: MemoryDepEdge[];
+  mapsFrom: MemoryUpstreamMap[];
+  governs: MemoryGovernsEdge[];
+  docs: MemoryDocSummary[];
+  lessons: MemoryLesson[];
+  error?: string;
+}
+
 export interface MemoryHealth {
   ok: boolean;
   checkedAt: string;
@@ -50,7 +148,10 @@ export interface MemoryHealth {
     ok: boolean;
     dbPath?: string;
     crates?: number;
+    implementedCrates?: number;
+    statusCounts?: CrateStatusCounts;
     docs?: number;
+    upstream_packages?: number;
     lessons?: number;
     error?: string;
   };
@@ -60,12 +161,14 @@ export interface MemoryHealth {
     error?: string;
   };
   mcpServers: McpServerStatus[];
+  activity?: MemoryActivityPayload;
 }
 
 export interface CrateSummary {
   name: string;
   path: string;
   purpose: string;
+  status: CrateBuildStatus;
 }
 
 export interface RepoDocItem {
@@ -113,6 +216,14 @@ export interface GitHubState {
   workflowRuns: GitHubWorkflowRun[];
 }
 
+export interface MonitorStatus {
+  autoSyncEnabled: boolean;
+  selfHealingActive: boolean;
+  healingAction: string | null;
+  lastUpstreamCheckAt: string | null;
+  lastMemorySyncAt: string | null;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;
@@ -120,8 +231,10 @@ export interface WorkspaceState {
   repoBranch: string | null;
   repoHeadSha: string | null;
   bootstrap: BootstrapStatus;
+  monitor: MonitorStatus;
   archon: ArchonState;
   crates: CrateSummary[];
+  crateStatusCounts: CrateStatusCounts;
   documents: RepoDocItem[];
   github: GitHubState;
   pagesUrl: string;

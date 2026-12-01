@@ -1,0 +1,258 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700">
+  <defs>
+    <filter id="handLine" x="-4%" y="-4%" width="108%" height="108%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" result="noise" seed="5" />
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.2" xChannelSelector="R" yChannelSelector="G" />
+    </filter>
+    <marker id="arrSky" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrRose" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+  </defs>
+
+  <!-- Excalidraw Dark Obsidian Canvas -->
+  <rect width="1200" height="700" rx="16" fill="#12141a" />
+
+  <!-- Title & Subtitle -->
+  <text x="600" y="54" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', 'Comic Sans MS', ui-rounded, system-ui, sans-serif" font-size="28" font-weight="700" fill="#60a5fa">
+    How the Excalidraw-rs Software Factory Works
+  </text>
+  <text x="600" y="82" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', monospace" font-size="13" fill="#cbd5e1">
+    Direction goes in, verified Rust crates &amp; Pages deploys come out — with shared graph memory.
+  </text>
+
+  <!-- Top Center: You (Project Manager) -->
+  <g filter="url(#handLine)">
+    <circle cx="600" cy="144" r="28" fill="#052e16" stroke="#22c55e" stroke-width="2.5" />
+    <!-- Person + check icon -->
+    <circle cx="596" cy="137" r="6" fill="none" stroke="#4ade80" stroke-width="2" />
+    <path d="M 586 154 C 586 147, 606 147, 606 154" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" />
+    <path d="M 608 140 L 611 143 L 617 136" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="642" y="140" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="16" font-weight="700" fill="#4ade80">
+    You (PM)
+  </text>
+  <text x="642" y="158" font-family="ui-monospace, monospace" font-size="11.5" fill="#94a3b8">
+    Direct goals · Approve ADRs
+  </text>
+  <!-- Badge (3) -->
+  <circle cx="566" cy="122" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="566" y="126" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">3</text>
+
+  <!-- Arrows between You & Factory -->
+  <path d="M 588 228 L 588 178" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrAmber)" />
+  <text x="576" y="206" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" fill="#fbbf24">It asks</text>
+  <path d="M 612 178 L 612 228" fill="none" stroke="#22c55e" stroke-width="2" marker-end="url(#arrGreen)" />
+  <text x="624" y="206" text-anchor="start" font-family="ui-monospace, monospace" font-size="11" fill="#4ade80">My answer</text>
+
+  <!-- Left Inputs Column ("Work comes in") -->
+  <text x="48" y="274" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#93c5fd">
+    Inputs &amp; Signals
+  </text>
+
+  <g filter="url(#handLine)">
+    <circle cx="68" cy="316" r="18" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+    <path d="M 61 312 L 75 312 M 61 317 L 75 317 M 61 322 L 70 322" stroke="#93c5fd" stroke-width="1.8" stroke-linecap="round" />
+  </g>
+  <text x="96" y="320" font-family="ui-monospace, monospace" font-size="12" fill="#e2e8f0">PRD &amp; ADRs</text>
+
+  <g filter="url(#handLine)">
+    <circle cx="68" cy="372" r="18" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+    <circle cx="68" cy="372" r="6" fill="none" stroke="#93c5fd" stroke-width="1.8" />
+    <circle cx="68" cy="372" r="2" fill="#93c5fd" />
+  </g>
+  <text x="96" y="376" font-family="ui-monospace, monospace" font-size="12" fill="#e2e8f0">GitHub Issues</text>
+
+  <g filter="url(#handLine)">
+    <circle cx="68" cy="428" r="18" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+    <path d="M 59 428 C 63 421, 73 421, 77 428 C 73 435, 63 435, 59 428 Z" fill="none" stroke="#93c5fd" stroke-width="1.8" />
+    <circle cx="68" cy="428" r="2.5" fill="#93c5fd" />
+  </g>
+  <text x="96" y="432" font-family="ui-monospace, monospace" font-size="12" fill="#e2e8f0">Excalidraw Sync</text>
+
+  <!-- Converging arrows into Mission Control -->
+  <path d="M 182 316 L 266 364" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrSky)" />
+  <path d="M 196 372 L 264 372" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrSky)" />
+  <path d="M 206 428 L 266 380" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrSky)" />
+
+  <!-- Dashed Container: The Software Factory -->
+  <g filter="url(#handLine)">
+    <rect x="242" y="218" width="718" height="310" rx="22" fill="#161b24" fill-opacity="0.72" stroke="#60a5fa" stroke-width="2" stroke-dasharray="7 6" />
+  </g>
+  <text x="268" y="246" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="16" font-weight="700" fill="#60a5fa">
+    The Software Factory
+  </text>
+  <text x="268" y="264" font-family="ui-monospace, monospace" font-size="11.5" fill="#94a3b8">
+    Orchestrated by Archon · Executing with Free OpenCode v2 models
+  </text>
+
+  <!-- Node 1: Mission Control -->
+  <g filter="url(#handLine)">
+    <circle cx="308" cy="378" r="30" fill="#0f2942" stroke="#38bdf8" stroke-width="2.5" />
+    <rect x="296" y="368" width="24" height="18" rx="3" fill="none" stroke="#7dd3fc" stroke-width="2" />
+    <line x1="296" y1="374" x2="320" y2="374" stroke="#7dd3fc" stroke-width="1.6" />
+  </g>
+  <circle cx="282" cy="352" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="282" y="356" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">1</text>
+  <text x="308" y="430" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#7dd3fc">
+    Mission Control
+  </text>
+  <text x="308" y="448" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Specs editor &amp;
+  </text>
+  <text x="308" y="462" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    live monitor
+  </text>
+
+  <!-- Node 2: Archon -->
+  <g filter="url(#handLine)">
+    <circle cx="452" cy="378" r="30" fill="#1e1b4b" stroke="#818cf8" stroke-width="2.5" />
+    <path d="M 443 378 A 6 6 0 0 1 453 373 L 456 376 M 461 378 A 6 6 0 0 1 451 383 L 448 380" fill="none" stroke="#a5b4fc" stroke-width="2.2" stroke-linecap="round" />
+  </g>
+  <text x="452" y="430" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#a5b4fc">
+    Archon
+  </text>
+  <text x="452" y="448" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Workflow runs
+  </text>
+  <text x="452" y="462" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    &amp; approval gates
+  </text>
+
+  <!-- Node 3: OpenCode v2 -->
+  <g filter="url(#handLine)">
+    <circle cx="596" cy="378" r="30" fill="#2e1065" stroke="#c084fc" stroke-width="2.5" />
+    <path d="M 588 369 L 602 369 L 606 373 L 606 388 L 588 388 Z" fill="none" stroke="#d8b4fe" stroke-width="2" stroke-linejoin="round" />
+    <path d="M 592 377 L 602 377 M 592 382 L 599 382" stroke="#d8b4fe" stroke-width="1.8" stroke-linecap="round" />
+  </g>
+  <text x="596" y="430" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#d8b4fe">
+    OpenCode v2
+  </text>
+  <text x="596" y="448" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Free models
+  </text>
+  <text x="596" y="462" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    writes Rust crates
+  </text>
+
+  <!-- Node 4: Dual Memory MCPs -->
+  <g filter="url(#handLine)">
+    <circle cx="740" cy="378" r="30" fill="#422006" stroke="#fbbf24" stroke-width="2.5" />
+    <ellipse cx="740" cy="370" rx="11" ry="4" fill="none" stroke="#fde68a" stroke-width="1.8" />
+    <path d="M 729 370 L 729 384 C 729 387, 751 387, 751 384 L 751 370" fill="none" stroke="#fde68a" stroke-width="1.8" />
+    <path d="M 729 377 C 729 380, 751 380, 751 377" fill="none" stroke="#fde68a" stroke-width="1.5" />
+  </g>
+  <circle cx="766" cy="352" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="766" y="356" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">2</text>
+  <text x="740" y="430" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#fde68a">
+    Dual Memory
+  </text>
+  <text x="740" y="448" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    LadybugDB (Why) +
+  </text>
+  <text x="740" y="462" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Codebase MCP (How)
+  </text>
+
+  <!-- Node 5: GitHub Checks -->
+  <g filter="url(#handLine)">
+    <circle cx="884" cy="378" r="30" fill="#4c0519" stroke="#fb7185" stroke-width="2.5" />
+    <path d="M 884 366 L 895 370 L 895 379 C 895 386, 884 391, 884 391 C 884 391, 873 386, 873 379 L 873 370 Z" fill="none" stroke="#fda4af" stroke-width="2" stroke-linejoin="round" />
+    <path d="M 879 378 L 883 382 L 890 374" fill="none" stroke="#fda4af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="884" y="430" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#fda4af">
+    GitHub CI
+  </text>
+  <text x="884" y="448" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    fmt · clippy · test
+  </text>
+  <text x="884" y="462" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    WASM · Playwright
+  </text>
+
+  <!-- Connecting Arrows Inside Factory -->
+  <path d="M 342 378 L 414 378" fill="none" stroke="#60a5fa" stroke-width="2.2" marker-end="url(#arrSky)" />
+  <path d="M 486 378 L 558 378" fill="none" stroke="#60a5fa" stroke-width="2.2" marker-end="url(#arrSky)" />
+  <path d="M 630 378 L 702 378" fill="none" stroke="#fbbf24" stroke-width="2.2" marker-end="url(#arrAmber)" />
+  <path d="M 774 378 L 846 378" fill="none" stroke="#60a5fa" stroke-width="2.2" marker-end="url(#arrSky)" />
+
+  <!-- Feedback loops inside Factory -->
+  <path d="M 884 342 L 884 298 L 452 298 L 452 342" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrAmber)" />
+  <text x="668" y="290" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#fbbf24">
+    Back to Archon plan
+  </text>
+
+  <path d="M 872 346 L 872 324 L 596 324 L 596 342" fill="none" stroke="#f43f5e" stroke-width="1.8" marker-end="url(#arrRose)" />
+  <text x="734" y="317" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#fda4af">
+    Retry with agent
+  </text>
+
+  <!-- Right Outputs -->
+  <path d="M 918 372 L 1008 372" fill="none" stroke="#22c55e" stroke-width="2.4" marker-end="url(#arrGreen)" />
+  <g filter="url(#handLine)">
+    <circle cx="1044" cy="372" r="24" fill="#052e16" stroke="#22c55e" stroke-width="2.5" />
+    <circle cx="1038" cy="365" r="3" fill="none" stroke="#4ade80" stroke-width="1.8" />
+    <circle cx="1038" cy="379" r="3" fill="none" stroke="#4ade80" stroke-width="1.8" />
+    <circle cx="1051" cy="372" r="3" fill="none" stroke="#4ade80" stroke-width="1.8" />
+    <path d="M 1038 368 L 1038 376 M 1041 366 L 1048 371" stroke="#4ade80" stroke-width="1.6" />
+  </g>
+  <circle cx="1064" cy="350" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="1064" y="354" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">4</text>
+  <text x="1044" y="418" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#4ade80">
+    Verified
+  </text>
+  <text x="1044" y="435" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Green CI lights
+  </text>
+
+  <path d="M 1072 372 L 1110 372" fill="none" stroke="#22c55e" stroke-width="2.2" marker-end="url(#arrGreen)" />
+  <g filter="url(#handLine)">
+    <circle cx="1142" cy="372" r="24" fill="#052e16" stroke="#22c55e" stroke-width="2.5" />
+    <circle cx="1142" cy="372" r="10" fill="none" stroke="#4ade80" stroke-width="1.8" />
+    <ellipse cx="1142" cy="372" rx="4.5" ry="10" fill="none" stroke="#4ade80" stroke-width="1.4" />
+    <line x1="1132" y1="372" x2="1152" y2="372" stroke="#4ade80" stroke-width="1.4" />
+  </g>
+  <text x="1142" y="418" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="14" font-weight="700" fill="#4ade80">
+    Pages App
+  </text>
+  <text x="1142" y="435" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Live WASM
+  </text>
+
+  <!-- Bottom Live Sync Feedback Loop -->
+  <path d="M 740 472 L 740 554 L 68 554 L 68 456" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrTeal)" />
+  <text x="410" y="576" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" fill="#5eead4">
+    Live watchers auto-sync specs, ADRs &amp; upstream commits into both memory graphs
+  </text>
+
+  <!-- Bottom Divider & Numbered Legend -->
+  <line x1="48" y1="612" x2="1152" y2="612" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 6" />
+  <g transform="translate(80, 646)">
+    <circle cx="0" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="0" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">1</text>
+    <text x="18" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">Edit ADRs &amp; observe live</text>
+
+    <circle cx="270" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="270" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">2</text>
+    <text x="288" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">Persistent Why + How memory</text>
+
+    <circle cx="565" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="565" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">3</text>
+    <text x="583" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">PM steers without coding</text>
+
+    <circle cx="835" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="835" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">4</text>
+    <text x="853" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">Tested in GitHub Actions</text>
+  </g>
+</svg>

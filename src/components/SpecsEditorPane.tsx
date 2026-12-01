@@ -1,0 +1,298 @@
+import { useEffect, useState } from 'react';
+import { Check, Edit3, Eye, FileCode, RotateCcw, Save } from 'lucide-react';
+import type { RepoDocItem } from '../types';
+import { MarkdownViewer } from './MarkdownViewer';
+
+type DocViewMode = 'rendered' | 'raw' | 'edit';
+
+interface SpecsEditorPaneProps {
+  documents: RepoDocItem[];
+  selectedDocPath: string;
+  onSelectDoc: (docPath: string) => void;
+  onDocSynced?: () => void;
+}
+
+export function SpecsEditorPane({
+  documents,
+  selectedDocPath,
+  onSelectDoc,
+  onDocSynced,
+}: SpecsEditorPaneProps) {
+  const [mode, setMode] = useState<DocViewMode>('rendered');
+  const [docContent, setDocContent] = useState('');
+  const [draftContent, setDraftContent] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [pendingDocSwitch, setPendingDocSwitch] = useState<string | null>(null);
+
+  const isDirty = mode === 'edit' && draftContent !== docContent;
+
+  useEffect(() => {
+    if (!selectedDocPath) return;
+    let cancelled = false;
+    setLoading(true);
+    setSaveNotice(null);
+    setSaveError(null);
+    fetch(`/api/documents/file?path=${encodeURIComponent(selectedDocPath)}`)
+      .then(async (r) =>
+        r.ok ? ((await r.json()) as { content: string }) : { content: 'Document unavailable.' },
+      )
+      .then((data) => {
+        if (!cancelled) {
+          setDocContent(data.content);
+          setDraftContent(data.content);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDocContent('Failed to read document.');
+          setDraftContent('Failed to read document.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDocPath]);
+
+  const requestSelectDoc = (nextPath: string) => {
+    if (nextPath === selectedDocPath) return;
+    if (isDirty) {
+      setPendingDocSwitch(nextPath);
+      return;
+    }
+    onSelectDoc(nextPath);
+  };
+
+  const handleSave = async (afterSaveSwitchTo?: string | null) => {
+    if (!selectedDocPath) return;
+    setSaving(true);
+    setSaveError(null);
+    setSaveNotice(null);
+    try {
+      const resp = await fetch('/api/documents/file', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: selectedDocPath, content: draftContent }),
+      });
+      const payload = (await resp.json()) as {
+        ok?: boolean;
+        synced?: boolean;
+        docsIndexed?: number | null;
+        error?: string;
+      };
+      if (!resp.ok || !payload.ok) {
+        setSaveError(payload.error || 'Failed to save document');
+        return;
+      }
+      setDocContent(draftContent);
+      const syncLabel = payload.synced
+        ? `Saved & synced to LadybugDB (${payload.docsIndexed ?? documents.length} docs indexed)`
+        : 'Saved to workspace; LadybugDB watcher will sync shortly';
+      setSaveNotice(syncLabel);
+      onDocSynced?.();
+      if (afterSaveSwitchTo) {
+        setPendingDocSwitch(null);
+        onSelectDoc(afterSaveSwitchTo);
+      }
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] xl:grid-cols-[340px_1fr] gap-4 min-h-[calc(100vh-10.5rem)] lg:h-[calc(100vh-10.5rem)]">
+      {/* Document List */}
+      <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden flex flex-col min-h-0">
+        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <h3 className="text-sm font-semibold text-[#e5e9f0]">Specs, ADRs & Session Log</h3>
+          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+            {documents.length}
+          </span>
+        </div>
+        <div className="divide-y divide-slate-800/80 flex-1 overflow-y-auto">
+          {documents.map((doc) => {
+            const active = doc.path === selectedDocPath;
+            return (
+              <button
+                key={doc.path}
+                type="button"
+                onClick={() => requestSelectDoc(doc.path)}
+                className={`w-full px-4 py-2.5 text-left transition-colors ${
+                  active ? 'bg-slate-800 text-[#e5e9f0]' : 'hover:bg-slate-800/40 text-slate-300'
+                }`}
+              >
+                <div className="text-xs font-medium truncate">{doc.title}</div>
+                <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                  {doc.kind} · {doc.path}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Document Reader / In-Place Editor */}
+      <section className="rounded-lg border border-slate-800 bg-slate-900/40 flex flex-col overflow-hidden min-h-0">
+        <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-mono text-slate-300 truncate">{selectedDocPath}</span>
+            {isDirty && (
+              <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap shrink-0">
+                · Unsaved changes
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="inline-flex items-center p-0.5 rounded-md border border-slate-800 bg-slate-950">
+              {(
+                [
+                  { id: 'rendered', label: 'Rendered', icon: Eye },
+                  { id: 'raw', label: 'Raw', icon: FileCode },
+                  { id: 'edit', label: 'Edit', icon: Edit3 },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = mode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setMode(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-800 text-[#e5e9f0]'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {mode === 'edit' && (
+              <>
+                <button
+                  type="button"
+                  disabled={!isDirty || saving}
+                  onClick={() => {
+                    setDraftContent(docContent);
+                    setSaveNotice(null);
+                    setSaveError(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Discard</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!isDirty || saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Save className="w-3 h-3" />
+                  <span>{saving ? 'Saving & Syncing...' : 'Save & Sync Memory'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {pendingDocSwitch && (
+          <div className="px-4 py-2.5 border-b border-amber-500/40 bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
+            <span>You have unsaved edits in {selectedDocPath}.</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleSave(pendingDocSwitch)}
+                className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-slate-100 font-medium"
+              >
+                Save & Switch
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingDocSwitch;
+                  setPendingDocSwitch(null);
+                  onSelectDoc(target);
+                }}
+                className="px-2.5 py-1 rounded border border-amber-400/50 hover:bg-amber-900/40"
+              >
+                Discard & Switch
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDocSwitch(null)}
+                className="px-2 py-1 text-slate-300 hover:text-[#e5e9f0]"
+              >
+                Stay
+              </button>
+            </div>
+          </div>
+        )}
+
+        {saveNotice && (
+          <div className="px-4 py-2 border-b border-emerald-500/30 bg-emerald-950/25 flex items-center gap-2 text-xs text-emerald-300">
+            <Check className="w-3.5 h-3.5 shrink-0" />
+            <span>{saveNotice}</span>
+          </div>
+        )}
+
+        {saveError && (
+          <div className="px-4 py-2 border-b border-red-500/40 bg-red-950/30 text-xs text-red-200">
+            {saveError}
+          </div>
+        )}
+
+        <div className="p-5 flex-1 overflow-y-auto min-h-0 flex flex-col">
+          {loading ? (
+            <p className="text-xs text-slate-400">Loading document...</p>
+          ) : mode === 'edit' ? (
+            <div className="space-y-2 flex-1 flex flex-col min-h-0">
+              <textarea
+                value={draftContent}
+                onChange={(e) => {
+                  setDraftContent(e.target.value);
+                  setSaveNotice(null);
+                }}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    if (isDirty && !saving) void handleSave();
+                  }
+                }}
+                spellCheck={false}
+                aria-label={`Edit ${selectedDocPath}`}
+                className="w-full flex-1 min-h-[24rem] p-3.5 rounded-lg border border-slate-800 bg-slate-950 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none focus:border-blue-500 resize-y"
+              />
+              <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums shrink-0">
+                <span>Saving updates the workspace, runtime repo, and LadybugDB memory graph automatically.</span>
+                <span>{draftContent.split('\n').length} lines · Ctrl/Cmd+S to save</span>
+              </div>
+            </div>
+          ) : mode === 'raw' ? (
+            <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap leading-relaxed">
+              {docContent}
+            </pre>
+          ) : (
+            <MarkdownViewer
+              content={docContent}
+              docPath={selectedDocPath}
+              onNavigateDoc={(nextPath) => requestSelectDoc(nextPath)}
+            />
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -132,8 +132,9 @@ if [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
   if [ -n "$(git -C "$RUNTIME_DIR/Excalidraw-rs" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
     git -C "$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
   fi
-  if [ ! -f "$RUNTIME_DIR/Excalidraw-rs/session.md" ] && [ -f "$SEED_DIR/session.md" ]; then
-    cp "$SEED_DIR/session.md" "$RUNTIME_DIR/Excalidraw-rs/session.md"
+  if [ -f "/app/applet/docs/session.md" ]; then
+    mkdir -p "$RUNTIME_DIR/Excalidraw-rs/docs"
+    cp -f "/app/applet/docs/session.md" "$RUNTIME_DIR/Excalidraw-rs/docs/session.md"
   fi
   git -C "$RUNTIME_DIR/Excalidraw-rs" config user.name "adamosophy" || true
   git -C "$RUNTIME_DIR/Excalidraw-rs" config user.email "adamosophy@users.noreply.github.com" || true

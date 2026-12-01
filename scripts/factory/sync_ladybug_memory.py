@@ -171,46 +171,47 @@ def ensure_schema(conn: lb.Connection) -> None:
 
 def collect_docs() -> list[tuple[str, str, str, str]]:
     docs: list[tuple[str, str, str, str]] = []
-    candidates: list[tuple[str, Path]] = []
+    candidates: list[tuple[str, str, Path]] = []
 
-    if REPO_DIR.exists():
-        for name, kind in [
-            ("MISSION.md", "spec"),
-            ("PRD.md", "spec"),
-            ("engineering.md", "spec"),
-            ("UPSTREAM.md", "spec"),
-            ("FACTORY.md", "governance"),
-            ("FACTORY_RULES.md", "governance"),
-            ("AGENTS.md", "governance"),
-            ("README.md", "readme"),
-            ("harness/END-TO-END.md", "harness"),
-            ("factory/MIGRATION.md", "governance"),
-            ("factory/RUNTIME_HOST.md", "governance"),
-            ("factory/WORKFLOW_POLICY.md", "governance"),
-            ("session.md", "session"),
-        ]:
-            p = REPO_DIR / name
+    doc_specs = [
+        ("MISSION.md", "spec"),
+        ("PRD.md", "spec"),
+        ("engineering.md", "spec"),
+        ("UPSTREAM.md", "spec"),
+        ("FACTORY.md", "governance"),
+        ("FACTORY_RULES.md", "governance"),
+        ("AGENTS.md", "governance"),
+        ("README.md", "readme"),
+        ("harness/END-TO-END.md", "harness"),
+        ("factory/MIGRATION.md", "governance"),
+        ("factory/RUNTIME_HOST.md", "governance"),
+        ("factory/WORKFLOW_POLICY.md", "governance"),
+        ("docs/session.md", "session"),
+        ("session.md", "session"),
+        ("docs/guide/user-guide.md", "guide"),
+    ]
+
+    for root in (APPLET_ROOT, REPO_DIR):
+        if not root.exists():
+            continue
+        for name, kind in doc_specs:
+            p = root / name
             if p.is_file():
-                candidates.append((kind, p))
-        adr_dir = REPO_DIR / "docs" / "adr"
+                rel = "docs/session.md" if name == "session.md" else name
+                candidates.append((rel, kind, p))
+        adr_dir = root / "docs" / "adr"
         if adr_dir.is_dir():
             for p in sorted(adr_dir.rglob("*.md")):
                 if p.is_file():
-                    candidates.append(("adr", p))
-
-    factory_session = APPLET_ROOT / "scripts" / "factory" / "session.md"
-    if factory_session.is_file():
-        candidates.append(("session", factory_session))
+                    candidates.append((str(p.relative_to(root)), "adr", p))
+        guide_dir = root / "docs" / "guide"
+        if guide_dir.is_dir():
+            for p in sorted(guide_dir.rglob("*.md")):
+                if p.is_file():
+                    candidates.append((str(p.relative_to(root)), "guide", p))
 
     seen: set[str] = set()
-    for kind, path in candidates:
-        try:
-            rel = str(path.relative_to(REPO_DIR))
-        except ValueError:
-            try:
-                rel = str(path.relative_to(APPLET_ROOT))
-            except ValueError:
-                rel = str(path)
+    for rel, kind, path in candidates:
         if rel in seen:
             continue
         seen.add(rel)
@@ -263,6 +264,11 @@ def sync_connection(conn: lb.Connection) -> dict[str, int]:
             {"id": lesson_id, "cat": category, "sum": summary, "st": status, "dt": today},
         )
 
+    try:
+        conn.execute("CALL DROP_FTS_INDEX('Doc', 'doc_fts');")
+    except Exception:
+        pass
+
     docs = collect_docs()
     for path, kind, title, content in docs:
         conn.execute(
@@ -279,6 +285,11 @@ def sync_connection(conn: lb.Connection) -> dict[str, int]:
                     "MATCH (d:Doc {path: $d}), (c:Crate {name: $c}) MERGE (d)-[:GOVERNS]->(c)",
                     {"d": path, "c": crate_name},
                 )
+
+    try:
+        conn.execute("CALL CREATE_FTS_INDEX('Doc', 'doc_fts', ['title', 'content']);")
+    except Exception:
+        pass
 
     return {
         "crates": len(WORKSPACE_CRATES),

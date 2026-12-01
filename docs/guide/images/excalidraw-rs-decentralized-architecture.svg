@@ -1,0 +1,209 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680">
+  <defs>
+    <filter id="handLine2" x="-4%" y="-4%" width="108%" height="108%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" result="noise" seed="9" />
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.2" xChannelSelector="R" yChannelSelector="G" />
+    </filter>
+    <marker id="arrBlue2" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrTeal2" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+    <marker id="arrViolet2" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+  </defs>
+
+  <rect width="1200" height="680" rx="16" fill="#12141a" />
+
+  <!-- Title & Subtitle -->
+  <text x="600" y="52" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', 'Comic Sans MS', ui-rounded, system-ui, sans-serif" font-size="28" font-weight="700" fill="#60a5fa">
+    How Excalidraw-rs Decentralized Drawing Works
+  </text>
+  <text x="600" y="80" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', monospace" font-size="13" fill="#cbd5e1">
+    Static Rust WebAssembly in your browser · Direct peer-to-peer sync · Embedded LadybugDB room memory.
+  </text>
+
+  <!-- Top Center: Static Hosting on GitHub Pages -->
+  <g filter="url(#handLine2)">
+    <circle cx="600" cy="136" r="24" fill="#431407" stroke="#fb923c" stroke-width="2.5" />
+    <circle cx="600" cy="136" r="10" fill="none" stroke="#fdba74" stroke-width="1.8" />
+    <ellipse cx="600" cy="136" rx="4.5" ry="10" fill="none" stroke="#fdba74" stroke-width="1.4" />
+    <line x1="590" y1="136" x2="610" y2="136" stroke="#fdba74" stroke-width="1.4" />
+  </g>
+  <circle cx="574" cy="116" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="574" y="120" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">1</text>
+  <text x="636" y="133" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="15" font-weight="700" fill="#fdba74">
+    GitHub Pages (Static WASM)
+  </text>
+  <text x="636" y="151" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">
+    Trunk bundle · Zero central backend
+  </text>
+
+  <!-- Static load arrows to Peer A & Peer B -->
+  <path d="M 572 152 L 320 202" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrBlue2)" />
+  <path d="M 628 152 L 880 202" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrBlue2)" />
+
+  <!-- Peer Browser A (Left Dashed Container) -->
+  <g filter="url(#handLine2)">
+    <rect x="64" y="206" width="440" height="248" rx="20" fill="#161b24" fill-opacity="0.72" stroke="#60a5fa" stroke-width="2" stroke-dasharray="7 6" />
+  </g>
+  <text x="88" y="236" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="16" font-weight="700" fill="#7dd3fc">
+    Your Browser (Excalidraw-rs)
+  </text>
+  <text x="88" y="254" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">
+    Leptos CSR · Canvas2D · Local IndexedDB
+  </text>
+
+  <!-- Peer A: 3 circular nodes -->
+  <g filter="url(#handLine2)">
+    <circle cx="142" cy="322" r="28" fill="#0f2942" stroke="#38bdf8" stroke-width="2.4" />
+    <path d="M 132 330 L 146 312 L 152 318 L 138 336 L 131 337 Z" fill="none" stroke="#7dd3fc" stroke-width="2" stroke-linejoin="round" />
+  </g>
+  <text x="142" y="372" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#7dd3fc">
+    Rust Canvas
+  </text>
+  <text x="142" y="390" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    math · rough
+  </text>
+  <text x="142" y="404" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    engine · render
+  </text>
+
+  <g filter="url(#handLine2)">
+    <circle cx="284" cy="322" r="28" fill="#052e16" stroke="#22c55e" stroke-width="2.4" />
+    <path d="M 274 318 L 292 318 M 287 313 L 293 318 L 287 323 M 294 328 L 276 328 M 281 323 L 275 328 L 281 333" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="284" y="372" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#4ade80">
+    P2P Sync
+  </text>
+  <text x="284" y="390" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Loro CRDT +
+  </text>
+  <text x="284" y="404" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Willow25 · Iroh
+  </text>
+
+  <g filter="url(#handLine2)">
+    <circle cx="426" cy="322" r="28" fill="#422006" stroke="#fbbf24" stroke-width="2.4" />
+    <ellipse cx="426" cy="314" rx="10" ry="3.8" fill="none" stroke="#fde68a" stroke-width="1.8" />
+    <path d="M 416 314 L 416 328 C 416 331, 436 331, 436 328 L 436 314" fill="none" stroke="#fde68a" stroke-width="1.8" />
+  </g>
+  <text x="426" y="372" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#fde68a">
+    Room Memory
+  </text>
+  <text x="426" y="390" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    LadybugDB WASM
+  </text>
+  <text x="426" y="404" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    context proposals
+  </text>
+
+  <path d="M 174 322 L 250 322" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrBlue2)" />
+  <path d="M 316 322 L 392 322" fill="none" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrTeal2)" />
+
+  <!-- Peer Browser B (Right Dashed Container) -->
+  <g filter="url(#handLine2)">
+    <rect x="696" y="206" width="440" height="248" rx="20" fill="#161b24" fill-opacity="0.72" stroke="#60a5fa" stroke-width="2" stroke-dasharray="7 6" />
+  </g>
+  <text x="720" y="236" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="16" font-weight="700" fill="#7dd3fc">
+    Peer Collaborator Browser
+  </text>
+  <text x="720" y="254" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">
+    Capability-scoped UI · Meadowcap tokens
+  </text>
+
+  <!-- Peer B: 3 circular nodes -->
+  <g filter="url(#handLine2)">
+    <circle cx="774" cy="322" r="28" fill="#052e16" stroke="#22c55e" stroke-width="2.4" />
+    <path d="M 764 318 L 782 318 M 777 313 L 783 318 L 777 323 M 784 328 L 766 328 M 771 323 L 765 328 L 771 333" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="774" y="372" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#4ade80">
+    Delta Sync
+  </text>
+  <text x="774" y="390" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Encrypted Willow
+  </text>
+  <text x="774" y="404" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    reconciliation
+  </text>
+
+  <g filter="url(#handLine2)">
+    <circle cx="916" cy="322" r="28" fill="#0f2942" stroke="#38bdf8" stroke-width="2.4" />
+    <circle cx="916" cy="322" r="9" fill="none" stroke="#7dd3fc" stroke-width="2" />
+    <path d="M 916 310 L 916 314 M 916 330 L 916 334 M 904 322 L 908 322 M 924 322 L 928 322" stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round" />
+  </g>
+  <text x="916" y="372" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#7dd3fc">
+    Live Cursors
+  </text>
+  <text x="916" y="390" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Offline auto-merge
+  </text>
+  <text x="916" y="404" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    60fps WebAssembly
+  </text>
+
+  <g filter="url(#handLine2)">
+    <circle cx="1058" cy="322" r="28" fill="#422006" stroke="#fbbf24" stroke-width="2.4" />
+    <path d="M 1050 322 C 1054 316, 1062 316, 1066 322 C 1062 328, 1054 328, 1050 322 Z" fill="none" stroke="#fde68a" stroke-width="2" />
+    <circle cx="1058" cy="322" r="2.5" fill="#fde68a" />
+  </g>
+  <text x="1058" y="372" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#fde68a">
+    Catch-Up
+  </text>
+  <text x="1058" y="390" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Latecomer context
+  </text>
+  <text x="1058" y="404" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    shared graph
+  </text>
+
+  <path d="M 806 322 L 882 322" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrBlue2)" />
+  <path d="M 948 322 L 1024 322" fill="none" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrTeal2)" />
+
+  <!-- Center Direct P2P Bridge -->
+  <path d="M 510 322 L 690 322" fill="none" stroke="#2dd4bf" stroke-width="2.6" stroke-dasharray="6 5" marker-start="url(#arrTeal2)" marker-end="url(#arrTeal2)" />
+  <circle cx="600" cy="296" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="600" y="300" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">2</text>
+  <text x="600" y="346" text-anchor="middle" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#5eead4">
+    Iroh Direct P2P
+  </text>
+  <text x="600" y="362" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+    Zero SaaS server
+  </text>
+
+  <!-- Bottom Center: Community Pinner -->
+  <path d="M 284 456 C 320 510, 440 536, 558 536" fill="none" stroke="#a78bfa" stroke-width="2.2" marker-start="url(#arrViolet2)" marker-end="url(#arrViolet2)" />
+  <path d="M 916 456 C 880 510, 760 536, 642 536" fill="none" stroke="#a78bfa" stroke-width="2.2" marker-start="url(#arrViolet2)" marker-end="url(#arrViolet2)" />
+
+  <g filter="url(#handLine2)">
+    <circle cx="600" cy="536" r="28" fill="#2e1065" stroke="#a78bfa" stroke-width="2.5" />
+    <rect x="589" y="525" width="22" height="9" rx="2" fill="none" stroke="#c4b5fd" stroke-width="1.8" />
+    <rect x="589" y="538" width="22" height="9" rx="2" fill="none" stroke="#c4b5fd" stroke-width="1.8" />
+  </g>
+  <circle cx="572" cy="512" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+  <text x="572" y="516" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">3</text>
+  <text x="642" y="532" font-family="'Architects Daughter', 'Virgil', 'Segoe Print', ui-rounded, system-ui, sans-serif" font-size="15" font-weight="700" fill="#c4b5fd">
+    Community Archive Pinner (excalidraw-pinner)
+  </text>
+  <text x="642" y="550" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">
+    Native iroh-willow + embedded lbug · Pins rooms while peers are offline
+  </text>
+
+  <!-- Bottom Divider & Legend -->
+  <line x1="48" y1="600" x2="1152" y2="600" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 6" />
+  <g transform="translate(88, 636)">
+    <circle cx="0" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="0" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">1</text>
+    <text x="18" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">Loads statically from GitHub Pages</text>
+
+    <circle cx="340" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="340" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">2</text>
+    <text x="358" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">Peers sync directly via CRDT + Willow25</text>
+
+    <circle cx="715" cy="0" r="11" fill="#c2410c" stroke="#f97316" stroke-width="1.5" />
+    <text x="715" y="4" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#fff7ed">3</text>
+    <text x="733" y="4" font-family="ui-monospace, monospace" font-size="11.5" fill="#cbd5e1">Community pinners archive rooms</text>
+  </g>
+</svg>

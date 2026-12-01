@@ -1,0 +1,74 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Trunk setup
+        id: check_trunk
+        run: |
+          if [ -f Cargo.toml ] && [ -f Trunk.toml ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust toolchain
+        if: steps.check_trunk.outputs.ready == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        if: steps.check_trunk.outputs.ready == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        if: steps.check_trunk.outputs.ready == 'true'
+        uses: taiki-e/install-action@trunk
+
+      - name: Build release bundle for GitHub Pages
+        if: steps.check_trunk.outputs.ready == 'true'
+        run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
+
+      - name: Fallback placeholder before first Rust milestone
+        if: steps.check_trunk.outputs.ready != 'true'
+        run: |
+          mkdir -p dist
+          printf '<!doctype html><html><body><h1>Excalidraw-rs bootstrapping</h1></body></html>\n' > dist/index.html
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
