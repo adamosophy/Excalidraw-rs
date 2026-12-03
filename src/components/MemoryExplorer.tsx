@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   FileText,
   GitBranch,
@@ -12,9 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  DecisionModelState,
+  McpServerActivity,
   MemoryActivityPayload,
   MemoryCrateNode,
   MemoryGraphPayload,
+  MemoryHealth,
 } from '../types';
 
 export type ExplorerTab = 'graph' | 'docs' | 'lessons' | 'activity';
@@ -25,6 +30,8 @@ interface MemoryExplorerProps {
   onClose: () => void;
   onOpenDocument: (docPath: string) => void;
   activity: MemoryActivityPayload | null;
+  decision?: DecisionModelState | null;
+  ladybugStats?: MemoryHealth['ladybug'] | null;
 }
 
 const LAYER_ORDER: Array<{ key: string; label: string; subtitle: string; y: number }> = [
@@ -47,12 +54,95 @@ function formatRelativeTime(iso: string): string {
   return `${Math.floor(hr / 24)}d ago`;
 }
 
+function formatRepoLabel(projectSlug: string): string {
+  if (projectSlug.includes('Excalidraw-rs')) return 'Excalidraw-rs';
+  if (projectSlug.includes('excalidraw-upstream')) return 'excalidraw-upstream';
+  return projectSlug;
+}
+
+function getServerMeta(
+  srv: McpServerActivity,
+  graph: MemoryGraphPayload | null,
+  ladybugStats?: MemoryHealth['ladybug'] | null,
+  decision?: DecisionModelState | null,
+): {
+  role: string;
+  transport: string;
+  scopeLabel: string;
+  scopeValue: string;
+} {
+  if (srv.name === 'ladybug-memory') {
+    const crates = ladybugStats?.crates ?? graph?.crates?.length ?? 10;
+    const docs = ladybugStats?.docs ?? graph?.docs?.length ?? 0;
+    const upstream = ladybugStats?.upstream_packages ?? graph?.mapsFrom?.length ?? 6;
+    const lessons = ladybugStats?.lessons ?? graph?.lessons?.length ?? 0;
+    return {
+      role: 'Embedded property-graph and BM25 operational memory storing Rust crate dependencies, governing ADRs, session notes, and runtime guardrails.',
+      transport: 'Streamable HTTP (/mcp) & SSE (/sse) on 127.0.0.1:3177',
+      scopeLabel: 'Indexed Knowledge Graph',
+      scopeValue: `${crates} crates · ${docs} docs · ${upstream} upstream refs · ${lessons} guardrails`,
+    };
+  }
+  if (srv.name === 'codebase-memory') {
+    const repos = (srv.indexedRepos || []).map(formatRepoLabel);
+    return {
+      role: 'Structural AST, symbol-caller, and Markdown heading indexer giving coding sessions fast code navigation across Excalidraw-rs and upstream Excalidraw.',
+      transport: 'Local stdio MCP binary (codebase-memory-mcp)',
+      scopeLabel: 'Watched Repositories',
+      scopeValue: repos.length > 0 ? repos.join(', ') : 'Awaiting initial index',
+    };
+  }
+  return {
+    role: 'Local System-1 non-generative decision classifier routing lightweight classification, triage, and workflow gate checks without calling paid cloud LLMs.',
+    transport: 'Streamable HTTP (/mcp), SSE (/sse) & REST (/decide) on 127.0.0.1:3178',
+    scopeLabel: 'ONNX Runtime Profile',
+    scopeValue: `${decision?.upstream || 'SupersonicLabs/Julia-1-ONNX'} · ${decision?.params || '144.3M'} · ${decision?.backend || 'onnxruntime-cpu'}${
+      decision?.warmMs ? ` (warmed in ${decision.warmMs}ms)` : ''
+    }`,
+  };
+}
+
+function LiveStatusLight({
+  pulsing,
+  healthy,
+  warning,
+  label,
+}: {
+  pulsing: boolean;
+  healthy: boolean;
+  warning?: boolean;
+  label: string;
+}) {
+  const baseColor = warning
+    ? 'bg-amber-400'
+    : healthy
+      ? 'bg-emerald-400'
+      : 'bg-rose-400';
+  return (
+    <span
+      role="status"
+      aria-label={label}
+      title={label}
+      className="relative inline-flex items-center justify-center w-2.5 h-2.5 shrink-0"
+    >
+      {pulsing && (
+        <span
+          className={`animate-ping absolute inline-flex h-full w-full rounded-full ${baseColor} opacity-80`}
+        />
+      )}
+      <span className={`relative inline-flex rounded-full w-2 h-2 ${baseColor}`} />
+    </span>
+  );
+}
+
 export function MemoryExplorer({
   open,
   initialTab,
   onClose,
   onOpenDocument,
   activity,
+  decision,
+  ladybugStats,
 }: MemoryExplorerProps) {
   const [tab, setTab] = useState<ExplorerTab>(initialTab);
   const [graph, setGraph] = useState<MemoryGraphPayload | null>(null);
@@ -60,10 +150,112 @@ export function MemoryExplorer({
   const [selectedCrateName, setSelectedCrateName] = useState<string>('excalidraw-app');
   const [docSearch, setDocSearch] = useState('');
   const [docKindFilter, setDocKindFilter] = useState<string>('all');
+  const [polledActivity, setPolledActivity] = useState<MemoryActivityPayload | null>(activity);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [pulseUntilByServer, setPulseUntilByServer] = useState<Record<string, number>>({});
+  const lastSeenEventByServerRef = useRef<Record<string, string>>({});
+  const [serversExpanded, setServersExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('mc.explorer.serversExpanded') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [recentOpsExpanded, setRecentOpsExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('mc.explorer.recentOpsExpanded') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab, open]);
+
+  useEffect(() => {
+    if (activity) {
+      setPolledActivity(activity);
+    }
+  }, [activity]);
+
+  const effectiveActivity = polledActivity || activity;
+
+  useEffect(() => {
+    if (!open) return;
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || tab !== 'activity') return;
+    let cancelled = false;
+    const refreshActivity = () => {
+      fetch('/api/memory/activity')
+        .then(async (r) => (r.ok ? ((await r.json()) as MemoryActivityPayload) : null))
+        .then((data) => {
+          if (!cancelled && data) setPolledActivity(data);
+        })
+        .catch(() => undefined);
+    };
+    refreshActivity();
+    const timer = window.setInterval(refreshActivity, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, tab]);
+
+  useEffect(() => {
+    const servers = effectiveActivity?.servers || [];
+    if (!servers.length) return;
+    const now = Date.now();
+    const nextPulses: Record<string, number> = {};
+    let changed = false;
+    for (const srv of servers) {
+      const latestId = srv.lastEvent?.id;
+      const prevId = lastSeenEventByServerRef.current[srv.name];
+      if (latestId && prevId && latestId !== prevId) {
+        nextPulses[srv.name] = now + 4500;
+        changed = true;
+      }
+      if (latestId) {
+        lastSeenEventByServerRef.current[srv.name] = latestId;
+      }
+    }
+    if (changed) {
+      setPulseUntilByServer((prev) => ({ ...prev, ...nextPulses }));
+    }
+  }, [effectiveActivity]);
+
+  const toggleServersSection = () => {
+    setServersExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('mc.explorer.serversExpanded', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleRecentOpsSection = () => {
+    setRecentOpsExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('mc.explorer.recentOpsExpanded', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleServerRow = (name: string) => {
+    setExpandedServers((prev) => ({ ...prev, [name]: !prev[name] }));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -189,34 +381,66 @@ export function MemoryExplorer({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-2.5 border-b border-slate-800 bg-slate-950/40 flex items-center gap-1 overflow-x-auto shrink-0">
-          {(
-            [
-              { id: 'graph', label: `Architecture Map (${totalCrates})`, icon: Layers },
-              { id: 'docs', label: `Indexed Docs (${graph?.docs?.length ?? 0})`, icon: BookOpen },
-              { id: 'lessons', label: `Lessons & Guardrails (${graph?.lessons?.length ?? 0})`, icon: ShieldAlert },
-              { id: 'activity', label: `Live MCP Activity (${activity?.events.length ?? 0})`, icon: Activity },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'border-blue-500 text-[#e5e9f0]'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {(() => {
+          const servers = effectiveActivity?.servers || [];
+          const anyActive = servers.some((s) => Boolean(s.activeOp));
+          const anyRecent = servers.some(
+            (s) =>
+              (pulseUntilByServer[s.name] || 0) > nowMs ||
+              (s.lastEvent?.ts ? nowMs - Date.parse(s.lastEvent.ts) < 6000 : false),
+          );
+          const anyWarning = servers.some((s) => s.status !== 'connected');
+          const allHealthy = servers.length > 0 && servers.every((s) => s.status === 'connected');
+          const activityPulsing = anyActive || anyRecent;
+          return (
+            <div className="px-5 pt-2.5 border-b border-slate-800 bg-slate-950/40 flex items-center gap-1 overflow-x-auto shrink-0">
+              {(
+                [
+                  { id: 'graph', label: `Architecture Map (${totalCrates})`, icon: Layers },
+                  { id: 'docs', label: `Indexed Docs (${graph?.docs?.length ?? 0})`, icon: BookOpen },
+                  {
+                    id: 'lessons',
+                    label: `Lessons & Guardrails (${graph?.lessons?.length ?? 0})`,
+                    icon: ShieldAlert,
+                  },
+                  { id: 'activity', label: 'Live MCP Activity', icon: Activity },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'border-blue-500 text-[#e5e9f0]'
+                        : 'border-transparent text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                    {item.id === 'activity' && (
+                      <LiveStatusLight
+                        pulsing={activityPulsing}
+                        healthy={allHealthy}
+                        warning={anyWarning}
+                        label={
+                          activityPulsing
+                            ? 'Live MCP activity in progress'
+                            : allHealthy
+                              ? 'All MCP servers connected'
+                              : 'One or more MCP servers starting'
+                        }
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
@@ -597,73 +821,210 @@ export function MemoryExplorer({
 
           {tab === 'activity' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {(activity?.servers || []).map((srv) => (
-                  <div
-                    key={srv.name}
-                    className="p-4 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-sm font-semibold text-[#e5e9f0]">
-                        {srv.name}
-                      </span>
-                      <span
-                        className={`text-xs font-mono ${
-                          srv.status === 'connected' ? 'text-emerald-400' : 'text-amber-400'
-                        }`}
+              {/* Collapsible MCP Servers Summary List */}
+              <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={toggleServersSection}
+                  aria-expanded={serversExpanded}
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#e5e9f0]">
+                    {serversExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    <span>MCP Servers</span>
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {(effectiveActivity?.servers || []).length} configured
+                  </span>
+                </button>
+
+                {serversExpanded && (
+                  <div className="divide-y divide-slate-800/70 border-t border-slate-800">
+                    {(effectiveActivity?.servers || []).map((srv) => {
+                      const isExpanded = Boolean(expandedServers[srv.name]);
+                      const isConnected = srv.status === 'connected';
+                      const isWarning =
+                        srv.status === 'starting' ||
+                        srv.status === 'warming' ||
+                        srv.status === 'pending';
+                      const hasRecentEvent = srv.lastEvent?.ts
+                        ? nowMs - Date.parse(srv.lastEvent.ts) < 6000
+                        : false;
+                      const isPulsing =
+                        Boolean(srv.activeOp) ||
+                        hasRecentEvent ||
+                        (pulseUntilByServer[srv.name] || 0) > nowMs;
+                      const meta = getServerMeta(srv, graph, ladybugStats, decision);
+                      const statusLabel = srv.activeOp
+                        ? `${srv.name}: active (${srv.activeOp.op})`
+                        : isPulsing
+                          ? `${srv.name}: recent MCP operation`
+                          : `${srv.name}: ${srv.status}`;
+
+                      return (
+                        <div key={srv.name}>
+                          <button
+                            type="button"
+                            onClick={() => toggleServerRow(srv.name)}
+                            aria-expanded={isExpanded}
+                            className="w-full px-4 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-slate-900/60 transition-colors"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {isExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              )}
+                              <span className="font-mono text-xs font-semibold text-[#e5e9f0] shrink-0">
+                                {srv.name}
+                              </span>
+                              <span className="text-xs text-slate-400 truncate">
+                                {srv.stateLabel}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-3 shrink-0">
+                              {srv.lastEvent && (
+                                <span className="hidden sm:inline text-[11px] font-mono text-slate-500 tabular-nums">
+                                  {srv.lastEvent.op} · {formatRelativeTime(srv.lastEvent.ts)}
+                                </span>
+                              )}
+                              <LiveStatusLight
+                                pulsing={isPulsing}
+                                healthy={isConnected}
+                                warning={isWarning}
+                                label={statusLabel}
+                              />
+                            </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="px-4 py-3.5 bg-slate-900/45 border-t border-slate-800/60 space-y-3">
+                              <p className="text-xs text-slate-300 leading-relaxed">{meta.role}</p>
+
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                                <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
+                                  <div className="text-[11px] font-medium text-slate-400">
+                                    Transport &amp; Endpoint
+                                  </div>
+                                  <div className="font-mono text-[11px] text-slate-200 break-words">
+                                    {meta.transport}
+                                  </div>
+                                </div>
+                                <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
+                                  <div className="text-[11px] font-medium text-slate-400">
+                                    {meta.scopeLabel}
+                                  </div>
+                                  <div className="text-[11px] text-slate-200 break-words">
+                                    {meta.scopeValue}
+                                  </div>
+                                </div>
+                                <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
+                                  <div className="text-[11px] font-medium text-slate-400">
+                                    Last Operation
+                                  </div>
+                                  <div className="font-mono text-[11px] text-slate-200 tabular-nums">
+                                    {srv.lastEvent
+                                      ? `${srv.lastEvent.op} · ${srv.lastEvent.target} (${srv.lastEvent.durationMs}ms · ${formatRelativeTime(srv.lastEvent.ts)})`
+                                      : 'No operations recorded yet'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {srv.recentEvents.length > 0 && (
+                                <div className="space-y-1">
+                                  <div className="text-[11px] font-medium text-slate-400">
+                                    Recent Calls on {srv.name}
+                                  </div>
+                                  <div className="divide-y divide-slate-800/50 rounded border border-slate-800/80 bg-slate-950/50">
+                                    {srv.recentEvents.slice(0, 4).map((ev) => (
+                                      <div
+                                        key={ev.id}
+                                        className="px-3 py-1.5 flex items-center justify-between gap-3 text-[11px]"
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <span className="font-mono text-blue-300 shrink-0">
+                                            {ev.op}
+                                          </span>
+                                          <span className="text-slate-300 truncate">
+                                            {ev.target}
+                                          </span>
+                                        </div>
+                                        <span className="font-mono text-slate-500 shrink-0 tabular-nums">
+                                          {ev.durationMs}ms · {formatRelativeTime(ev.ts)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Collapsible Recent Memory Operations */}
+              <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={toggleRecentOpsSection}
+                  aria-expanded={recentOpsExpanded}
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#e5e9f0]">
+                    {recentOpsExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    <span>Recent Memory Operations</span>
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {effectiveActivity?.events.length ?? 0} recent events
+                  </span>
+                </button>
+
+                {recentOpsExpanded && (
+                  <div className="divide-y divide-slate-800/70 border-t border-slate-800">
+                    {(effectiveActivity?.events || []).map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
                       >
-                        {srv.activeOp ? `Active: ${srv.activeOp.op}` : srv.status}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-300">{srv.stateLabel}</p>
-                    {srv.lastEvent && (
-                      <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                        Last op: {srv.lastEvent.op} · {formatRelativeTime(srv.lastEvent.ts)} (
-                        {srv.lastEvent.durationMs}ms)
+                        <div className="flex items-center gap-3 min-w-0">
+                          <GitBranch className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span className="font-mono text-slate-400 w-28 shrink-0 truncate">
+                            {ev.server}
+                          </span>
+                          <span className="font-mono font-medium text-blue-300 shrink-0">
+                            {ev.op}
+                          </span>
+                          <span className="text-slate-300 truncate">{ev.target}</span>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                          <span>{ev.durationMs}ms</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {formatRelativeTime(ev.ts)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                    {(!effectiveActivity || effectiveActivity.events.length === 0) && (
+                      <p className="p-4 text-xs text-slate-400">
+                        Waiting for live MCP activity events...
                       </p>
                     )}
                   </div>
-                ))}
-              </div>
-
-              <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#e5e9f0]">Recent Memory Operations</span>
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {activity?.events.length ?? 0} recent events
-                  </span>
-                </div>
-                <div className="divide-y divide-slate-800/70">
-                  {(activity?.events || []).map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <GitBranch className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span className="font-mono text-slate-400 w-28 shrink-0 truncate">
-                          {ev.server}
-                        </span>
-                        <span className="font-mono font-medium text-blue-300 shrink-0">
-                          {ev.op}
-                        </span>
-                        <span className="text-slate-300 truncate">{ev.target}</span>
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
-                        <span>{ev.durationMs}ms</span>
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3 h-3" />
-                          {formatRelativeTime(ev.ts)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                  {(!activity || activity.events.length === 0) && (
-                    <p className="p-4 text-xs text-slate-400">
-                      Waiting for live MCP activity events...
-                    </p>
-                  )}
-                </div>
+                )}
               </div>
             </div>
           )}

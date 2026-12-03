@@ -29,6 +29,11 @@
         "type": "local",
         "command": ["/usr/local/bin/codebase-memory-mcp"],
         "disabled": false
+      },
+      "decision-model": {
+        "type": "remote",
+        "url": "http://127.0.0.1:3178/mcp",
+        "disabled": false
       }
     }
   }

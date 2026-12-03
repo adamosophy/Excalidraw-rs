@@ -29,7 +29,9 @@ chmod 700 "$RUNTIME_DIR/private" || true
 if [ -d "$SEED_DIR" ]; then
   cp -f "$SEED_DIR/ladybug_memory_mcp.py" "$RUNTIME_DIR/bin/ladybug_memory_mcp.py"
   cp -f "$SEED_DIR/sync_ladybug_memory.py" "$RUNTIME_DIR/bin/sync_ladybug_memory.py"
+  [ -f "$SEED_DIR/decision_mcp.py" ] && cp -f "$SEED_DIR/decision_mcp.py" "$RUNTIME_DIR/bin/decision_mcp.py"
   chmod +x "$RUNTIME_DIR/bin/ladybug_memory_mcp.py" "$RUNTIME_DIR/bin/sync_ladybug_memory.py"
+  [ -f "$RUNTIME_DIR/bin/decision_mcp.py" ] && chmod +x "$RUNTIME_DIR/bin/decision_mcp.py"
   cp -f "$SEED_DIR/opencode.jsonc" "$RUNTIME_DIR/opencode-config/opencode.jsonc"
   [ -f "$RUNTIME_DIR/archon-home/config.yaml" ] || cp -f "$SEED_DIR/archon-config.yaml" "$RUNTIME_DIR/archon-home/config.yaml"
 fi
@@ -264,3 +266,23 @@ fi
 if [ -x "$CACHE_DIR/ladybug-venv/bin/python" ] && [ ! -f "$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" ] && [ -f "$RUNTIME_DIR/bin/sync_ladybug_memory.py" ]; then
   "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" || true
 fi
+
+# Provision local Jev-equivalent System-1 decision model (SupersonicLabs/Julia-1-ONNX, Apache 2.0)
+DECISION_MODEL_DIR="$CACHE_DIR/decision-model/julia-1-onnx"
+mkdir -p "$DECISION_MODEL_DIR"
+if [ -x "$CACHE_DIR/bin/uv" ] && [ ! -x "$CACHE_DIR/decision-venv/bin/python" ]; then
+  "$CACHE_DIR/bin/uv" venv "$CACHE_DIR/decision-venv" --python python3 >/dev/null 2>&1 || true
+  "$CACHE_DIR/bin/uv" pip install --python "$CACHE_DIR/decision-venv/bin/python" \
+    onnxruntime tokenizers numpy "mcp>=1.9,<2" starlette uvicorn >/dev/null 2>&1 || true
+fi
+
+for f in tokenizer.json tokenizer_config.json model.onnx model.onnx.data; do
+  if [ ! -s "$DECISION_MODEL_DIR/$f" ]; then
+    TMP_F="$DECISION_MODEL_DIR/${f}.tmp"
+    if curl -fsSL -o "$TMP_F" "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/resolve/main/${f}"; then
+      mv -f "$TMP_F" "$DECISION_MODEL_DIR/$f"
+    else
+      rm -f "$TMP_F"
+    fi
+  fi
+done

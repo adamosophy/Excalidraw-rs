@@ -1,9 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Check, Edit3, Eye, FileCode, RotateCcw, Save } from 'lucide-react';
+import {
+  Check,
+  Edit3,
+  Eye,
+  FileCode,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RotateCcw,
+  Save,
+} from 'lucide-react';
 import type { RepoDocItem } from '../types';
 import { MarkdownViewer } from './MarkdownViewer';
 
 type DocViewMode = 'rendered' | 'raw' | 'edit';
+const SPECS_LIST_COLLAPSED_KEY = 'mc.specs.listCollapsed';
 
 interface SpecsEditorPaneProps {
   documents: RepoDocItem[];
@@ -19,6 +29,13 @@ export function SpecsEditorPane({
   onDocSynced,
 }: SpecsEditorPaneProps) {
   const [mode, setMode] = useState<DocViewMode>('rendered');
+  const [listCollapsed, setListCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SPECS_LIST_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [docContent, setDocContent] = useState('');
   const [draftContent, setDraftContent] = useState('');
   const [loading, setLoading] = useState(false);
@@ -26,6 +43,18 @@ export function SpecsEditorPane({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pendingDocSwitch, setPendingDocSwitch] = useState<string | null>(null);
+
+  const toggleListCollapsed = () => {
+    setListCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SPECS_LIST_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
 
   const isDirty = mode === 'edit' && draftContent !== docContent;
 
@@ -107,41 +136,69 @@ export function SpecsEditorPane({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] xl:grid-cols-[340px_1fr] gap-4 min-h-[calc(100vh-10.5rem)] lg:h-[calc(100vh-10.5rem)]">
+    <div
+      className={`grid grid-cols-1 ${
+        listCollapsed ? '' : 'lg:grid-cols-[300px_1fr] xl:grid-cols-[340px_1fr]'
+      } gap-4 min-h-[calc(100vh-10.5rem)] lg:h-[calc(100vh-10.5rem)]`}
+    >
       {/* Document List */}
-      <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden flex flex-col min-h-0">
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
-          <h3 className="text-sm font-semibold text-[#e5e9f0]">Specs, ADRs & Session Log</h3>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-            {documents.length}
-          </span>
-        </div>
-        <div className="divide-y divide-slate-800/80 flex-1 overflow-y-auto">
-          {documents.map((doc) => {
-            const active = doc.path === selectedDocPath;
-            return (
-              <button
-                key={doc.path}
-                type="button"
-                onClick={() => requestSelectDoc(doc.path)}
-                className={`w-full px-4 py-2.5 text-left transition-colors ${
-                  active ? 'bg-slate-800 text-[#e5e9f0]' : 'hover:bg-slate-800/40 text-slate-300'
-                }`}
-              >
-                <div className="text-xs font-medium truncate">{doc.title}</div>
-                <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
-                  {doc.kind} · {doc.path}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      {!listCollapsed && (
+        <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden flex flex-col min-h-0">
+          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+            <h3 className="text-sm font-semibold text-[#e5e9f0]">Specs, ADRs & Session Log</h3>
+            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              {documents.length}
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/80 flex-1 overflow-y-auto">
+            {documents.map((doc) => {
+              const active = doc.path === selectedDocPath;
+              return (
+                <button
+                  key={doc.path}
+                  type="button"
+                  onClick={() => requestSelectDoc(doc.path)}
+                  className={`w-full px-4 py-2.5 text-left transition-colors ${
+                    active ? 'bg-slate-800 text-[#e5e9f0]' : 'hover:bg-slate-800/40 text-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-medium truncate">{doc.title}</div>
+                  <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                    {doc.kind} · {doc.path}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Document Reader / In-Place Editor */}
       <section className="rounded-lg border border-slate-800 bg-slate-900/40 flex flex-col overflow-hidden min-h-0">
         <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={toggleListCollapsed}
+              title={
+                listCollapsed
+                  ? 'Expand Specs, ADRs & Session Log'
+                  : 'Collapse Specs, ADRs & Session Log'
+              }
+              aria-label={
+                listCollapsed
+                  ? 'Expand Specs, ADRs & Session Log'
+                  : 'Collapse Specs, ADRs & Session Log'
+              }
+              aria-expanded={!listCollapsed}
+              className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0"
+            >
+              {listCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
             <span className="text-xs font-mono text-slate-300 truncate">{selectedDocPath}</span>
             {isDirty && (
               <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap shrink-0">

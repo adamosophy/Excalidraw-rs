@@ -111,7 +111,17 @@ export function MarkdownViewer({
               {children}
             </h4>
           ),
-          p: ({ children }) => <p className="my-2.5 text-sm text-slate-300 leading-relaxed">{children}</p>,
+          p: ({ node, children }) => {
+            const hasImage = Boolean(
+              node?.children?.some(
+                (child) => child.type === 'element' && child.tagName === 'img',
+              ),
+            );
+            if (hasImage) {
+              return <div className="my-2.5 text-sm text-slate-300 leading-relaxed">{children}</div>;
+            }
+            return <p className="my-2.5 text-sm text-slate-300 leading-relaxed">{children}</p>;
+          },
           a: ({ href = '', children }) => {
             const internalMd = resolveDocLinkTarget(docPath, href);
             if (internalMd && onNavigateDoc) {

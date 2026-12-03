@@ -12,7 +12,10 @@ import type {
   CrateBuildStatus,
   CrateStatusCounts,
   CrateSummary,
+  DailyActivityCell,
+  DecisionModelState,
   GitHubCommit,
+  GitHubPagesStatus,
   GitHubPull,
   GitHubWorkflowRun,
   McpActivityEvent,
@@ -60,7 +63,22 @@ const LADYBUG_PID_FILE = '/tmp/ladybug-mcp.pid';
 const LADYBUG_VENV_PY = path.join(CACHE_DIR, 'ladybug-venv/bin/python');
 const LADYBUG_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/ladybug_memory_mcp.py');
 const LADYBUG_LOG_FILE = path.join(CACHE_DIR, 'ladybug-memory/mcp-sse.log');
+const DECISION_HOST = '127.0.0.1';
+const DECISION_PORT = 3178;
+const DECISION_BASE_URL = `http://${DECISION_HOST}:${DECISION_PORT}`;
+const DECISION_HEALTH_URL = `${DECISION_BASE_URL}/health`;
+const DECISION_ACTIVITY_URL = `${DECISION_BASE_URL}/activity`;
+const DECISION_DECIDE_URL = `${DECISION_BASE_URL}/decide`;
+const DECISION_VENV_PY = path.join(CACHE_DIR, 'decision-venv/bin/python');
+const DECISION_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/decision_mcp.py');
+const DECISION_MODEL_DIR = path.join(CACHE_DIR, 'decision-model/julia-1-onnx');
+const DECISION_LOG_FILE = path.join(CACHE_DIR, 'decision-model/mcp-sse.log');
 const CBM_ACTIVITY_DB = path.join(os.homedir(), '.cache/codebase-memory-mcp/activity.db');
+const CBM_REPO_DB = path.join(
+  os.homedir(),
+  '.cache/codebase-memory-mcp/root-.factory-runtime-Excalidraw-rs.db',
+);
+const ACTIVITY_HISTORY_FILE = path.join(CACHE_DIR, 'activity-history.json');
 
 const BASE_WORKSPACE_CRATES: Array<Omit<CrateSummary, 'status'>> = [
   {
@@ -133,6 +151,7 @@ function syncFactorySeedFiles(): void {
       ['rehydrate.sh', REHYDRATE_SCRIPT, 0o755, true],
       ['ladybug_memory_mcp.py', LADYBUG_MCP_SCRIPT, 0o755, true],
       ['sync_ladybug_memory.py', path.join(RUNTIME_DIR, 'bin/sync_ladybug_memory.py'), 0o755, true],
+      ['decision_mcp.py', DECISION_MCP_SCRIPT, 0o755, true],
       ['opencode.jsonc', OPENCODE_CONFIG, undefined, !fs.existsSync(OPENCODE_CONFIG)],
       ['archon-config.yaml', ARCHON_CONFIG, undefined, !fs.existsSync(ARCHON_CONFIG)],
     ];
@@ -186,6 +205,8 @@ function loadFactoryEnv(): NodeJS.ProcessEnv {
 
 let ladybugProc: ChildProcess | null = null;
 let ladybugStarting: Promise<void> | null = null;
+let decisionProc: ChildProcess | null = null;
+let decisionStarting: Promise<void> | null = null;
 let archonWebProc: ChildProcess | null = null;
 let archonWebStarting: Promise<void> | null = null;
 let shuttingDown = false;
@@ -293,6 +314,100 @@ async function ensureLadybugMemoryServer(): Promise<void> {
   });
 
   return ladybugStarting;
+}
+
+async function isDecisionHealthy(): Promise<boolean> {
+  try {
+    const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(1200) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchDecisionHealth(): Promise<DecisionModelState> {
+  const filesPresent =
+    fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx')) &&
+    fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx.data')) &&
+    fs.existsSync(path.join(DECISION_MODEL_DIR, 'tokenizer.json'));
+  const fallback: DecisionModelState = {
+    ok: false,
+    ready: false,
+    filesPresent,
+    model: 'local/julia-1-onnx',
+    upstream: 'SupersonicLabs/Julia-1-ONNX',
+    params: '144.3M',
+    license: 'Apache-2.0',
+    backend: 'onnxruntime-cpu',
+    error: filesPresent ? 'Starting decision server' : 'Downloading Julia-1-ONNX weights',
+  };
+  try {
+    const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return { ...fallback, error: `HTTP ${res.status}` };
+    return (await res.json()) as DecisionModelState;
+  } catch {
+    return fallback;
+  }
+}
+
+async function ensureDecisionServer(): Promise<void> {
+  if (shuttingDown) return;
+  if (decisionProc && !decisionProc.killed && decisionProc.exitCode === null) return;
+  if (decisionStarting) return decisionStarting;
+
+  decisionStarting = (async () => {
+    syncFactorySeedFiles();
+    if (await isDecisionHealthy()) return;
+    if (!fs.existsSync(DECISION_VENV_PY) || !fs.existsSync(DECISION_MCP_SCRIPT)) return;
+
+    fs.mkdirSync(path.dirname(DECISION_LOG_FILE), { recursive: true });
+    const logFd = fs.openSync(DECISION_LOG_FILE, 'a');
+    const child = spawn(
+      DECISION_VENV_PY,
+      [
+        DECISION_MCP_SCRIPT,
+        '--transport',
+        'sse',
+        '--host',
+        DECISION_HOST,
+        '--port',
+        String(DECISION_PORT),
+      ],
+      {
+        cwd: RUNTIME_DIR,
+        env: loadFactoryEnv(),
+        stdio: ['ignore', logFd, logFd],
+      },
+    );
+    fs.closeSync(logFd);
+    decisionProc = child;
+
+    child.on('exit', (code) => {
+      if (decisionProc === child) decisionProc = null;
+      if (!shuttingDown && code !== 0) {
+        setTimeout(() => {
+          void ensureDecisionServer();
+        }, 3000);
+      }
+    });
+
+    for (let i = 0; i < 20; i += 1) {
+      if (await isDecisionHealthy()) {
+        if (fs.existsSync('/usr/local/bin/opencode')) {
+          void execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
+            env: loadFactoryEnv(),
+            timeout: 8000,
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  })().finally(() => {
+    decisionStarting = null;
+  });
+
+  return decisionStarting;
 }
 
 async function isArchonWebHealthy(): Promise<boolean> {
@@ -416,15 +531,26 @@ function resolveBin(candidates: string[]): string | null {
   return null;
 }
 
-async function getOpenCodeVersion(): Promise<string> {
+async function getOpenCodeInfo(): Promise<{ version: string; updatedAt: string | null }> {
   const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
-  if (!bin) return '';
+  if (!bin) return { version: '', updatedAt: null };
+  let updatedAt: string | null = null;
+  try {
+    const resolved = fs.realpathSync(bin);
+    updatedAt = fs.statSync(resolved).mtime.toISOString();
+  } catch {
+    updatedAt = null;
+  }
   try {
     const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 3000 });
-    return stdout.trim();
+    return { version: stdout.trim(), updatedAt };
   } catch {
-    return '';
+    return { version: '', updatedAt };
   }
+}
+
+async function getOpenCodeVersion(): Promise<string> {
+  return (await getOpenCodeInfo()).version;
 }
 
 async function isCodebaseMemoryReady(): Promise<boolean> {
@@ -465,6 +591,8 @@ async function needsRuntimeHydration(): Promise<boolean> {
     !hasSession ||
     !fs.existsSync(FACTORY_ENV) ||
     !fs.existsSync(LADYBUG_VENV_PY) ||
+    !fs.existsSync(DECISION_VENV_PY) ||
+    !fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx.data')) ||
     !hasGh ||
     !fs.existsSync(ARCHON_CHECKOUT) ||
     !fs.existsSync(path.join(ARCHON_WEB_DIST, 'index.html')) ||
@@ -526,6 +654,7 @@ function triggerRehydrate(force = false): Promise<void> {
       rehydratePromise = null;
       cachedModels = null;
       void ensureLadybugMemoryServer();
+      void ensureDecisionServer();
       void ensureArchonWebServer();
     });
 
@@ -615,6 +744,11 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
           'codebase-memory': {
             type: 'local',
             command: ['/usr/local/bin/codebase-memory-mcp'],
+            disabled: false,
+          },
+          'decision-model': {
+            type: 'remote',
+            url: `http://${DECISION_HOST}:${DECISION_PORT}/mcp`,
             disabled: false,
           },
         },
@@ -813,6 +947,7 @@ interface CachedGitHubState {
   commits: GitHubCommit[];
   pulls: GitHubPull[];
   workflowRuns: GitHubWorkflowRun[];
+  pagesStatus: GitHubPagesStatus;
   error?: string;
 }
 
@@ -821,6 +956,10 @@ let ghCache: CachedGitHubState = {
   commits: [],
   pulls: [],
   workflowRuns: [],
+  pagesStatus: {
+    enabled: false,
+    url: `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`,
+  },
 };
 
 async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
@@ -840,10 +979,10 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
   const env = loadFactoryEnv();
   const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
   try {
-    const [commitsRes, prsRes, runsRes] = await Promise.all([
+    const [commitsRes, prsRes, runsRes, repoMetaRes] = await Promise.all([
       execFileAsync(
         ghBin,
-        ['api', `repos/${repoSlug}/commits?per_page=10`],
+        ['api', `repos/${repoSlug}/commits?per_page=100`],
         { env, timeout: 8000 },
       ),
       execFileAsync(
@@ -876,6 +1015,11 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
         ],
         { env, timeout: 8000 },
       ),
+      execFileAsync(
+        ghBin,
+        ['api', `repos/${repoSlug}`],
+        { env, timeout: 6000 },
+      ).catch(() => ({ stdout: '{}' })),
     ]);
 
     const rawCommits = JSON.parse(commitsRes.stdout || '[]') as Array<{
@@ -932,11 +1076,31 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
       url: r.url,
     }));
 
+    const repoMeta = JSON.parse(repoMetaRes.stdout || '{}') as {
+      private?: boolean;
+      visibility?: string;
+      has_pages?: boolean;
+    };
+    const pagesEnabled = Boolean(repoMeta.has_pages);
+    const visibility = repoMeta.visibility || (repoMeta.private ? 'private' : 'public');
+    const pagesUrl = `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`;
+    const pagesStatus: GitHubPagesStatus = {
+      enabled: pagesEnabled,
+      visibility,
+      url: pagesUrl,
+      message: pagesEnabled
+        ? 'Live GitHub Pages deployment active'
+        : repoMeta.private
+          ? 'GitHub Pages is not enabled for this private repository on a free GitHub plan. Switch repository visibility to public or upgrade the GitHub plan, then re-run Pages deployment.'
+          : 'GitHub Pages is not enabled in repository Settings -> Pages yet.',
+    };
+
     ghCache = {
       fetchedAt: Date.now(),
       commits,
       pulls,
       workflowRuns,
+      pagesStatus,
     };
   } catch (err) {
     ghCache = {
@@ -1147,18 +1311,255 @@ except Exception:
   }
 }
 
+interface StoredDayActivity {
+  codeCount: number;
+  docCount: number;
+  mcpEvents: number;
+}
+
+function recordLocalActivity(kind: 'code' | 'doc' | 'mcp', delta = 1): void {
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    let data: Record<string, StoredDayActivity> = {};
+    if (fs.existsSync(ACTIVITY_HISTORY_FILE)) {
+      data = JSON.parse(fs.readFileSync(ACTIVITY_HISTORY_FILE, 'utf-8')) as Record<
+        string,
+        StoredDayActivity
+      >;
+    }
+    const prev = data[day] || { codeCount: 0, docCount: 0, mcpEvents: 0 };
+    if (kind === 'code') prev.codeCount += delta;
+    else if (kind === 'doc') prev.docCount += delta;
+    else prev.mcpEvents += delta;
+    data[day] = prev;
+    fs.mkdirSync(path.dirname(ACTIVITY_HISTORY_FILE), { recursive: true });
+    fs.writeFileSync(ACTIVITY_HISTORY_FILE, JSON.stringify(data, null, 2), 'utf-8');
+  } catch {
+    // Ignore non-fatal metric write error
+  }
+}
+
+async function triggerCodebaseMemoryReindex(): Promise<boolean> {
+  if (!fs.existsSync('/usr/local/bin/codebase-memory-mcp') || !fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    return false;
+  }
+  try {
+    await execFileAsync(
+      '/usr/local/bin/codebase-memory-mcp',
+      ['cli', 'index_repository', '--repo_path', REPO_DIR],
+      { env: loadFactoryEnv(), timeout: 25000 },
+    );
+    cachedCbm = null;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let cachedHeatmap: { fetchedAt: number; cells: DailyActivityCell[] } | null = null;
+
+async function buildDailyActivityHeatmap(
+  commits: GitHubCommit[],
+  force = false,
+): Promise<DailyActivityCell[]> {
+  if (!force && cachedHeatmap && Date.now() - cachedHeatmap.fetchedAt < 15_000) {
+    return cachedHeatmap.cells;
+  }
+
+  const byDay = new Map<string, DailyActivityCell>();
+  const ensureDay = (date: string): DailyActivityCell => {
+    let cell = byDay.get(date);
+    if (!cell) {
+      cell = { date, count: 0, codeCount: 0, docCount: 0, commits: 0, mcpEvents: 0 };
+      byDay.set(date, cell);
+    }
+    return cell;
+  };
+
+  // 1. Git commits from GitHub snapshot (persists across container resets & accounts)
+  for (const c of commits) {
+    const date = (c.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const cell = ensureDay(date);
+    cell.commits += 1;
+    const isDocCommit = /\b(adr|docs?|session|readme|spec|guide)\b/i.test(c.message);
+    if (isDocCommit) cell.docCount += 1;
+    else cell.codeCount += 1;
+  }
+
+  // 2. Local git log --numstat inside REPO_DIR for finer file-level code vs doc counts
+  if (fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    try {
+      const { stdout } = await execFileAsync(
+        'git',
+        ['-C', REPO_DIR, 'log', '-n', '60', '--date=short', '--pretty=format:@@@%ad', '--name-only'],
+        { timeout: 3000 },
+      );
+      let curDate = '';
+      for (const line of stdout.split('\n')) {
+        const s = line.trim();
+        if (!s) continue;
+        if (s.startsWith('@@@')) {
+          curDate = s.slice(3).trim();
+          continue;
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(curDate)) continue;
+        const cell = ensureDay(curDate);
+        if (s.endsWith('.md') || s.startsWith('docs/')) cell.docCount += 1;
+        else cell.codeCount += 1;
+      }
+    } catch {
+      // Ignore git history read failures
+    }
+  }
+
+  // 3. Codebase Memory MCP indexed file_hashes mtimes + daemon indexing logs
+  const cbmStatsPy = `
+import json, sqlite3, sys, datetime
+out = {"files": {}, "events": {}}
+try:
+    if sys.argv[1]:
+        con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=1.0)
+        for rel, mtime_ns in con.execute("SELECT rel_path, mtime_ns FROM file_hashes WHERE mtime_ns > 0"):
+            d = datetime.datetime.fromtimestamp(mtime_ns / 1e9, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+            bucket = out["files"].setdefault(d, {"code": 0, "doc": 0})
+            if rel.endswith(".md") or rel.startswith("docs/"):
+                bucket["doc"] += 1
+            else:
+                bucket["code"] += 1
+except Exception:
+    pass
+try:
+    if sys.argv[2]:
+        act = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro", uri=True, timeout=1.0)
+        for ts, cnt in act.execute("SELECT substr(ts, 1, 10), COUNT(*) FROM daemon_logs WHERE source IN ('index.worker', 'daemon.index.result', 'index.repo') GROUP BY 1"):
+            out["events"][ts] = int(cnt)
+except Exception:
+    pass
+print(json.dumps(out))
+`;
+  try {
+    const { stdout } = await execFileAsync(
+      'python3',
+      [
+        '-c',
+        cbmStatsPy,
+        fs.existsSync(CBM_REPO_DB) ? CBM_REPO_DB : '',
+        fs.existsSync(CBM_ACTIVITY_DB) ? CBM_ACTIVITY_DB : '',
+      ],
+      { timeout: 2500 },
+    );
+    const parsed = JSON.parse(stdout || '{}') as {
+      files?: Record<string, { code: number; doc: number }>;
+      events?: Record<string, number>;
+    };
+    for (const [date, counts] of Object.entries(parsed.files || {})) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const cell = ensureDay(date);
+      // Cap initial-clone burst per file count while distinguishing real changes
+      cell.codeCount = Math.max(cell.codeCount, Math.min(counts.code, 12));
+      cell.docCount = Math.max(cell.docCount, Math.min(counts.doc, 12));
+    }
+    for (const [date, evCount] of Object.entries(parsed.events || {})) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const cell = ensureDay(date);
+      cell.mcpEvents += evCount;
+    }
+  } catch {
+    // Ignore optional CBM db errors
+  }
+
+  // 4. Local persistent document/ADR edit history recorded in ACTIVITY_HISTORY_FILE
+  try {
+    if (fs.existsSync(ACTIVITY_HISTORY_FILE)) {
+      const hist = JSON.parse(fs.readFileSync(ACTIVITY_HISTORY_FILE, 'utf-8')) as Record<
+        string,
+        StoredDayActivity
+      >;
+      for (const [date, vals] of Object.entries(hist)) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const cell = ensureDay(date);
+        cell.codeCount += vals.codeCount || 0;
+        cell.docCount += vals.docCount || 0;
+        cell.mcpEvents += vals.mcpEvents || 0;
+      }
+    }
+  } catch {
+    // Ignore history read failure
+  }
+
+  // Build exact 12-week (84-day) calendar matrix ending at the Saturday of current week (or padded to full weeks)
+  const today = new Date();
+  const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+  const endDayOfWeek = todayUtc.getUTCDay(); // 0=Sun .. 6=Sat
+  const daysToEndOfWeek = 6 - endDayOfWeek;
+  const endUtc = new Date(todayUtc.getTime() + daysToEndOfWeek * 86400_000);
+  const startUtc = new Date(endUtc.getTime() - 83 * 86400_000);
+
+  const cells: DailyActivityCell[] = [];
+  for (let i = 0; i < 84; i += 1) {
+    const dt = new Date(startUtc.getTime() + i * 86400_000);
+    const isoDate = dt.toISOString().slice(0, 10);
+    const future = dt.getTime() > todayUtc.getTime();
+    const existing = byDay.get(isoDate);
+    if (future || !existing) {
+      cells.push({
+        date: isoDate,
+        count: 0,
+        codeCount: 0,
+        docCount: 0,
+        commits: 0,
+        mcpEvents: 0,
+      });
+    } else {
+      const total =
+        existing.codeCount + existing.docCount + existing.commits + (existing.mcpEvents > 0 ? 1 : 0);
+      cells.push({
+        ...existing,
+        count: total,
+      });
+    }
+  }
+
+  cachedHeatmap = { fetchedAt: Date.now(), cells };
+  return cells;
+}
+
+async function fetchDecisionActivity(): Promise<{
+  ok: boolean;
+  activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
+  events: McpActivityEvent[];
+}> {
+  try {
+    const res = await fetch(DECISION_ACTIVITY_URL, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return { ok: false, activeOp: null, events: [] };
+    return (await res.json()) as {
+      ok: boolean;
+      activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
+      events: McpActivityEvent[];
+    };
+  } catch {
+    return { ok: false, activeOp: null, events: [] };
+  }
+}
+
 async function buildMemoryActivityPayload(
   mcpServers: McpServerStatus[],
   indexedRepos: string[],
   ladybugOk: boolean,
+  decisionState?: DecisionModelState,
 ): Promise<MemoryActivityPayload> {
-  const [lbAct, cbmEvents] = await Promise.all([
+  const [lbAct, cbmEvents, decAct] = await Promise.all([
     fetchLadybugActivity(),
     readCodebaseMemoryActivity(),
+    fetchDecisionActivity(),
   ]);
 
   const lbStatus = mcpServers.find((s) => s.name === 'ladybug-memory')?.status || (ladybugOk ? 'connected' : 'offline');
   const cbmStatus = mcpServers.find((s) => s.name === 'codebase-memory')?.status || (indexedRepos.length > 0 ? 'connected' : 'pending');
+  const decStatus =
+    mcpServers.find((s) => s.name === 'decision-model')?.status ||
+    (decisionState?.ready ? 'connected' : decAct.ok ? 'warming' : 'starting');
 
   const servers: McpServerActivity[] = [
     {
@@ -1185,9 +1586,23 @@ async function buildMemoryActivityPayload(
       indexedRepos,
       recentEvents: cbmEvents.slice(0, 10),
     },
+    {
+      name: 'decision-model',
+      status: decStatus,
+      stateLabel: decAct.activeOp
+        ? `Running ${decAct.activeOp.op} (${decAct.activeOp.target})`
+        : decisionState?.ready
+          ? 'Julia-1-ONNX ready on :3178 (/mcp & /decide)'
+          : decisionState?.filesPresent
+            ? 'Warming ONNX session on :3178'
+            : 'Downloading Julia-1-ONNX weights',
+      activeOp: decAct.activeOp,
+      lastEvent: decAct.events[0] ?? null,
+      recentEvents: decAct.events.slice(0, 10),
+    },
   ];
 
-  const mergedEvents = [...lbAct.events, ...cbmEvents]
+  const mergedEvents = [...lbAct.events, ...cbmEvents, ...decAct.events]
     .sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
     .slice(0, 30);
 
@@ -1204,8 +1619,8 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
   const upstreamDirExists = fs.existsSync(path.join(UPSTREAM_DIR, '.git'));
   const env = loadFactoryEnv();
 
-  const [ocVersion, opencodeModels, repoBranch, repoHeadSha, ghData, needsMore, webReady] = await Promise.all([
-    getOpenCodeVersion(),
+  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, needsMore, webReady, decisionState] = await Promise.all([
+    getOpenCodeInfo(),
     readOpenCodeFreeModels(refreshGitHub),
     repoDirExists
       ? execFileAsync('git', ['-C', REPO_DIR, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 3000 })
@@ -1220,7 +1635,10 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     readGitHubSnapshot(refreshGitHub),
     needsRuntimeHydration(),
     isArchonWebHealthy(),
+    fetchDecisionHealth(),
   ]);
+  const ocVersion = ocInfo.version;
+  const activityHeatmap = await buildDailyActivityHeatmap(ghData.commits, refreshGitHub);
 
   const configText =
     readFileSafe(ARCHON_CONFIG, 8000) || readFileSafe(SEED_ARCHON_CONFIG, 8000);
@@ -1289,12 +1707,14 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
       revision: ARCHON_REV,
       assistant,
       opencodeVersion: ocVersion || 'Not installed',
+      opencodeUpdatedAt: ocInfo.updatedAt,
       opencodeV2Valid,
       opencodeModels,
       tiers,
       configText,
       webReady,
       webPort: ARCHON_WEB_PORT,
+      decision: decisionState,
     },
     crates,
     crateStatusCounts,
@@ -1306,11 +1726,13 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
       opencodeKeyPresent: Boolean(env.OPENCODE_API_KEY),
       geminiKeyPresent: Boolean(env.GEMINI_API_KEY),
       error: ghData.error,
-      commits: ghData.commits,
+      commits: ghData.commits.slice(0, 10),
       pulls: ghData.pulls,
       workflowRuns: ghData.workflowRuns,
     },
     pagesUrl: `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`,
+    pagesStatus: ghData.pagesStatus,
+    activityHeatmap,
   };
 }
 
@@ -1325,6 +1747,8 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/documents/asset',
   '/api/archon/models/refresh',
   '/api/archon/config',
+  '/api/decision/health',
+  '/api/decision/eval',
   '/api/rehydrate',
 ]);
 
@@ -1354,6 +1778,9 @@ const HOP_BY_HOP_HEADERS = new Set([
 const NESTED_IFRAME_FETCH_GUARD =
   '<script>(function(){if(window.self===window.top)return;var d=Object.defineProperty;Object.defineProperty=function(t,p,a){if(t===window&&p==="fetch")return t;return d.call(Object,t,p,a);};})();</script>';
 
+const ARCHON_ROUTE_PERSIST_SCRIPT =
+  '<script>(function(){try{var k="mc.archon.lastRoute";function save(){var p=location.pathname+location.search+location.hash;if(/^\\/(console|workflows|legacy|settings)(\\/|$)/.test(p)){try{localStorage.setItem(k,p);}catch(_){}}}var ps=history.pushState,rs=history.replaceState;history.pushState=function(){var r=ps.apply(this,arguments);save();return r;};history.replaceState=function(){var r=rs.apply(this,arguments);save();return r;};window.addEventListener("popstate",save);window.addEventListener("hashchange",save);setTimeout(save,0);}catch(_){}})();</script>';
+
 const ARCHON_FULLWIDTH_STYLE =
   '<style id="mc-archon-fullwidth">.max-w-\\[680px\\],.max-w-\\[820px\\],.max-w-\\[940px\\],.max-w-\\[1000px\\],.max-w-\\[1100px\\],.container{max-width:none!important;width:100%!important;}</style>';
 
@@ -1369,10 +1796,10 @@ function rewriteArchonHtmlForNestedFrame(html: string): string {
   if (/<head\b[^>]*>/i.test(rewritten)) {
     rewritten = rewritten.replace(
       /(<head\b[^>]*>)/i,
-      `${NESTED_IFRAME_FETCH_GUARD}$1`,
+      `$1${NESTED_IFRAME_FETCH_GUARD}${ARCHON_ROUTE_PERSIST_SCRIPT}`,
     );
   } else {
-    rewritten = `${NESTED_IFRAME_FETCH_GUARD}${rewritten}`;
+    rewritten = `${NESTED_IFRAME_FETCH_GUARD}${ARCHON_ROUTE_PERSIST_SCRIPT}${rewritten}`;
   }
   if (/<\/head>/i.test(rewritten)) {
     return rewritten.replace(/(<\/head>)/i, `${ARCHON_FULLWIDTH_STYLE}$1`);
@@ -1478,6 +1905,7 @@ const sseClients = new Set<SseClient>();
 async function readMemoryHealthPayload(): Promise<MemoryHealth> {
   if (!rehydratePromise) {
     void ensureLadybugMemoryServer();
+    void ensureDecisionServer();
     void ensureArchonWebServer();
   }
 
@@ -1494,11 +1922,12 @@ async function readMemoryHealthPayload(): Promise<MemoryHealth> {
       error: err instanceof Error ? err.message : 'Connection refused on :3177',
     }));
 
-  const [ladybug, codebaseMemory, mcpServers, ghData] = await Promise.all([
+  const [ladybug, codebaseMemory, mcpServers, ghData, decisionState] = await Promise.all([
     ladybugPromise,
     probeCodebaseMemory(false),
     probeMcpServers(false),
     readGitHubSnapshot(false),
+    fetchDecisionHealth(),
   ]);
 
   const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
@@ -1509,6 +1938,7 @@ async function readMemoryHealthPayload(): Promise<MemoryHealth> {
     mcpServers,
     codebaseMemory.projects,
     Boolean(ladybug.ok),
+    decisionState,
   );
 
   return {
@@ -1627,6 +2057,11 @@ function startBackgroundMonitor(): void {
           await ensureLadybugMemoryServer();
           monitorHealingAction = null;
         }
+        if (!(await isDecisionHealthy())) {
+          monitorHealingAction = 'Starting local Julia-1 decision service';
+          await ensureDecisionServer();
+          monitorHealingAction = null;
+        }
         if (!(await isArchonWebHealthy())) {
           monitorHealingAction = 'Starting Archon console service';
           await ensureArchonWebServer();
@@ -1681,6 +2116,7 @@ function resolveEditableDocTarget(rawPath: string): { rel: string; appletTarget:
 async function startServer() {
   syncFactorySeedFiles();
   void ensureLadybugMemoryServer();
+  void ensureDecisionServer();
   void ensureArchonWebServer();
   void triggerRehydrate(false);
   startBackgroundMonitor();
@@ -1690,6 +2126,9 @@ async function startServer() {
       shuttingDown = true;
       if (ladybugProc && ladybugProc.exitCode === null) {
         ladybugProc.kill('SIGTERM');
+      }
+      if (decisionProc && decisionProc.exitCode === null) {
+        decisionProc.kill('SIGTERM');
       }
       if (archonWebProc && archonWebProc.exitCode === null) {
         archonWebProc.kill('SIGTERM');
@@ -1791,13 +2230,41 @@ async function startServer() {
   });
 
   app.get('/api/memory/activity', async (_req, res) => {
-    const [cbm, mcpServers, ladybugUp] = await Promise.all([
+    const [cbm, mcpServers, ladybugUp, decisionState] = await Promise.all([
       probeCodebaseMemory(false),
       probeMcpServers(false),
       isLadybugHealthy(),
+      fetchDecisionHealth(),
     ]);
-    const activity = await buildMemoryActivityPayload(mcpServers, cbm.projects, ladybugUp);
+    const activity = await buildMemoryActivityPayload(
+      mcpServers,
+      cbm.projects,
+      ladybugUp,
+      decisionState,
+    );
     res.json(activity);
+  });
+
+  app.get('/api/decision/health', async (_req, res) => {
+    res.json(await fetchDecisionHealth());
+  });
+
+  app.post('/api/decision/eval', async (req, res) => {
+    try {
+      const upstreamRes = await fetch(DECISION_DECIDE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body ?? {}),
+        signal: AbortSignal.timeout(10000),
+      });
+      const payload = (await upstreamRes.json()) as Record<string, unknown>;
+      res.status(upstreamRes.status).json(payload);
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Decision server unavailable',
+      });
+    }
   });
 
   app.get('/api/memory/graph', async (_req, res) => {
@@ -1877,7 +2344,15 @@ async function startServer() {
         }
       }
 
-      const syncRes = await triggerLadybugSync();
+      recordLocalActivity('doc', 1);
+      cachedHeatmap = null;
+      const [syncRes] = await Promise.all([
+        triggerLadybugSync(),
+        triggerCodebaseMemoryReindex().then((ok) => {
+          if (ok) recordLocalActivity('mcp', 1);
+          return ok;
+        }),
+      ]);
       void broadcastLiveSnapshot();
       res.json({
         ok: true,
@@ -1915,6 +2390,7 @@ async function startServer() {
     cachedCbm = null;
     ghCache.fetchedAt = 0;
     void ensureLadybugMemoryServer();
+    void ensureDecisionServer();
     void ensureArchonWebServer();
     const models = await readOpenCodeFreeModels(true);
     void broadcastLiveSnapshot();

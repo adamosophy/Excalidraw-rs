@@ -14,7 +14,6 @@ import {
   GitPullRequest,
   Globe,
   Layers,
-  Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -51,6 +50,29 @@ function formatRelTime(iso?: string): string {
   return hr < 24 ? `${hr}h ago` : `${Math.floor(hr / 24)}d ago`;
 }
 
+function formatShortDate(iso?: string | null): string {
+  if (!iso) return 'Syncing...';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'Syncing...';
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }).format(new Date(ms));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+function getHeatmapSquareClass(count: number): string {
+  if (count <= 0) return 'bg-slate-800/80 border-slate-800';
+  if (count <= 2) return 'bg-emerald-950 border-emerald-800/70';
+  if (count <= 6) return 'bg-emerald-700/80 border-emerald-600/60';
+  if (count <= 14) return 'bg-emerald-500/85 border-emerald-400/70';
+  return 'bg-emerald-400 border-emerald-300';
+}
+
 function getCrateStatusBadge(status: CrateBuildStatus): {
   dotClass: string;
   textClass: string;
@@ -80,7 +102,6 @@ function getCrateStatusBadge(status: CrateBuildStatus): {
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Activity }> = [
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'workflows', label: 'Archon Runs', icon: Wrench },
-  { id: 'archon-ui', label: 'Archon UI', icon: Server },
   { id: 'github', label: 'GitHub & CI', icon: FolderGit2 },
   { id: 'documents', label: 'Specs & Log', icon: BookOpen },
   { id: 'preview', label: 'Pages App', icon: Globe },
@@ -93,9 +114,17 @@ const SIDEBAR_WIDTH_KEY = 'mc.sidebar.width';
 const SIDEBAR_COLLAPSED_KEY = 'mc.sidebar.collapsed';
 const PROVIDER_EXPANDED_KEY = 'mc.sidebar.provider.expanded';
 const MODELS_EXPANDED_KEY = 'mc.sidebar.models.expanded';
+const MODELS_BODY_HEIGHT_KEY = 'mc.sidebar.models.bodyHeight';
+const APP_SURFACE_KEY = 'mc.app.surface';
+const ACTIVE_TAB_KEY = 'mc.factory.tab';
+const SELECTED_DOC_KEY = 'mc.factory.docPath';
+const ARCHON_LAST_ROUTE_KEY = 'mc.archon.lastRoute';
 const DEFAULT_SIDEBAR_WIDTH = 288;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 520;
+const DEFAULT_MODELS_BODY_HEIGHT = 240;
+const MIN_MODELS_BODY_HEIGHT = 36;
+const CLOSE_THRESHOLD_BODY_HEIGHT = 24;
 
 function readInitialSidebarWidth(): number {
   try {
@@ -110,6 +139,19 @@ function readInitialSidebarWidth(): number {
   return DEFAULT_SIDEBAR_WIDTH;
 }
 
+function readInitialModelsBodyHeight(): number {
+  try {
+    const raw = window.localStorage.getItem(MODELS_BODY_HEIGHT_KEY);
+    const parsed = raw ? Number(raw) : DEFAULT_MODELS_BODY_HEIGHT;
+    if (Number.isFinite(parsed) && parsed >= MIN_MODELS_BODY_HEIGHT) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+  return DEFAULT_MODELS_BODY_HEIGHT;
+}
+
 function readInitialFlag(key: string, fallback = false): boolean {
   try {
     const raw = window.localStorage.getItem(key);
@@ -121,10 +163,50 @@ function readInitialFlag(key: string, fallback = false): boolean {
   }
 }
 
+function readInitialSurface(): AppSurface {
+  try {
+    const raw = window.localStorage.getItem(APP_SURFACE_KEY);
+    if (raw === 'archon-standalone' || raw === 'factory') return raw;
+  } catch {
+    // ignore
+  }
+  return 'factory';
+}
+
+function readInitialTab(): TabId {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_TAB_KEY) as TabId | null;
+    if (raw && NAV_ITEMS.some((n) => n.id === raw)) return raw;
+  } catch {
+    // ignore
+  }
+  return 'overview';
+}
+
+function readInitialDocPath(): string {
+  try {
+    return window.localStorage.getItem(SELECTED_DOC_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function readInitialArchonSrc(): string {
+  try {
+    const raw = window.localStorage.getItem(ARCHON_LAST_ROUTE_KEY) || '';
+    if (/^\/(console|workflows|legacy|settings)(\/|$)/.test(raw)) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return '/archon-ui/';
+}
+
 export default function App() {
-  const [appSurface, setAppSurface] = useState<AppSurface>('factory');
+  const [appSurface, setAppSurface] = useState<AppSurface>(readInitialSurface);
   const [standaloneArchonTabOpen, setStandaloneArchonTabOpen] = useState(true);
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [activeTab, setActiveTab] = useState<TabId>(readInitialTab);
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     readInitialFlag(SIDEBAR_COLLAPSED_KEY, false),
@@ -138,21 +220,41 @@ export default function App() {
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const resizeStartXRef = useRef(0);
   const resizeStartWidthRef = useRef(DEFAULT_SIDEBAR_WIDTH);
+  const [modelsBodyHeight, setModelsBodyHeight] = useState<number>(readInitialModelsBodyHeight);
+  const [maxModelsBodyHeight, setMaxModelsBodyHeight] = useState<number>(480);
+  const [resizingModelPanel, setResizingModelPanel] = useState(false);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const navSectionRef = useRef<HTMLDivElement | null>(null);
+  const providerSectionRef = useRef<HTMLElement | null>(null);
+  const modelsHeaderRef = useRef<HTMLButtonElement | null>(null);
+  const modelResizeStartYRef = useRef(0);
+  const modelResizeStartBodyHeightRef = useRef(DEFAULT_MODELS_BODY_HEIGHT);
+  const modelResizeClosedModelsAtYRef = useRef<number | null>(null);
 
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [memoryHealth, setMemoryHealth] = useState<MemoryHealth | null>(null);
   const [loading, setLoading] = useState(true);
   const [liveConnected, setLiveConnected] = useState(false);
+  const liveConnectedRef = useRef(false);
   const [selectedTier, setSelectedTier] = useState<TierKey>('large');
   const [modelFilter, setModelFilter] = useState('');
   const [savingTier, setSavingTier] = useState(false);
-  const [selectedDocPath, setSelectedDocPath] = useState<string>('');
+  const [selectedDocPath, setSelectedDocPath] = useState<string>(readInitialDocPath);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>('graph');
+  const [archonInitialSrc, setArchonInitialSrc] = useState<string>(readInitialArchonSrc);
+  const [archonBurstReady, setArchonBurstReady] = useState(false);
+  const [archonStandaloneMounted, setArchonStandaloneMounted] = useState<boolean>(
+    () => readInitialSurface() === 'archon-standalone',
+  );
+  const [previewMounted, setPreviewMounted] = useState<boolean>(
+    () => readInitialSurface() === 'factory' && readInitialTab() === 'preview',
+  );
   const [archonFrameKey, setArchonFrameKey] = useState(0);
-  const [archonFrameLoading, setArchonFrameLoading] = useState(false);
-  const [archonFrameSlow, setArchonFrameSlow] = useState(false);
+  const [archonRateLimited, setArchonRateLimited] = useState(false);
+  const archonRateRetryRef = useRef(0);
+  const archonRetryTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const toggleSidebarCollapsed = () => {
@@ -227,6 +329,122 @@ export default function App() {
     }
   }, [sidebarWidth, resizingSidebar]);
 
+  useEffect(() => {
+    if (resizingModelPanel) return;
+    try {
+      window.localStorage.setItem(MODELS_BODY_HEIGHT_KEY, String(Math.round(modelsBodyHeight)));
+    } catch {
+      // ignore
+    }
+  }, [modelsBodyHeight, resizingModelPanel]);
+
+  const recomputeMaxModelsBodyHeight = useCallback(() => {
+    const asideEl = asideRef.current;
+    if (!asideEl) return;
+    const asideH = asideEl.clientHeight;
+    const navH = navSectionRef.current?.offsetHeight || 0;
+    const providerH = providerSectionRef.current?.offsetHeight || 0;
+    const modelsHeaderH = modelsHeaderRef.current?.offsetHeight || 38;
+    if (asideH > 0) {
+      const available = Math.max(80, asideH - navH - providerH - modelsHeaderH - 12);
+      setMaxModelsBodyHeight(available);
+    }
+  }, []);
+
+  useEffect(() => {
+    recomputeMaxModelsBodyHeight();
+    const asideEl = asideRef.current;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && asideEl
+        ? new ResizeObserver(() => recomputeMaxModelsBodyHeight())
+        : null;
+    if (ro && asideEl) ro.observe(asideEl);
+    if (ro && navSectionRef.current) ro.observe(navSectionRef.current);
+    if (ro && providerSectionRef.current) ro.observe(providerSectionRef.current);
+    window.addEventListener('resize', recomputeMaxModelsBodyHeight);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', recomputeMaxModelsBodyHeight);
+    };
+  }, [recomputeMaxModelsBodyHeight, sidebarCollapsed, providerExpanded, modelsExpanded, appSurface]);
+
+  useEffect(() => {
+    if (!resizingModelPanel) return;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'row-resize';
+
+    const handleMove = (e: PointerEvent) => {
+      const deltaUp = modelResizeStartYRef.current - e.clientY;
+      const targetBodyH = modelResizeStartBodyHeightRef.current + deltaUp;
+      if (targetBodyH > CLOSE_THRESHOLD_BODY_HEIGHT) {
+        modelResizeClosedModelsAtYRef.current = null;
+        const clamped = Math.min(maxModelsBodyHeight, Math.max(MIN_MODELS_BODY_HEIGHT, targetBodyH));
+        setModelsExpanded(true);
+        try {
+          window.localStorage.setItem(MODELS_EXPANDED_KEY, '1');
+        } catch {
+          // ignore
+        }
+        setModelsBodyHeight(clamped);
+      } else {
+        if (modelResizeClosedModelsAtYRef.current === null) {
+          modelResizeClosedModelsAtYRef.current = e.clientY;
+        }
+        setModelsExpanded(false);
+        try {
+          window.localStorage.setItem(MODELS_EXPANDED_KEY, '0');
+        } catch {
+          // ignore
+        }
+        if (e.clientY - modelResizeClosedModelsAtYRef.current > 36) {
+          setProviderExpanded(false);
+          try {
+            window.localStorage.setItem(PROVIDER_EXPANDED_KEY, '0');
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+    const handleUp = () => {
+      setResizingModelPanel(false);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [resizingModelPanel, maxModelsBodyHeight]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(APP_SURFACE_KEY, appSurface);
+    } catch {
+      // ignore
+    }
+  }, [appSurface]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ACTIVE_TAB_KEY, activeTab);
+    } catch {
+      // ignore
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!selectedDocPath) return;
+    try {
+      window.localStorage.setItem(SELECTED_DOC_KEY, selectedDocPath);
+    } catch {
+      // ignore
+    }
+  }, [selectedDocPath]);
+
   const openMemoryExplorer = (tab: ExplorerTab) => {
     setExplorerTab(tab);
     setExplorerOpen(true);
@@ -238,9 +456,46 @@ export default function App() {
     setAppSurface('factory');
   };
 
-  const openArchonInAppTab = () => {
+  const reopenArchonConsole = () => {
+    setArchonInitialSrc(readInitialArchonSrc());
     setStandaloneArchonTabOpen(true);
+    setArchonStandaloneMounted(true);
     setAppSurface('archon-standalone');
+  };
+
+  const reloadArchonConsole = () => {
+    if (archonRetryTimerRef.current !== null) {
+      window.clearTimeout(archonRetryTimerRef.current);
+      archonRetryTimerRef.current = null;
+    }
+    archonRateRetryRef.current = 0;
+    setArchonRateLimited(false);
+    setArchonInitialSrc(readInitialArchonSrc());
+    setArchonFrameKey((k) => k + 1);
+  };
+
+  const handleArchonFrameLoad = (iframe: HTMLIFrameElement | null) => {
+    try {
+      const bodyText = iframe?.contentDocument?.body?.innerText?.trim() || '';
+      if (bodyText === 'Rate exceeded.' || /^Rate exceeded\b/i.test(bodyText)) {
+        setArchonRateLimited(true);
+        if (archonRateRetryRef.current < 3) {
+          archonRateRetryRef.current += 1;
+          const delayMs = 2500 * archonRateRetryRef.current;
+          if (archonRetryTimerRef.current !== null) {
+            window.clearTimeout(archonRetryTimerRef.current);
+          }
+          archonRetryTimerRef.current = window.setTimeout(() => {
+            setArchonFrameKey((k) => k + 1);
+          }, delayMs);
+        }
+        return;
+      }
+    } catch {
+      // Ignore cross-origin access if frame navigated away
+    }
+    archonRateRetryRef.current = 0;
+    setArchonRateLimited(false);
   };
 
   const loadState = useCallback(async (withMemory = false) => {
@@ -264,13 +519,35 @@ export default function App() {
     }
   }, []);
 
-  // Continuous live-ish updates via SSE (/api/events) with automatic fallback polling
+  // Delay initial iframe mount briefly so Vite dev module requests finish before Archon boots
+  useEffect(() => {
+    const timer = window.setTimeout(() => setArchonBurstReady(true), 450);
+    return () => {
+      window.clearTimeout(timer);
+      if (archonRetryTimerRef.current !== null) {
+        window.clearTimeout(archonRetryTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (appSurface === 'archon-standalone' && standaloneArchonTabOpen) {
+      setArchonStandaloneMounted(true);
+    } else if (appSurface === 'factory' && activeTab === 'preview') {
+      setPreviewMounted(true);
+    }
+  }, [appSurface, activeTab, standaloneArchonTabOpen]);
+
+  // Continuous live updates via SSE (/api/events); only poll when SSE is disconnected
   useEffect(() => {
     void loadState(true);
     let source: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
       source = new EventSource('/api/events');
-      source.onopen = () => setLiveConnected(true);
+      source.onopen = () => {
+        liveConnectedRef.current = true;
+        setLiveConnected(true);
+      };
       source.addEventListener('snapshot', (ev: MessageEvent<string>) => {
         try {
           const payload = JSON.parse(ev.data) as {
@@ -279,6 +556,7 @@ export default function App() {
           };
           if (payload.state) setState(payload.state);
           if (payload.memoryHealth) setMemoryHealth(payload.memoryHealth);
+          liveConnectedRef.current = true;
           setLiveConnected(true);
           setErrorMsg(null);
           setLoading(false);
@@ -287,13 +565,16 @@ export default function App() {
         }
       });
       source.onerror = () => {
+        liveConnectedRef.current = false;
         setLiveConnected(false);
       };
     }
 
     const fallbackTimer = window.setInterval(() => {
-      void loadState(true);
-    }, 8_000);
+      if (!liveConnectedRef.current) {
+        void loadState(true);
+      }
+    }, 10_000);
 
     return () => {
       source?.close();
@@ -301,25 +582,9 @@ export default function App() {
     };
   }, [loadState]);
 
-  const archonSurfaceVisible =
-    appSurface === 'archon-standalone' || (appSurface === 'factory' && activeTab === 'archon-ui');
-
   useEffect(() => {
-    if (!archonSurfaceVisible || !state?.archon.webReady) {
-      setArchonFrameLoading(false);
-      setArchonFrameSlow(false);
-      return;
-    }
-    setArchonFrameLoading(true);
-    setArchonFrameSlow(false);
-    const timer = window.setTimeout(() => {
-      setArchonFrameSlow(true);
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, [archonSurfaceVisible, archonFrameKey, state?.archon.webReady]);
-
-  useEffect(() => {
-    if (!selectedDocPath && state?.documents.length) {
+    if (!state?.documents.length) return;
+    if (!selectedDocPath || !state.documents.some((d) => d.path === selectedDocPath)) {
       setSelectedDocPath(state.documents[0].path);
     }
   }, [selectedDocPath, state?.documents]);
@@ -408,7 +673,7 @@ export default function App() {
           {!standaloneArchonTabOpen && (
             <button
               type="button"
-              onClick={openArchonInAppTab}
+              onClick={reopenArchonConsole}
               className="px-2.5 py-1 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-900 whitespace-nowrap shrink-0"
             >
               + Archon Console
@@ -437,38 +702,63 @@ export default function App() {
         </div>
       </div>
 
-      {/* Surface 1: Standalone Archon Console Tab (Completely Outside the Factory Chrome) */}
-      {appSurface === 'archon-standalone' ? (
-        <div className="flex-1 min-h-0 flex flex-col bg-slate-950">
-          {state?.archon.webReady ? (
-            <iframe
-              key={`standalone-${archonFrameKey}`}
-              src="/archon-ui/"
-              title="Archon Standalone Console"
-              onLoad={() => {
-                setArchonFrameLoading(false);
-                setArchonFrameSlow(false);
-              }}
-              className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
-            />
-          ) : (
-            <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-400">
-              Starting Archon Console automatically in the background...
+      {/* Surface 1: Standalone Archon Console Tab (Mounted once visited, then kept alive across tab switches) */}
+      {standaloneArchonTabOpen && archonStandaloneMounted && archonBurstReady && state?.archon.webReady && (
+        <div
+          className={
+            appSurface === 'archon-standalone'
+              ? 'flex-1 min-h-0 flex flex-col bg-slate-950 relative'
+              : 'hidden'
+          }
+        >
+          {archonRateLimited && (
+            <div className="px-4 py-2.5 bg-amber-950/90 border-b border-amber-500/40 flex items-center justify-between gap-3 text-xs text-amber-200">
+              <span>
+                Preview gateway rate limit hit during reload — retrying Archon Console automatically...
+              </span>
+              <button
+                type="button"
+                onClick={reloadArchonConsole}
+                className="px-2.5 py-1 rounded border border-amber-400/50 hover:bg-amber-900/50 text-amber-100 shrink-0"
+              >
+                Retry Now
+              </button>
             </div>
           )}
+          <iframe
+            key={`standalone-${archonFrameKey}`}
+            src={archonInitialSrc}
+            title="Archon Standalone Console"
+            onLoad={(e) => handleArchonFrameLoad(e.currentTarget)}
+            className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
+          />
         </div>
-      ) : (
-        /* Surface 2: Factory (Mission Control) Shell */
-        <div className="flex-1 min-h-0 flex overflow-hidden">
+      )}
+
+      {appSurface === 'archon-standalone' && (!standaloneArchonTabOpen || !state?.archon.webReady || !archonBurstReady) && (
+        <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-400">
+          Starting Archon Console automatically in the background...
+        </div>
+      )}
+
+      {/* Surface 2: Factory (Mission Control) Shell (Kept mounted so switching tabs never resets Factory state) */}
+      <div
+        className={
+          appSurface === 'factory'
+            ? 'flex-1 min-h-0 flex overflow-hidden'
+            : 'hidden'
+        }
+      >
           {/* Resizable & Collapsible Left Sidebar */}
           {!sidebarCollapsed && (
             <>
               <aside
+                ref={asideRef}
                 style={{ width: `${sidebarWidth}px` }}
-                className="shrink-0 bg-slate-900/60 flex flex-col overflow-y-auto"
+                className="shrink-0 bg-slate-900/60 flex flex-col overflow-hidden"
               >
-                <div className="p-4 space-y-6 shrink-0">
-                  <div className="px-2 pt-1">
+                <div ref={navSectionRef} className="px-4 pt-3 pb-2 space-y-3.5 shrink-0 overflow-y-auto min-h-0">
+                  <div className="px-2">
                     <h1 className="font-display text-lg font-semibold tracking-tight text-[#e5e9f0]">
                       Excalidraw-rs
                     </h1>
@@ -477,7 +767,7 @@ export default function App() {
                     </p>
                   </div>
 
-                  <nav className="space-y-1" aria-label="Workspace Sections">
+                  <nav className="space-y-0.5" aria-label="Workspace Sections">
                     {NAV_ITEMS.map((item) => {
                       const Icon = item.icon;
                       const isActive = item.id === activeTab;
@@ -486,7 +776,7 @@ export default function App() {
                           key={item.id}
                           type="button"
                           onClick={() => setActiveTab(item.id)}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                             isActive
                               ? 'bg-slate-800 text-[#e5e9f0] font-medium'
                               : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
@@ -500,10 +790,52 @@ export default function App() {
                   </nav>
                 </div>
 
-                {/* Bottom-Stacked Collapsible Panes (Expand Upward) */}
-                <div className="mt-auto border-t border-slate-800 bg-slate-950/70 shrink-0 flex flex-col">
-                  {/* Pane 1: Archon Provider (opencode) */}
-                  <section className="flex flex-col">
+                {/* Persistently Resizable Parent Model Management Panel (Pinned to Bottom; Only Bottom Pane Resizes) */}
+                <div className="mt-auto bg-slate-950/70 shrink-0 flex flex-col">
+                  {/* Top Vertical Resize Handle */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label="Resize model management panel"
+                    title="Drag up or down to resize · double-click to reset"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      modelResizeStartYRef.current = e.clientY;
+                      modelResizeStartBodyHeightRef.current = modelsExpanded
+                        ? Math.min(modelsBodyHeight, maxModelsBodyHeight)
+                        : 0;
+                      modelResizeClosedModelsAtYRef.current = modelsExpanded ? null : e.clientY;
+                      setResizingModelPanel(true);
+                    }}
+                    onDoubleClick={() => {
+                      setModelsExpanded(true);
+                      try {
+                        window.localStorage.setItem(MODELS_EXPANDED_KEY, '1');
+                      } catch {
+                        // ignore
+                      }
+                      setModelsBodyHeight(Math.min(DEFAULT_MODELS_BODY_HEIGHT, maxModelsBodyHeight));
+                    }}
+                    className={`group relative h-2.5 -mt-1 z-20 shrink-0 cursor-row-resize select-none touch-none flex items-center justify-center transition-colors ${
+                      resizingModelPanel ? 'bg-blue-500/20' : 'hover:bg-blue-500/15'
+                    }`}
+                  >
+                    <div
+                      className={`h-px w-full transition-colors ${
+                        resizingModelPanel ? 'bg-blue-400' : 'bg-slate-800 group-hover:bg-blue-400'
+                      }`}
+                    />
+                    <div
+                      className={`absolute h-1 w-10 rounded-full transition-opacity ${
+                        resizingModelPanel
+                          ? 'bg-blue-400 opacity-100'
+                          : 'bg-slate-600 opacity-70 group-hover:bg-blue-400 group-hover:opacity-100'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Pane 1: Archon Provider (opencode) + Local Decision Model (D) — Fixed Height, Expands Upward */}
+                  <section ref={providerSectionRef} className="flex flex-col shrink-0">
                     {providerExpanded && (
                       <div className="px-4 pt-3 pb-2 space-y-2.5 border-b border-slate-800/60">
                         {state && !state.archon.opencodeV2Valid && state.bootstrap.binaries.opencode && (
@@ -512,7 +844,7 @@ export default function App() {
                           </p>
                         )}
 
-                        {/* Tier Rows L / M / S */}
+                        {/* Tier Rows L / M / S + Local Decision Model D */}
                         <div className="space-y-1 text-xs font-mono">
                           {(
                             [
@@ -542,6 +874,27 @@ export default function App() {
                               </button>
                             );
                           })}
+
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('workflows')}
+                            title="Bundled local System-1 Jev-equivalent decision model (SupersonicLabs/Julia-1-ONNX, Apache-2.0) via decision-model MCP — OpenCode free catalog has no Jev-like model"
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border border-slate-800/80 bg-slate-900/50 text-slate-300 hover:border-slate-700 text-left transition-colors"
+                          >
+                            <span className="text-[11px] font-semibold text-slate-400 w-4 shrink-0">
+                              D:
+                            </span>
+                            <span className="truncate flex-1 text-[11px]">
+                              {state?.archon.decision?.model || 'local/julia-1-onnx'}
+                            </span>
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                state?.archon.decision?.ready
+                                  ? 'bg-emerald-400'
+                                  : 'bg-amber-400'
+                              }`}
+                            />
+                          </button>
                         </div>
                       </div>
                     )}
@@ -550,35 +903,67 @@ export default function App() {
                       type="button"
                       onClick={toggleProviderExpanded}
                       aria-expanded={providerExpanded}
-                      className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-900/70 transition-colors"
+                      className="w-full px-3 h-10 flex items-center justify-between gap-1.5 text-left hover:bg-slate-900/70 transition-colors shrink-0"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         {providerExpanded ? (
                           <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         ) : (
                           <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         )}
-                        <div className="min-w-0">
-                          <h2 className="text-xs font-semibold text-slate-200 truncate">
-                            Archon Provider ({state?.archon.assistant || 'opencode'})
-                          </h2>
-                          <p className="text-[11px] font-mono tabular-nums text-slate-400 mt-0.5 truncate">
-                            {state?.archon.opencodeVersion || 'Checking CLI...'}
-                          </p>
-                        </div>
+                        <h2 className="text-xs font-semibold text-slate-200 truncate">
+                          Archon Provider ({state?.archon.assistant || 'opencode'})
+                        </h2>
                       </div>
-                      <span className="text-[11px] font-mono text-emerald-400 whitespace-nowrap shrink-0">
-                        Auto-sync
-                      </span>
+                      <div className="flex flex-col items-end justify-center leading-[1.15] gap-0.5 shrink-0">
+                        <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                          {state?.archon.opencodeVersion || 'Checking CLI...'}
+                        </span>
+                        <span
+                          title={
+                            state?.archon.opencodeUpdatedAt
+                              ? `Last updated to ${state.archon.opencodeVersion} on ${new Date(state.archon.opencodeUpdatedAt).toLocaleString()}`
+                              : 'Installing or verifying OpenCode runtime'
+                          }
+                          className={`text-[10px] font-mono tabular-nums whitespace-nowrap ${
+                            state?.archon.opencodeUpdatedAt ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {formatShortDate(state?.archon.opencodeUpdatedAt)}
+                        </span>
+                      </div>
                     </button>
                   </section>
 
-                  {/* Pane 2: Free OpenCode Model Catalog */}
+                  {/* Pane 2: Free OpenCode Model Catalog — Header on Top, Resizes & Expands Downward */}
                   <section className="border-t border-slate-800/80 flex flex-col">
+                    <button
+                      ref={modelsHeaderRef}
+                      type="button"
+                      onClick={toggleModelsExpanded}
+                      aria-expanded={modelsExpanded}
+                      className="w-full px-3 h-10 flex items-center justify-between gap-2 text-left text-[11px] text-slate-400 hover:bg-slate-900/70 transition-colors shrink-0"
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-300 truncate">
+                        {modelsExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <span>Free Models ({opencodeModels.length})</span>
+                      </span>
+                      <span className="whitespace-nowrap shrink-0">
+                        Live · set {selectedTier.toUpperCase()}
+                      </span>
+                    </button>
+
                     {modelsExpanded && (
-                      <div className="px-4 pt-3 pb-2 space-y-2 border-b border-slate-800/60">
+                      <div
+                        style={{ height: `${Math.min(modelsBodyHeight, maxModelsBodyHeight)}px` }}
+                        className="px-4 pt-2.5 pb-3 flex flex-col gap-2 border-t border-slate-800/60 overflow-hidden"
+                      >
                         {opencodeModels.length > 5 && (
-                          <div className="relative">
+                          <div className="relative shrink-0">
                             <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
                             <input
                               type="text"
@@ -590,7 +975,7 @@ export default function App() {
                           </div>
                         )}
 
-                        <div className="max-h-40 overflow-y-auto space-y-0.5 pr-1">
+                        <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-1">
                           {filteredModels.length > 0 ? (
                             filteredModels.map((modelId) => {
                               const isAssigned =
@@ -624,25 +1009,6 @@ export default function App() {
                         </div>
                       </div>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={toggleModelsExpanded}
-                      aria-expanded={modelsExpanded}
-                      className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left text-[11px] text-slate-400 hover:bg-slate-900/70 transition-colors"
-                    >
-                      <span className="inline-flex items-center gap-2 font-medium text-slate-300 truncate">
-                        {modelsExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        )}
-                        <span>Free Models ({opencodeModels.length})</span>
-                      </span>
-                      <span className="whitespace-nowrap shrink-0">
-                        Live · set {selectedTier.toUpperCase()}
-                      </span>
-                    </button>
                   </section>
                 </div>
               </aside>
@@ -712,16 +1078,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={openArchonInAppTab}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                  <span>Archon App Tab</span>
-                </button>
-              </div>
+              <div className="flex items-center gap-3 shrink-0" />
             </header>
 
             <main className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6 w-full">
@@ -797,9 +1154,9 @@ export default function App() {
                             <p className="text-xs font-medium text-blue-300 tabular-nums">
                               {opencodeModels.length} Free OpenCode models
                             </p>
-                            <p className="text-[11px] text-slate-400 font-mono truncate">
+                            <p className="text-[11px] text-slate-400 font-mono leading-snug line-clamp-2 break-words">
                               {state.archon.opencodeV2Valid
-                                ? `v2 verified · L: ${state.archon.tiers.large.model.replace('opencode/', '')}`
+                                ? `v2 verified · L: ${state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx`
                                 : 'Requires OpenCode v2.x (v2.4.3)'}
                             </p>
                           </div>
@@ -990,35 +1347,68 @@ export default function App() {
                             )}
                           </div>
 
-                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-3">
-                            <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                              Self-Healing & Environment
-                            </h3>
-                            <div className="space-y-1.5 text-xs">
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">Auto-Monitor</span>
-                                <span className="font-mono text-emerald-400 truncate max-w-xs">
-                                  {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
-                                </span>
+                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col gap-3">
+                            <div className="space-y-2.5">
+                              <h3 className="text-sm font-semibold text-[#e5e9f0]">
+                                Self-Healing & Environment
+                              </h3>
+                              <div className="space-y-1.5 text-xs">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-slate-400">GITHUB_PAT</span>
+                                  <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                    {state.github.authenticated ? 'Present' : 'Not set in container env'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                  <span className="text-slate-400">OPENCODE_API_KEY</span>
+                                  <span className={`font-mono ${state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                    {state.github.opencodeKeyPresent ? 'Present' : 'Not set in container env'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                  <span className="text-slate-400">GEMINI_API_KEY</span>
+                                  <span className={`font-mono ${state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                    {state.github.geminiKeyPresent ? 'Present' : 'Not set in container env'}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">GITHUB_PAT</span>
-                                <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
-                                  {state.github.authenticated ? 'Present' : 'Not set in container env'}
-                                </span>
+                            </div>
+
+                            {state.activityHeatmap && state.activityHeatmap.length > 0 && (
+                              <div className="flex-1 flex flex-col justify-center gap-1.5 py-1">
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                  <span>Daily Code &amp; Doc Activity</span>
+                                  <div className="inline-flex items-center gap-1 text-[10px] text-slate-500">
+                                    <span>Less</span>
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
+                                    <span>More</span>
+                                  </div>
+                                </div>
+                                <div
+                                  className="grid grid-flow-col grid-rows-7 gap-1 w-fit"
+                                  role="grid"
+                                  aria-label="Daily repository code and ADR activity matrix"
+                                >
+                                  {state.activityHeatmap.map((cell) => (
+                                    <div
+                                      key={cell.date}
+                                      title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
+                                      className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
+                                    />
+                                  ))}
+                                </div>
                               </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">OPENCODE_API_KEY</span>
-                                <span className={`font-mono ${state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-amber-400'}`}>
-                                  {state.github.opencodeKeyPresent ? 'Present' : 'Not set in container env'}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">GEMINI_API_KEY</span>
-                                <span className={`font-mono ${state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-amber-400'}`}>
-                                  {state.github.geminiKeyPresent ? 'Present' : 'Not set in container env'}
-                                </span>
-                              </div>
+                            )}
+
+                            <div className="mt-auto pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
+                              <span className="text-slate-400">Auto-Monitor</span>
+                              <span className="font-mono text-emerald-400 truncate max-w-xs">
+                                {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -1104,17 +1494,10 @@ export default function App() {
                         <span className="text-xs font-mono text-slate-400">
                           {state.archon.installed ? 'Checkout Ready' : 'Pending Clone'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={openArchonInAppTab}
-                          className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 transition-colors whitespace-nowrap shrink-0"
-                        >
-                          Open Archon App Tab
-                        </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                       {(
                         [
                           ['large', 'Large Tier (L)', state.archon.tiers.large.model],
@@ -1138,6 +1521,30 @@ export default function App() {
                           </select>
                         </div>
                       ))}
+
+                      <div className="p-3 rounded border border-slate-800 bg-slate-950/60 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-slate-300">Decision Model (D)</span>
+                          <span
+                            className={`text-[11px] font-mono ${
+                              state.archon.decision?.ready ? 'text-emerald-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {state.archon.decision?.ready
+                              ? 'Ready'
+                              : state.archon.decision?.filesPresent
+                                ? 'Warming'
+                                : 'Downloading'}
+                          </span>
+                        </div>
+                        <div className="w-full px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 truncate">
+                          {state.archon.decision?.model || 'local/julia-1-onnx'}
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Bundled {state.archon.decision?.params || '144.3M'} System-1 ONNX model (Apache-2.0) via{' '}
+                          <span className="font-mono text-slate-300">decision-model</span> MCP (no free Jev model in OpenCode).
+                        </p>
+                      </div>
                     </div>
 
                     <div>
@@ -1147,92 +1554,6 @@ export default function App() {
                       </pre>
                     </div>
                   </section>
-                </div>
-              )}
-
-              {activeTab === 'archon-ui' && state && (
-                <div className="space-y-4">
-                  <div className="p-4 rounded-lg border border-slate-800 bg-slate-900/40 flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <h3 className="text-sm font-semibold text-[#e5e9f0]">Archon Web Console</h3>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        {state.archon.webReady
-                          ? `Live workflow & execution console (${archonFrameLoading ? 'connecting...' : 'ready'})`
-                          : 'Archon server & prebuilt web UI are starting automatically...'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {state.archon.webReady && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setArchonFrameKey((k) => k + 1)}
-                            className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-                          >
-                            Reload Console
-                          </button>
-                          <button
-                            type="button"
-                            onClick={openArchonInAppTab}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 whitespace-nowrap shrink-0"
-                          >
-                            <Maximize2 className="w-3.5 h-3.5" />
-                            <span>Switch to App Tab</span>
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('overview')}
-                        className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-                      >
-                        Back to Overview
-                      </button>
-                    </div>
-                  </div>
-
-                  {archonFrameLoading && archonFrameSlow && state.archon.webReady && (
-                    <div className="px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-950/20 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
-                      <span>
-                        The embedded Archon Console is taking longer than expected inside the preview frame.
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setArchonFrameKey((k) => k + 1)}
-                          className="px-2.5 py-1 rounded border border-amber-400/50 hover:bg-amber-900/40 text-amber-100"
-                        >
-                          Retry Frame
-                        </button>
-                        <button
-                          type="button"
-                          onClick={openArchonInAppTab}
-                          className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-amber-100"
-                        >
-                          Open Archon App Tab
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {state.archon.webReady ? (
-                    <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden h-[calc(100vh-12rem)] min-h-[36rem]">
-                      <iframe
-                        key={archonFrameKey}
-                        src="/archon-ui/"
-                        title="Archon Web UI"
-                        onLoad={() => {
-                          setArchonFrameLoading(false);
-                          setArchonFrameSlow(false);
-                        }}
-                        className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
-                      />
-                    </div>
-                  ) : (
-                    <div className="p-6 rounded-lg border border-slate-800 bg-slate-900/40 text-xs text-slate-300 space-y-2">
-                      <p>Archon Web UI is initializing automatically in the background.</p>
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -1336,17 +1657,19 @@ export default function App() {
                 </div>
               )}
 
-              {activeTab === 'documents' && state && (
-                <SpecsEditorPane
-                  documents={state.documents}
-                  selectedDocPath={selectedDocPath}
-                  onSelectDoc={(nextPath) => setSelectedDocPath(nextPath)}
-                  onDocSynced={() => void loadState(true)}
-                />
+              {state && (
+                <div className={activeTab === 'documents' ? '' : 'hidden'}>
+                  <SpecsEditorPane
+                    documents={state.documents}
+                    selectedDocPath={selectedDocPath}
+                    onSelectDoc={(nextPath) => setSelectedDocPath(nextPath)}
+                    onDocSynced={() => void loadState(true)}
+                  />
+                </div>
               )}
 
-              {activeTab === 'preview' && state && (
-                <div className="space-y-4">
+              {state && previewMounted && (
+                <div className={activeTab === 'preview' ? 'space-y-4' : 'hidden'}>
                   <div className="p-4 rounded-lg border border-slate-800 bg-slate-900/40 flex items-center justify-between gap-4">
                     <div>
                       <h3 className="text-sm font-semibold text-[#e5e9f0]">Excalidraw-rs Deployed Build</h3>
@@ -1362,19 +1685,30 @@ export default function App() {
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   </div>
-                  <div className="rounded-lg border border-slate-800 bg-white overflow-hidden h-[calc(100vh-12rem)] min-h-[36rem]">
-                    <iframe
-                      src={state.pagesUrl}
-                      title="Excalidraw-rs GitHub Pages App"
-                      className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
-                    />
-                  </div>
+                  {state.pagesStatus && !state.pagesStatus.enabled ? (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-6 space-y-2">
+                      <h4 className="text-sm font-semibold text-[#e5e9f0]">
+                        GitHub Pages Site Inactive
+                      </h4>
+                      <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
+                        {state.pagesStatus.message ||
+                          'GitHub Pages is currently disabled for this repository.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-slate-800 bg-white overflow-hidden h-[calc(100vh-12rem)] min-h-[36rem]">
+                      <iframe
+                        src={state.pagesUrl}
+                        title="Excalidraw-rs GitHub Pages App"
+                        className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </main>
           </div>
-        </div>
-      )}
+      </div>
 
       <MemoryExplorer
         open={explorerOpen}
@@ -1382,6 +1716,8 @@ export default function App() {
         onClose={() => setExplorerOpen(false)}
         onOpenDocument={openDocumentInReader}
         activity={memoryHealth?.activity ?? null}
+        decision={state?.archon.decision ?? null}
+        ladybugStats={memoryHealth?.ladybug ?? null}
       />
     </div>
   );

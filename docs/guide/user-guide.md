@@ -12,14 +12,12 @@ Welcome to **Mission Control** for **Excalidraw-rs**. This workspace lets you di
 
 ---
 
-## 2. Switching Between Factory UI & Archon Console Inside AI Studio
+## 2. Switching Between Factory UI & Archon Console
 
-At the very top of the AI Studio preview viewport sit two workspace tabs outside the Factory shell:
+At the very top of the workspace viewport sit two persistent surface tabs:
 
-- **Excalidraw-rs Factory:** The Mission Control workspace (left navigation sidebar, top workspace bar, and specialized Factory panes).
-- **Archon Console:** Opens Archon's full-bleed workflow console across the entire AI Studio viewport without any Factory sidebar or header around it, so you can switch smoothly between **Factory** and **Archon** inside AI Studio without leaving the preview session.
-
-You can also switch straight to that full-viewport tab anytime from **Archon App Tab** in the top-right bar or **Switch to App Tab** inside **Archon UI**.
+- **Excalidraw-rs Factory:** The Mission Control workspace (left navigation sidebar, top breadcrumb bar, and specialized Factory panes).
+- **Archon Console:** Opens Archon's full-bleed workflow console across the entire viewport without any Factory sidebar or header around it. Both surfaces remain mounted and preserve your active project, route, and open document when you switch between them.
 
 ---
 
@@ -29,10 +27,12 @@ When you open Mission Control, you land on **Overview**:
 
 ![Factory Overview Landing Page](images/factory-overview.png)
 
-- **Resizable & Collapsible Left Sidebar:** Drag the right edge of the left navigation bar to resize it persistently (double-click the handle to reset), or click the collapse/expand icon immediately to the left of `Excalidraw-rs / Overview` to hide or reveal the sidebar persistently.
-- **Archon Provider & Free Models (Bottom-Left):** Displays the live-verified **Free OpenCode models** catalog and your **Large (`L`)**, **Medium (`M`)**, and **Small (`S`)** model assignments. Click any tier row and pick a free model below it to update Archon cleanly.
+- **Resizable & Collapsible Left Sidebar:** Drag the right edge of the left navigation bar to resize it horizontally (double-click the handle to reset), or click the collapse/expand icon immediately to the left of `Excalidraw-rs / Overview` to hide or reveal the sidebar.
+- **Archon Provider & Free Models (Bottom-Left):** Pinned to the bottom of the navigation sidebar with a top horizontal drag handle:
+  - **Archon Provider (`opencode`):** Expands **upward** above its header (which shows `opencode v2.4.3` above its last update date) to display your assigned **Large (`L`)**, **Medium (`M`)**, **Small (`S`)** free OpenCode tiers and the bundled local **Decision (`D`)** model (`local/julia-1-onnx`).
+  - **Free Models:** Keeps its header pinned on top and expands **downward**. Dragging the top resize handle grows or shrinks **Free Models** smoothly—or drags it shut until only the two pane headers remain visible. Click any `L`/`M`/`S` tier and pick a live-verified free model below it to update Archon automatically.
 - **Live Monitor & Self-Healing (Top-Right Bar):** Mission Control continuously streams runtime state, live MCP server activity, OpenCode models, and GitHub CI status automatically, and heals missing background services without requiring manual refresh or rehydrate buttons.
-- **Factory Runtime & Memory Status (Collapsible Pane):** Expand anytime to inspect **OpenCode Runtime**, **Project Memory (LadybugDB)**, **Codebase Memory MCP**, and **OpenCode MCP Servers · Live Activity**.
+- **Factory Runtime & Memory Status (Collapsible Pane):** Expand anytime to inspect **OpenCode Runtime**, **Project Memory (LadybugDB)**, **Codebase Memory MCP**, **OpenCode MCP Servers · Live Activity** (including `decision-model`), and **Self-Healing & Environment** (showing environment keys, the **Daily Code & Doc Activity** green-square matrix, and **Auto-Monitor** at the bottom).
 - **Architecture Modules & 3-State Status Lights:** Each of the 10 planned Rust crates displays one of three live states:
   - **Planned** (slate): Blueprinted in the ADRs, no Rust package code yet.
   - **Code Written** (amber): Rust crate manifest and source exist in the repository.
@@ -49,7 +49,7 @@ Clicking **Modules**, **Docs**, **Lessons**, **Live Activity**, or **Interactive
 1. **Architecture Map:** Interactive 5-layer dependency map showing how the 10 Rust modules connect (`Pure Rust Core` -> `Interaction Engine` -> `P2P Sync & Memory` -> `Browser App & IO` -> `Native Pinner Daemon`), their 3-state build status, upstream `excalidraw/excalidraw` mappings, and governing ADRs.
 2. **Indexed Docs:** Search and filter all ADRs, specs, guides, and `docs/session.md`, then jump straight to any file.
 3. **Lessons & Guardrails:** Operational rules permanently preserved across coding sessions.
-4. **Live MCP Activity:** Chronological operations stream across `ladybug-memory` and `codebase-memory`, including automatic file-watcher re-syncs when specs or code change.
+4. **Live MCP Activity:** Includes a live pulsing activity indicator on the tab and on each compact collapsible **MCP Servers** summary row (`ladybug-memory`, `codebase-memory`, `decision-model`—click any row to expand transport, scope, and recent-call details) above a collapsible **Recent Memory Operations** stream.
 
 ---
 
@@ -59,6 +59,9 @@ Click **Specs & Log** in the left sidebar to view or edit project documents dire
 
 ![Specs & Session Log Viewer](images/specs-and-log.png)
 
+- **Full-Width Reading & Editing:** Use the collapse/expand icon immediately to the left of the active filename to hide or restore the **Specs, ADRs & Session Log** list so the document expands across the full width of the app.
 - **Rendered:** Full GitHub-Flavored Markdown rendering including tables, task checkboxes, nested lists, diagrams, copyable code blocks, and internal document links.
 - **Raw:** Inspect exact Markdown source.
-- **Edit:** Modify any specification, ADR, or `docs/session.md` entry in place and click **Save & Sync Memory** (`Ctrl/Cmd+S`). Saving updates the workspace, mirrors to the runtime repository, and triggers an immediate LadybugDB re-index so Archon and OpenCode pick up your changes right away.
+- **Edit:** Modify any specification, ADR, or `docs/session.md` entry in place and click **Save & Sync Memory**. Saving updates the workspace, mirrors to the runtime repository, and triggers immediate re-indexing in both **LadybugDB** and **Codebase Memory MCP** while logging daily activity.
+
+![Archon Console Workspace](images/archon-console.png)

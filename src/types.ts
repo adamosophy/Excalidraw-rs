@@ -1,4 +1,4 @@
-export type TabId = 'overview' | 'workflows' | 'archon-ui' | 'github' | 'documents' | 'preview';
+export type TabId = 'overview' | 'workflows' | 'github' | 'documents' | 'preview';
 
 export interface ArchonTierConfig {
   provider: string;
@@ -11,17 +11,32 @@ export interface ArchonTiers {
   small: ArchonTierConfig;
 }
 
+export interface DecisionModelState {
+  ok: boolean;
+  ready: boolean;
+  filesPresent: boolean;
+  model: string;
+  upstream: string;
+  params: string;
+  license: string;
+  backend: string;
+  warmMs?: number | null;
+  error?: string | null;
+}
+
 export interface ArchonState {
   installed: boolean;
   revision: string;
   assistant: string;
   opencodeVersion: string;
+  opencodeUpdatedAt?: string | null;
   opencodeV2Valid: boolean;
   opencodeModels: string[];
   tiers: ArchonTiers;
   configText: string;
   webReady?: boolean;
   webPort?: number;
+  decision?: DecisionModelState;
 }
 
 export interface BootstrapStatus {
@@ -224,6 +239,22 @@ export interface MonitorStatus {
   lastMemorySyncAt: string | null;
 }
 
+export interface DailyActivityCell {
+  date: string;
+  count: number;
+  codeCount: number;
+  docCount: number;
+  commits: number;
+  mcpEvents: number;
+}
+
+export interface GitHubPagesStatus {
+  enabled: boolean;
+  visibility?: string;
+  url: string;
+  message?: string;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;
@@ -238,4 +269,6 @@ export interface WorkspaceState {
   documents: RepoDocItem[];
   github: GitHubState;
   pagesUrl: string;
+  pagesStatus?: GitHubPagesStatus;
+  activityHeatmap?: DailyActivityCell[];
 }
