@@ -357,7 +357,7 @@ export function MemoryExplorer({
       aria-modal="true"
       aria-label="Project Memory Explorer"
     >
-      <div className="w-full max-w-[96vw] max-h-[92vh] rounded-xl border border-slate-800 bg-slate-900 flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full max-w-[96vw] h-[88vh] max-h-[92vh] rounded-xl border border-slate-800 bg-slate-900 flex flex-col overflow-hidden shadow-2xl">
         {/* Modal Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-4 bg-slate-950/70">
           <div>
@@ -993,7 +993,7 @@ export function MemoryExplorer({
                 </button>
 
                 {recentOpsExpanded && (
-                  <div className="divide-y divide-slate-800/70 border-t border-slate-800">
+                  <div className="divide-y divide-slate-800/70 border-t border-slate-800 max-h-52 overflow-y-auto">
                     {(effectiveActivity?.events || []).map((ev) => (
                       <div
                         key={ev.id}
@@ -1026,6 +1026,336 @@ export function MemoryExplorer({
                   </div>
                 )}
               </div>
+              {/* Dual-Memory Visual Insights: stays anchored in remaining viewport height */}
+              {(() => {
+                const events = effectiveActivity?.events || [];
+                const cbmRepos = effectiveActivity?.codebaseStats || [];
+                const docsList = graph?.docs || [];
+                const docKindCounts = new Map<string, number>();
+                for (const d of docsList) {
+                  docKindCounts.set(d.kind, (docKindCounts.get(d.kind) || 0) + 1);
+                }
+                const docBars = Array.from(docKindCounts.entries()).sort((a, b) => b[1] - a[1]);
+                const maxDocCount = Math.max(1, ...docBars.map((b) => b[1]));
+
+                const edgeTotals = [
+                  { label: 'DEPENDS_ON', count: graph?.dependsOn.length ?? 0, color: 'bg-blue-500' },
+                  { label: 'GOVERNS', count: graph?.governs.length ?? 0, color: 'bg-emerald-500' },
+                  { label: 'MAPS_FROM', count: graph?.mapsFrom.length ?? 0, color: 'bg-amber-500' },
+                ];
+                const maxEdgeCount = Math.max(1, ...edgeTotals.map((e) => e.count));
+
+                const chartEvents = [...events].slice(0, 24).reverse();
+                const maxLatency = Math.max(10, ...chartEvents.map((e) => Math.max(1, e.durationMs || 0)));
+                const avgLatency = events.length
+                  ? Math.round(events.reduce((s, e) => s + (e.durationMs || 0), 0) / events.length)
+                  : 0;
+                const peakLatency = events.length
+                  ? Math.max(...events.map((e) => e.durationMs || 0))
+                  : 0;
+
+                let readOps = 0;
+                let writeOps = 0;
+                let decideOps = 0;
+                let controlOps = 0;
+                for (const ev of events) {
+                  const op = (ev.op || '').toLowerCase();
+                  if (ev.server === 'decision-model' || op.includes('decide')) {
+                    decideOps += 1;
+                  } else if (
+                    op.includes('write') ||
+                    op.includes('sync') ||
+                    op.includes('index') ||
+                    op.includes('update') ||
+                    op.includes('add')
+                  ) {
+                    writeOps += 1;
+                  } else if (
+                    op.includes('read') ||
+                    op.includes('search') ||
+                    op.includes('get') ||
+                    op.includes('graph') ||
+                    op.includes('list') ||
+                    op.includes('orient') ||
+                    op.includes('trace')
+                  ) {
+                    readOps += 1;
+                  } else {
+                    controlOps += 1;
+                  }
+                }
+                const totalMix = Math.max(1, readOps + writeOps + decideOps + controlOps);
+                const rsRepo =
+                  cbmRepos.find((r) => r.name.includes('Excalidraw-rs')) || cbmRepos[0] || null;
+                const upstreamRepo =
+                  cbmRepos.find((r) => r.name.includes('upstream')) || null;
+                const maxCbmNodes = Math.max(1, ...cbmRepos.map((r) => r.nodes || 0));
+
+                return (
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 pt-1">
+                    {/* Chart 1: Dual-Memory Footprint (LadybugDB Graph + Codebase Memory AST) */}
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <h4 className="text-xs font-semibold text-[#e5e9f0]">
+                            Dual-Memory Footprint &amp; Coverage
+                          </h4>
+                          <p className="text-[11px] text-slate-400">
+                            LadybugDB operational graph vs Codebase Memory structural AST SQLite indexes
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                          {(ladybugStats?.crates ?? totalCrates) + (ladybugStats?.docs ?? docsList.length)} graph nodes ·{' '}
+                          {cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} AST nodes
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* LadybugDB Coverage */}
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-emerald-300">
+                            <span>LadybugDB Knowledge Graph</span>
+                            <span className="font-mono text-slate-400 tabular-nums">
+                              {docsList.length} docs · {graph?.lessons?.length ?? 0} lessons
+                            </span>
+                          </div>
+                          <div className="space-y-1.5">
+                            {edgeTotals.map((edge) => (
+                              <div key={edge.label} className="space-y-0.5">
+                                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                                  <span>{edge.label}</span>
+                                  <span className="text-slate-200">{edge.count}</span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${edge.color}`}
+                                    style={{ width: `${Math.max(4, Math.round((edge.count / maxEdgeCount) * 100))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          {docBars.length > 0 && (
+                            <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
+                              <div className="text-[10px] font-mono text-slate-500">
+                                Document Kinds Indexed
+                              </div>
+                              {docBars.slice(0, 5).map(([kind, count]) => (
+                                <div key={kind} className="flex items-center gap-2 text-[10px] font-mono">
+                                  <span className="w-20 text-slate-400 truncate">{kind}</span>
+                                  <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-emerald-400/85"
+                                      style={{ width: `${Math.round((count / maxDocCount) * 100)}%` }}
+                                    />
+                                  </div>
+                                  <span className="w-5 text-right text-slate-300 tabular-nums">{count}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Codebase Memory AST Footprint */}
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-blue-300">
+                            <span>Codebase Memory AST Index</span>
+                            <span className="font-mono text-slate-400 tabular-nums">
+                              {cbmRepos.reduce((acc, r) => acc + r.files, 0).toLocaleString()} files
+                            </span>
+                          </div>
+                          {cbmRepos.length > 0 ? (
+                            <div className="space-y-2.5">
+                              {cbmRepos.map((repo) => (
+                                <div key={repo.name} className="space-y-1">
+                                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                                    <span className="text-slate-200 truncate">{repo.name}</span>
+                                    <span className="text-slate-400 shrink-0">
+                                      {repo.nodes.toLocaleString()}n · {repo.edges.toLocaleString()}e
+                                    </span>
+                                  </div>
+                                  <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        repo.name.includes('Excalidraw-rs') ? 'bg-blue-500' : 'bg-cyan-500/75'
+                                      }`}
+                                      style={{ width: `${Math.max(6, Math.round((repo.nodes / maxCbmNodes) * 100))}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+
+                              {rsRepo && rsRepo.nodeLabels.length > 0 && (
+                                <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
+                                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
+                                    <span>Excalidraw-rs Symbols</span>
+                                    <span>
+                                      {rsRepo.vectors} vecs{upstreamRepo ? ` · ${(upstreamRepo.vectors || 0).toLocaleString()} ref` : ''}
+                                    </span>
+                                  </div>
+                                  {rsRepo.nodeLabels.slice(0, 5).map((nl) => (
+                                    <div key={nl.label} className="flex items-center gap-2 text-[10px] font-mono">
+                                      <span className="w-20 text-slate-400 truncate">{nl.label}</span>
+                                      <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                                        <div
+                                          className="h-full rounded-full bg-blue-400/85"
+                                          style={{
+                                            width: `${Math.max(
+                                              6,
+                                              Math.round((nl.count / Math.max(1, rsRepo.nodeLabels[0].count)) * 100),
+                                            )}%`,
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="w-8 text-right text-slate-300 tabular-nums">{nl.count}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-slate-500">
+                              Indexing workspace AST nodes &amp; call edges...
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Chart 2: Live MCP Latency Timeline & Operation Mix */}
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <h4 className="text-xs font-semibold text-[#e5e9f0]">
+                            Live MCP Latency &amp; Operation Mix
+                          </h4>
+                          <p className="text-[11px] text-slate-400">
+                            Call execution duration &amp; read/write/decision balance across memory &amp; triage servers
+                          </p>
+                        </div>
+                        <div className="text-right font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+                          <span>avg {avgLatency}ms</span>
+                          <span className="text-slate-600"> · </span>
+                          <span>peak {peakLatency}ms</span>
+                        </div>
+                      </div>
+
+                      {/* SVG Latency Bar Chart */}
+                      <div className="rounded border border-slate-800/80 bg-slate-900/40 p-2.5">
+                        {chartEvents.length > 0 ? (
+                          <svg
+                            viewBox="0 0 360 96"
+                            className="w-full h-24"
+                            role="img"
+                            aria-label="Recent MCP operation latency chart"
+                          >
+                            <line x1="0" y1="24" x2="360" y2="24" stroke="#1e293b" strokeDasharray="3 3" />
+                            <line x1="0" y1="54" x2="360" y2="54" stroke="#1e293b" strokeDasharray="3 3" />
+                            <line x1="0" y1="84" x2="360" y2="84" stroke="#334155" />
+                            {chartEvents.map((ev, idx) => {
+                              const slotW = 360 / Math.max(chartEvents.length, 1);
+                              const barW = Math.max(4, Math.min(12, slotW * 0.68));
+                              const barX = idx * slotW + (slotW - barW) / 2;
+                              const normalized = Math.max(0.08, (ev.durationMs || 1) / maxLatency);
+                              const barH = Math.round(normalized * 72);
+                              const barY = 84 - barH;
+                              const fill =
+                                ev.status === 'error'
+                                  ? '#f87171'
+                                  : ev.server === 'ladybug-memory'
+                                    ? '#34d399'
+                                    : ev.server === 'codebase-memory'
+                                      ? '#60a5fa'
+                                      : '#c084fc';
+                              return (
+                                <rect
+                                  key={ev.id}
+                                  x={barX}
+                                  y={barY}
+                                  width={barW}
+                                  height={barH}
+                                  rx={2}
+                                  fill={fill}
+                                  fillOpacity={0.9}
+                                >
+                                  <title>{`${ev.server} · ${ev.op} (${ev.target}): ${ev.durationMs}ms`}</title>
+                                </rect>
+                              );
+                            })}
+                          </svg>
+                        ) : (
+                          <div className="h-24 flex items-center justify-center text-[11px] text-slate-500">
+                            Awaiting live MCP telemetry samples...
+                          </div>
+                        )}
+                        <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono text-slate-400">
+                          <div className="flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-sm bg-emerald-400" />
+                              ladybug-memory
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-sm bg-blue-400" />
+                              codebase-memory
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-sm bg-purple-400" />
+                              decision-model
+                            </span>
+                          </div>
+                          <span className="text-slate-500 tabular-nums">Oldest -&gt; Newest</span>
+                        </div>
+                      </div>
+
+                      {/* Proportional Intent Stacked Bar */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-slate-300">
+                          <span>Operation Intent Share</span>
+                          <span className="font-mono text-slate-400 tabular-nums">
+                            {events.length} observed calls
+                          </span>
+                        </div>
+                        <div className="h-2.5 w-full rounded-full bg-slate-900 overflow-hidden flex">
+                          {readOps > 0 && (
+                            <div
+                              className="bg-blue-500 h-full"
+                              style={{ width: `${(readOps / totalMix) * 100}%` }}
+                              title={`Reads & Graph Queries: ${readOps}`}
+                            />
+                          )}
+                          {writeOps > 0 && (
+                            <div
+                              className="bg-emerald-500 h-full"
+                              style={{ width: `${(writeOps / totalMix) * 100}%` }}
+                              title={`Writes & Re-indexing: ${writeOps}`}
+                            />
+                          )}
+                          {decideOps > 0 && (
+                            <div
+                              className="bg-purple-500 h-full"
+                              style={{ width: `${(decideOps / totalMix) * 100}%` }}
+                              title={`Local Triage Decisions: ${decideOps}`}
+                            />
+                          )}
+                          {controlOps > 0 && (
+                            <div
+                              className="bg-slate-600 h-full"
+                              style={{ width: `${(controlOps / totalMix) * 100}%` }}
+                              title={`Handshake & Discovery: ${controlOps}`}
+                            />
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono tabular-nums text-slate-400">
+                          <div>Reads/Graph: <span className="text-slate-200">{readOps}</span></div>
+                          <div>Writes/Sync: <span className="text-slate-200">{writeOps}</span></div>
+                          <div>Decisions: <span className="text-slate-200">{decideOps}</span></div>
+                          <div>Discovery: <span className="text-slate-200">{controlOps}</span></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

@@ -162,85 +162,7 @@ def _get_graph_payload() -> dict:
         }
 
 
-app_mcp = Server("ladybug-memory")
-
-
-@app_mcp.list_resources()
-async def list_resources() -> list[types.Resource]:
-    seq, t0 = _begin_op("resources/list", "ladybug://schema")
-    _end_op(seq, "resources/list", "ladybug://schema", t0, "ok")
-    return [
-        types.Resource(
-            uri="ladybug://schema",
-            name="Excalidraw-rs Operational Memory Schema",
-            description="Node and relationship tables inside excalidraw-rs.lbug",
-            mimeType="application/json",
-        )
-    ]
-
-
-@app_mcp.read_resource()
-async def read_resource(uri: types.AnyUrl) -> str:
-    seq, t0 = _begin_op("resources/read", str(uri))
-    if str(uri) == "ladybug://schema":
-        _end_op(seq, "resources/read", str(uri), t0, "ok")
-        return json.dumps(
-            {
-                "nodes": {
-                    "Doc": ["path", "kind", "title", "status", "content"],
-                    "Crate": ["name", "path", "layer", "browser_free", "responsibility"],
-                    "UpstreamPkg": ["path", "summary"],
-                    "Lesson": ["id", "category", "summary", "status", "created_at"],
-                },
-                "relationships": [
-                    "(Crate)-[:DEPENDS_ON]->(Crate)",
-                    "(Crate)-[:MAPS_FROM]->(UpstreamPkg)",
-                    "(Doc)-[:GOVERNS]->(Crate)",
-                    "(Doc)-[:REFERENCES_DOC]->(Doc)",
-                ],
-            },
-            indent=2,
-        )
-    raise ValueError(f"Unknown resource: {uri}")
-
-
-@app_mcp.list_prompts()
-async def list_prompts() -> list[types.Prompt]:
-    return [
-        types.Prompt(
-            name="excalidraw_cypher_guide",
-            description="Cypher query patterns for Excalidraw-rs operational memory",
-        )
-    ]
-
-
-@app_mcp.get_prompt()
-async def get_prompt(name: str, arguments: dict[str, str] | None = None) -> types.GetPromptResult:
-    if name != "excalidraw_cypher_guide":
-        raise ValueError(f"Unknown prompt: {name}")
-    return types.GetPromptResult(
-        description="Cypher guide for Excalidraw-rs",
-        messages=[
-            types.PromptMessage(
-                role="user",
-                content=types.TextContent(
-                    type="text",
-                    text=(
-                        "Available node tables: Doc(path, kind, title, status, content), "
-                        "Crate(name, path, layer, browser_free, responsibility), "
-                        "UpstreamPkg(path, summary), Lesson(id, category, summary, status, created_at). "
-                        "Prefer crate_impact, search_docs, and list_lessons before custom Cypher queries."
-                    ),
-                ),
-            )
-        ],
-    )
-
-
-@app_mcp.list_tools()
-async def list_tools() -> list[types.Tool]:
-    seq, t0 = _begin_op("tools/list", "6 memory tools")
-    _end_op(seq, "tools/list", "6 memory tools", t0, "ok")
+def _tool_definitions() -> list[types.Tool]:
     return [
         types.Tool(
             name="query",
@@ -253,7 +175,7 @@ async def list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="search_docs",
-            description="Full-text BM25 search across Excalidraw-rs governance docs, ADRs, PRD, MISSION, UPSTREAM, and session notes.",
+            description="Full-text BM25 search across Excalidraw-rs governance docs, ADRs, PRD, MISSION, UPSTREAM, inventory, and session notes.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -302,8 +224,85 @@ async def list_tools() -> list[types.Tool]:
     ]
 
 
-@app_mcp.call_tool()
-async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+def _resource_definitions() -> list[types.Resource]:
+    return [
+        types.Resource(
+            uri="ladybug://schema",
+            name="Excalidraw-rs Operational Memory Schema",
+            description="Node and relationship tables inside excalidraw-rs.lbug",
+            mimeType="application/json",
+        )
+    ]
+
+
+def _prompt_definitions() -> list[types.Prompt]:
+    return [
+        types.Prompt(
+            name="excalidraw_cypher_guide",
+            description="Cypher query patterns for Excalidraw-rs operational memory",
+        )
+    ]
+
+
+async def _handle_list_resources() -> list[types.Resource]:
+    seq, t0 = _begin_op("resources/list", "ladybug://schema")
+    _end_op(seq, "resources/list", "ladybug://schema", t0, "ok")
+    return _resource_definitions()
+
+
+async def _handle_read_resource(uri_str: str) -> str:
+    seq, t0 = _begin_op("resources/read", uri_str)
+    if uri_str == "ladybug://schema":
+        _end_op(seq, "resources/read", uri_str, t0, "ok")
+        return json.dumps(
+            {
+                "nodes": {
+                    "Doc": ["path", "kind", "title", "status", "content"],
+                    "Crate": ["name", "path", "layer", "browser_free", "responsibility"],
+                    "UpstreamPkg": ["path", "summary"],
+                    "Lesson": ["id", "category", "summary", "status", "created_at"],
+                },
+                "relationships": [
+                    "(Crate)-[:DEPENDS_ON]->(Crate)",
+                    "(Crate)-[:MAPS_FROM]->(UpstreamPkg)",
+                    "(Doc)-[:GOVERNS]->(Crate)",
+                    "(Doc)-[:REFERENCES_DOC]->(Doc)",
+                ],
+            },
+            indent=2,
+        )
+    raise ValueError(f"Unknown resource: {uri_str}")
+
+
+async def _handle_get_prompt(name: str) -> types.GetPromptResult:
+    if name != "excalidraw_cypher_guide":
+        raise ValueError(f"Unknown prompt: {name}")
+    return types.GetPromptResult(
+        description="Cypher guide for Excalidraw-rs",
+        messages=[
+            types.PromptMessage(
+                role="user",
+                content=types.TextContent(
+                    type="text",
+                    text=(
+                        "Available node tables: Doc(path, kind, title, status, content), "
+                        "Crate(name, path, layer, browser_free, responsibility), "
+                        "UpstreamPkg(path, summary), Lesson(id, category, summary, status, created_at). "
+                        "Prefer crate_impact, search_docs, and list_lessons before custom Cypher queries."
+                    ),
+                ),
+            )
+        ],
+    )
+
+
+async def _handle_list_tools() -> list[types.Tool]:
+    seq, t0 = _begin_op("tools/list", "6 memory tools")
+    _end_op(seq, "tools/list", "6 memory tools", t0, "ok")
+    return _tool_definitions()
+
+
+async def _handle_call_tool(name: str, arguments: dict) -> tuple[str, dict | list | None]:
     target = str(
         arguments.get("crate")
         or arguments.get("query")
@@ -320,7 +319,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 res = conn.execute(cypher)
                 rows = _rows_to_dicts(res)
                 _end_op(seq, "query", target, t0, "ok", f"{len(rows)} rows")
-                return [types.TextContent(type="text", text=json.dumps(rows, indent=2, default=str))]
+                return json.dumps(rows, indent=2, default=str), {"rows": rows}
 
             if name == "search_docs":
                 q = str(arguments["query"]).strip()
@@ -339,14 +338,18 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                     rows = _rows_to_dicts(res)
                 _end_op(seq, "search_docs", q, t0, "ok", f"{len(rows)} hits")
                 if not rows:
-                    return [types.TextContent(type="text", text="No matching docs found.")]
+                    return "No matching docs found.", {"hits": []}
                 lines = []
+                hits = []
                 for r in rows:
                     excerpt = str(r.get("content", "")).replace("\n", " ")[:240]
                     lines.append(
                         f"- [{r['kind']}] {r['path']} | {r['title']} (score={float(r['score']):.3f})\n  path: {sync_mod.REPO_DIR / r['path']}\n  excerpt: {excerpt}"
                     )
-                return [types.TextContent(type="text", text="\n".join(lines))]
+                    hits.append(
+                        {"path": r["path"], "kind": r["kind"], "title": r["title"], "score": float(r["score"]), "excerpt": excerpt}
+                    )
+                return "\n".join(lines), {"hits": hits}
 
             if name == "crate_impact":
                 crate = str(arguments["crate"]).strip()
@@ -357,7 +360,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 info = _rows_to_dicts(info_r)
                 if not info:
                     _end_op(seq, "crate_impact", crate, t0, "ok", "unknown crate")
-                    return [types.TextContent(type="text", text=f"Unknown crate: {crate}")]
+                    return f"Unknown crate: {crate}", {"crate": crate, "found": False}
                 c = info[0]
                 deps = [r["dep"] for r in _rows_to_dicts(conn.execute("MATCH (:Crate {name: $n})-[:DEPENDS_ON]->(d:Crate) RETURN d.name AS dep", {"n": crate}))]
                 rev = [r["rev"] for r in _rows_to_dicts(conn.execute("MATCH (r:Crate)-[:DEPENDS_ON]->(:Crate {name: $n}) RETURN r.name AS rev", {"n": crate}))]
@@ -375,7 +378,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                     "Governing docs & ADRs:",
                     *([f"  - {d['path']} [{d['kind']}]: {d['title']}" for d in docs] if docs else ["  - none"]),
                 ]
-                return [types.TextContent(type="text", text="\n".join(out))]
+                return "\n".join(out), {"crate": c, "dependsOn": deps, "usedBy": rev, "upstream": ups, "docs": docs}
 
             if name == "list_lessons":
                 limit = int(arguments.get("limit", 20))
@@ -387,7 +390,7 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 )
                 _end_op(seq, "list_lessons", f"limit={limit}", t0, "ok", f"{len(rows)} lessons")
                 lines = [f"- {r['id']} [{r['category']} | {r['status']} | {r['created_at']}]: {r['summary']}" for r in rows]
-                return [types.TextContent(type="text", text="\n".join(lines) if lines else "No lessons recorded.")]
+                return ("\n".join(lines) if lines else "No lessons recorded."), {"lessons": rows}
 
             if name == "record_lesson":
                 today = datetime.date.today().isoformat()
@@ -402,17 +405,81 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                     },
                 )
                 _end_op(seq, "record_lesson", str(arguments["id"]), t0, "ok", today)
-                return [types.TextContent(type="text", text=f"Recorded lesson '{arguments['id']}' ({today}).")]
+                return f"Recorded lesson '{arguments['id']}' ({today}).", {"id": str(arguments["id"]), "date": today}
 
             if name == "sync_memory":
                 stats = sync_mod.sync_connection(conn)
                 _end_op(seq, "sync_memory", "full sync", t0, "ok", f"{stats['docs']} docs")
-                return [types.TextContent(type="text", text=f"Synced LadybugDB memory: {stats['docs']} docs, {stats['crates']} crates, {stats['lessons']} lessons.")]
+                return f"Synced LadybugDB memory: {stats['docs']} docs, {stats['crates']} crates, {stats['lessons']} lessons.", stats
 
             raise ValueError(f"Unknown tool: {name}")
     except Exception as exc:
         _end_op(seq, f"tool:{name}", target, t0, "error", str(exc))
         raise
+
+
+if hasattr(Server, "call_tool"):
+    app_mcp = Server("ladybug-memory")
+
+    @app_mcp.list_resources()
+    async def list_resources() -> list[types.Resource]:
+        return await _handle_list_resources()
+
+    @app_mcp.read_resource()
+    async def read_resource(uri: types.AnyUrl) -> str:
+        return await _handle_read_resource(str(uri))
+
+    @app_mcp.list_prompts()
+    async def list_prompts() -> list[types.Prompt]:
+        return _prompt_definitions()
+
+    @app_mcp.get_prompt()
+    async def get_prompt(name: str, arguments: dict[str, str] | None = None) -> types.GetPromptResult:
+        return await _handle_get_prompt(name)
+
+    @app_mcp.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return await _handle_list_tools()
+
+    @app_mcp.call_tool()
+    async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+        text, _structured = await _handle_call_tool(name, arguments or {})
+        return [types.TextContent(type="text", text=text)]
+else:
+    async def _v2_list_resources(_ctx, _params) -> types.ListResourcesResult:
+        return types.ListResourcesResult(resources=await _handle_list_resources())
+
+    async def _v2_read_resource(_ctx, params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
+        text = await _handle_read_resource(str(params.uri))
+        return types.ReadResourceResult(
+            contents=[types.TextResourceContents(uri=params.uri, text=text, mimeType="application/json")]
+        )
+
+    async def _v2_list_prompts(_ctx, _params) -> types.ListPromptsResult:
+        return types.ListPromptsResult(prompts=_prompt_definitions())
+
+    async def _v2_get_prompt(_ctx, params: types.GetPromptRequestParams) -> types.GetPromptResult:
+        return await _handle_get_prompt(params.name)
+
+    async def _v2_list_tools(_ctx, _params) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=await _handle_list_tools())
+
+    async def _v2_call_tool(_ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
+        text, structured = await _handle_call_tool(params.name, dict(params.arguments or {}))
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=text)],
+            structuredContent=structured,
+        )
+
+    app_mcp = Server(
+        "ladybug-memory",
+        on_list_resources=_v2_list_resources,
+        on_read_resource=_v2_read_resource,
+        on_list_prompts=_v2_list_prompts,
+        on_get_prompt=_v2_get_prompt,
+        on_list_tools=_v2_list_tools,
+        on_call_tool=_v2_call_tool,
+    )
 
 
 def _watched_fingerprint() -> tuple:

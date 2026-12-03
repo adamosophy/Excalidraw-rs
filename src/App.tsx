@@ -241,6 +241,8 @@ export default function App() {
   const [savingTier, setSavingTier] = useState(false);
   const [selectedDocPath, setSelectedDocPath] = useState<string>(readInitialDocPath);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
+  const heatmapContainerRef = useRef<HTMLDivElement | null>(null);
+  const [heatmapWidth, setHeatmapWidth] = useState<number>(0);
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>('graph');
   const [archonInitialSrc, setArchonInitialSrc] = useState<string>(readInitialArchonSrc);
@@ -367,6 +369,24 @@ export default function App() {
       window.removeEventListener('resize', recomputeMaxModelsBodyHeight);
     };
   }, [recomputeMaxModelsBodyHeight, sidebarCollapsed, providerExpanded, modelsExpanded, appSurface]);
+
+  useEffect(() => {
+    if (!diagnosticsExpanded || activeTab !== 'overview' || appSurface !== 'factory') return;
+    const el = heatmapContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = el.clientWidth;
+      if (next > 0) setHeatmapWidth(next);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [diagnosticsExpanded, activeTab, appSurface, sidebarWidth, sidebarCollapsed, state?.activityHeatmap?.length]);
 
   useEffect(() => {
     if (!resizingModelPanel) return;
@@ -1002,7 +1022,7 @@ export default function App() {
                           ) : (
                             <p className="text-[11px] text-slate-500 py-1.5">
                               {state?.bootstrap.status === 'running'
-                                ? 'Preparing OpenCode v2.4.3 automatically...'
+                                ? 'Preparing OpenCode v2.x+ automatically...'
                                 : 'Waiting for OpenCode models catalog...'}
                             </p>
                           )}
@@ -1157,7 +1177,7 @@ export default function App() {
                             <p className="text-[11px] text-slate-400 font-mono leading-snug line-clamp-2 break-words">
                               {state.archon.opencodeV2Valid
                                 ? `v2 verified · L: ${state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx`
-                                : 'Requires OpenCode v2.x (v2.4.3)'}
+                                : 'Requires OpenCode v2.x+ runtime'}
                             </p>
                           </div>
 
@@ -1374,41 +1394,80 @@ export default function App() {
                               </div>
                             </div>
 
-                            {state.activityHeatmap && state.activityHeatmap.length > 0 && (
-                              <div className="flex-1 flex flex-col justify-center gap-1.5 py-1">
-                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                                  <span>Daily Code &amp; Doc Activity</span>
-                                  <div className="inline-flex items-center gap-1 text-[10px] text-slate-500">
-                                    <span>Less</span>
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
-                                    <span>More</span>
+                            {state.activityHeatmap && state.activityHeatmap.length > 0 && (() => {
+                              const allCells = state.activityHeatmap;
+                              const totalWeeks = Math.max(1, Math.floor(allCells.length / 7));
+                              // Each 10px square + 4px gap = 14px stride; dynamically fit full container width
+                              const fitWeeks =
+                                heatmapWidth > 0 ? Math.floor((heatmapWidth + 4) / 14) : 16;
+                              const visibleWeeks = Math.max(8, Math.min(totalWeeks, fitWeeks));
+                              const visibleCells = allCells.slice(-visibleWeeks * 7);
+                              const columns: typeof visibleCells[] = [];
+                              for (let i = 0; i < visibleCells.length; i += 7) {
+                                columns.push(visibleCells.slice(i, i + 7));
+                              }
+                              return (
+                                <div className="flex-1 flex flex-col justify-center gap-1.5 py-1 min-w-0">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                    <span className="truncate">
+                                      Daily Code &amp; Doc Activity{' '}
+                                      <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                        ({visibleWeeks}w · {visibleWeeks * 7}d)
+                                      </span>
+                                    </span>
+                                    <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 shrink-0">
+                                      <span>Less</span>
+                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
+                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
+                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
+                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
+                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
+                                      <span>More</span>
+                                    </div>
+                                  </div>
+                                  <div ref={heatmapContainerRef} className="w-full overflow-hidden">
+                                    <div
+                                      className="flex items-stretch justify-between gap-1 w-full"
+                                      role="grid"
+                                      aria-label="Daily repository code and ADR activity matrix"
+                                    >
+                                      {columns.map((week, wIdx) => (
+                                        <div key={week[0]?.date || wIdx} className="flex flex-col gap-1 shrink-0">
+                                          {week.map((cell) => (
+                                            <div
+                                              key={cell.date}
+                                              title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
+                                              className={`w-2.5 h-2.5 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
+                                            />
+                                          ))}
+                                        </div>
+                                      ))}
+                                    </div>
                                   </div>
                                 </div>
-                                <div
-                                  className="grid grid-flow-col grid-rows-7 gap-1 w-fit"
-                                  role="grid"
-                                  aria-label="Daily repository code and ADR activity matrix"
-                                >
-                                  {state.activityHeatmap.map((cell) => (
-                                    <div
-                                      key={cell.date}
-                                      title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
-                                      className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                            )}
+                              );
+                            })()}
 
-                            <div className="mt-auto pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                              <span className="text-slate-400">Auto-Monitor</span>
-                              <span className="font-mono text-emerald-400 truncate max-w-xs">
-                                {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
-                              </span>
+                            <div className="mt-auto pt-2.5 border-t border-slate-800/80 space-y-1.5 text-xs">
+                              {state.toolInventory && (
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-slate-400">Tool Inventory (Unpinned)</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => openDocumentInReader('docs/tool-inventory.md')}
+                                    className="font-mono text-blue-400 hover:text-blue-300 truncate tabular-nums"
+                                  >
+                                    {Object.keys(state.toolInventory.tools).length} auto-upgrading ·{' '}
+                                    {state.toolInventory.history.length} log entries
+                                  </button>
+                                </div>
+                              )}
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-400">Auto-Monitor</span>
+                                <span className="font-mono text-emerald-400 truncate max-w-xs">
+                                  {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
+                                </span>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1486,7 +1545,17 @@ export default function App() {
                       <div>
                         <h3 className="text-base font-semibold text-[#e5e9f0]">Archon Orchestrator Configuration</h3>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          Pinned revision <span className="font-mono">{state.archon.revision}</span> · Default assistant{' '}
+                          Auto-upgrading release{' '}
+                          <span className="font-mono text-slate-200">
+                            {state.archon.tag || (state.archon.revision ? state.archon.revision.slice(0, 7) : 'latest')}
+                          </span>
+                          {state.archon.revision && (
+                            <span className="font-mono text-slate-500">
+                              {' '}
+                              ({state.archon.revision.slice(0, 7)})
+                            </span>
+                          )}{' '}
+                          · Default assistant{' '}
                           <span className="font-mono text-slate-200">{state.archon.assistant}</span>
                         </p>
                       </div>

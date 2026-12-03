@@ -29,14 +29,14 @@ Chosen option: "Dedicated Express + React/Vite **Mission Control** workspace (`s
 
 ### Consequences
 
-* Good, because `server.ts` synchronizes seed automation scripts from `scripts/factory/` to `/root/.factory-runtime/`, bootstraps Python/Node/Rust-adjacent tooling cleanly outside `/app/applet`, and exposes live health, architecture graphs, and document editing APIs.
-* Good, because **Overview** consolidates collapsible runtime/memory diagnostics, the **Daily Code & Doc Activity** heatmap (combining Git commit history, `codebase-memory-mcp` index timestamps, and live doc/ADR edits) above **Auto-Monitor** in **Self-Healing & Environment**, and the 3-state crate tracker (`Planned`, `Code Written`, `Verified Passing`).
+* Good, because `server.ts` synchronizes seed automation scripts from `scripts/factory/` to `/root/.factory-runtime/`, enforces an **unpinned auto-upgrade policy** across all facilitator tools via `rehydrate.sh --upgrade` and periodic upstream checks, maintains an append-only upgrade audit in `docs/tool-inventory.json` and `docs/tool-inventory.md`, and exposes live health, architecture graphs, and document editing APIs.
+* Good, because **Overview** consolidates collapsible runtime/memory diagnostics, a responsive container-width **Daily Code & Doc Activity** heatmap (up to 53 weeks combining Git commit history, `codebase-memory-mcp` index timestamps, and live doc/ADR edits), the clickable unpinned tool inventory summary, **Auto-Monitor** in **Self-Healing & Environment**, and the 3-state crate tracker (`Planned`, `Code Written`, `Verified Passing`).
 * Good, because the **Pages App** view surfaces accurate repository Pages status (`enabled` vs private/unconfigured free-plan state) without misreporting GitHub 404 errors as build failures.
 * Neutral, because client-only layout preferences (sidebar width, vertical free-model panel height, collapsed state, active tab, last visited Archon route) persist in browser `localStorage` per browser session/profile rather than committing personal viewport state to Git.
 
 ### Confirmation
 
-* `server.ts` verifies `needsRuntimeHydration()` on boot and background ticks, supervises background daemons via PID/port checks, streams `/api/events` SSE snapshots, and passes `vite build` + `tsc --noEmit` alongside `compile_applet` / `lint_applet`.
+* `server.ts` verifies `needsRuntimeHydration()` on boot and background ticks, dynamically resolves the active unpinned Archon checkout via `/root/.factory-cache/archon/current.json`, supervises background daemons via PID/port checks with automatic daemon recycling after upgrades, streams `/api/events` SSE snapshots, and passes `vite build` + `tsc --noEmit` alongside `compile_applet` / `lint_applet`.
 
 ## More Information
 
@@ -44,4 +44,4 @@ Chosen option: "Dedicated Express + React/Vite **Mission Control** workspace (`s
   * `005-factory/001-archon-opencode.md`
   * `005-factory/002-coding-memory.md`
   * `005-factory/003-decision-model.md`
-* Related files: `server.ts`, `src/App.tsx`, `scripts/factory/rehydrate.sh`, `.env.example`
+* Related files: `server.ts`, `src/App.tsx`, `scripts/factory/rehydrate.sh`, `scripts/factory/record_tool_inventory.py`, `docs/tool-inventory.md`, `.env.example`

@@ -275,13 +275,7 @@ def run_decisions(rows: list[dict[str, Any]], strict: bool = False) -> list[dict
     return results
 
 
-app_mcp = Server("decision-model")
-
-
-@app_mcp.list_tools()
-async def list_tools() -> list[types.Tool]:
-    seq, t0 = _begin_op("tools/list", "4 decision tools")
-    _end_op(seq, "tools/list", "4 decision tools", t0, "ok")
+def _decision_tools() -> list[types.Tool]:
     return [
         types.Tool(
             name="decide",
@@ -358,8 +352,13 @@ async def list_tools() -> list[types.Tool]:
     ]
 
 
-@app_mcp.call_tool()
-async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+async def _handle_list_tools() -> list[types.Tool]:
+    seq, t0 = _begin_op("tools/list", "4 decision tools")
+    _end_op(seq, "tools/list", "4 decision tools", t0, "ok")
+    return _decision_tools()
+
+
+async def _handle_call_tool(name: str, arguments: dict) -> dict | list:
     target = str(arguments.get("question") or f"{len(arguments.get('items', []))} items")[:48]
     seq, t0 = _begin_op(f"tool:{name}", target)
     try:
@@ -388,15 +387,44 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 ]
             )[0]
         elif name == "decide_batch":
-            out = run_decisions(list(arguments.get("items", [])))
+            out = {"results": run_decisions(list(arguments.get("items", [])))}
         else:
             raise ValueError(f"Unknown tool: {name}")
 
         _end_op(seq, f"tool:{name}", target, t0, "ok", MODEL_ID)
-        return [types.TextContent(type="text", text=json.dumps(out, indent=2))]
+        return out
     except Exception as exc:
         _end_op(seq, f"tool:{name}", target, t0, "error", str(exc))
         raise
+
+
+if hasattr(Server, "call_tool"):
+    app_mcp = Server("decision-model")
+
+    @app_mcp.list_tools()
+    async def list_tools() -> list[types.Tool]:
+        return await _handle_list_tools()
+
+    @app_mcp.call_tool()
+    async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+        out = await _handle_call_tool(name, arguments or {})
+        return [types.TextContent(type="text", text=json.dumps(out, indent=2))]
+else:
+    async def _v2_list_tools(_ctx, _params) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=await _handle_list_tools())
+
+    async def _v2_call_tool(_ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
+        out = await _handle_call_tool(params.name, dict(params.arguments or {}))
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(out, indent=2))],
+            structuredContent=out if isinstance(out, dict) else {"results": out},
+        )
+
+    app_mcp = Server(
+        "decision-model",
+        on_list_tools=_v2_list_tools,
+        on_call_tool=_v2_call_tool,
+    )
 
 
 def _health_payload() -> dict[str, Any]:

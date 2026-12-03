@@ -29,10 +29,10 @@ When you open Mission Control, you land on **Overview**:
 
 - **Resizable & Collapsible Left Sidebar:** Drag the right edge of the left navigation bar to resize it horizontally (double-click the handle to reset), or click the collapse/expand icon immediately to the left of `Excalidraw-rs / Overview` to hide or reveal the sidebar.
 - **Archon Provider & Free Models (Bottom-Left):** Pinned to the bottom of the navigation sidebar with a top horizontal drag handle:
-  - **Archon Provider (`opencode`):** Expands **upward** above its header (which shows `opencode v2.4.3` above its last update date) to display your assigned **Large (`L`)**, **Medium (`M`)**, **Small (`S`)** free OpenCode tiers and the bundled local **Decision (`D`)** model (`local/julia-1-onnx`).
+  - **Archon Provider (`opencode`):** Expands **upward** above its header (which shows the active auto-upgrading OpenCode version stacked above its last update date) to display your assigned **Large (`L`)**, **Medium (`M`)**, **Small (`S`)** free OpenCode tiers and the bundled local **Decision (`D`)** model (`local/julia-1-onnx`).
   - **Free Models:** Keeps its header pinned on top and expands **downward**. Dragging the top resize handle grows or shrinks **Free Models** smoothly—or drags it shut until only the two pane headers remain visible. Click any `L`/`M`/`S` tier and pick a live-verified free model below it to update Archon automatically.
-- **Live Monitor & Self-Healing (Top-Right Bar):** Mission Control continuously streams runtime state, live MCP server activity, OpenCode models, and GitHub CI status automatically, and heals missing background services without requiring manual refresh or rehydrate buttons.
-- **Factory Runtime & Memory Status (Collapsible Pane):** Expand anytime to inspect **OpenCode Runtime**, **Project Memory (LadybugDB)**, **Codebase Memory MCP**, **OpenCode MCP Servers · Live Activity** (including `decision-model`), and **Self-Healing & Environment** (showing environment keys, the **Daily Code & Doc Activity** green-square matrix, and **Auto-Monitor** at the bottom).
+- **Live Monitor & Self-Healing (Top-Right Bar):** Mission Control continuously streams runtime state, live MCP server activity, OpenCode models, and GitHub CI status automatically, and keeps all facilitator tools unpinned and automatically upgraded without requiring manual refresh buttons.
+- **Factory Runtime & Memory Status (Collapsible Pane):** Expand anytime to inspect **OpenCode Runtime**, **Project Memory (LadybugDB)**, **Codebase Memory MCP**, **OpenCode MCP Servers · Live Activity** (including `decision-model`), and **Self-Healing & Environment** (showing environment keys, the responsive full-width **Daily Code & Doc Activity** green-square matrix spanning up to 53 weeks, the clickable **Tool Inventory (Unpinned)** link to `docs/tool-inventory.md`, and **Auto-Monitor** at the bottom).
 - **Architecture Modules & 3-State Status Lights:** Each of the 10 planned Rust crates displays one of three live states:
   - **Planned** (slate): Blueprinted in the ADRs, no Rust package code yet.
   - **Code Written** (amber): Rust crate manifest and source exist in the repository.
@@ -42,14 +42,14 @@ When you open Mission Control, you land on **Overview**:
 
 ## 4. Project Memory & Architecture Explorer
 
-Clicking **Modules**, **Docs**, **Lessons**, **Live Activity**, or **Interactive Dependency Map** opens the **Project Memory & Architecture Explorer**:
+Clicking **Modules**, **Docs**, **Lessons**, **Live Activity**, or **Interactive Dependency Map** opens the **Project Memory & Architecture Explorer** at a consistent fixed modal height across all tabs:
 
 ![Project Memory & Architecture Explorer](images/memory-explorer.png)
 
 1. **Architecture Map:** Interactive 5-layer dependency map showing how the 10 Rust modules connect (`Pure Rust Core` -> `Interaction Engine` -> `P2P Sync & Memory` -> `Browser App & IO` -> `Native Pinner Daemon`), their 3-state build status, upstream `excalidraw/excalidraw` mappings, and governing ADRs.
-2. **Indexed Docs:** Search and filter all ADRs, specs, guides, and `docs/session.md`, then jump straight to any file.
+2. **Indexed Docs:** Search and filter all ADRs, specs, guides, the unpinned tool inventory, and `docs/session.md`, then jump straight to any file.
 3. **Lessons & Guardrails:** Operational rules permanently preserved across coding sessions.
-4. **Live MCP Activity:** Includes a live pulsing activity indicator on the tab and on each compact collapsible **MCP Servers** summary row (`ladybug-memory`, `codebase-memory`, `decision-model`—click any row to expand transport, scope, and recent-call details) above a collapsible **Recent Memory Operations** stream.
+4. **Live MCP Activity:** Includes a live pulsing activity indicator on the tab and on each compact collapsible **MCP Servers** summary row (`ladybug-memory`, `codebase-memory`, `decision-model`—click any row to expand transport, scope, and recent-call details), a collapsible **Recent Memory Operations** stream anchored cleanly at the top, and live **Dual-Memory Visual Insights** (**Dual-Memory Footprint & Coverage** + **Live MCP Latency & Operation Mix**) visualizing LadybugDB knowledge graph coverage alongside Codebase Memory AST SQLite indexes and live call latencies.
 
 ---
 

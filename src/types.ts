@@ -26,6 +26,7 @@ export interface DecisionModelState {
 
 export interface ArchonState {
   installed: boolean;
+  tag?: string;
   revision: string;
   assistant: string;
   opencodeVersion: string;
@@ -37,6 +38,36 @@ export interface ArchonState {
   webReady?: boolean;
   webPort?: number;
   decision?: DecisionModelState;
+}
+
+export interface ToolInventoryEntry {
+  id: string;
+  name: string;
+  upstream: string;
+  role: string;
+  version: string;
+  rawTag?: string;
+  revision?: string;
+  updatedAt?: string;
+  releaseUrl?: string;
+}
+
+export interface ToolUpgradeHistoryEntry {
+  timestamp: string;
+  toolId: string;
+  toolName: string;
+  fromVersion: string;
+  toVersion: string;
+  upstream: string;
+  reason: string;
+  releaseUrl?: string;
+}
+
+export interface ToolInventorySummary {
+  policy: string;
+  lastCheckedAt: string;
+  tools: Record<string, ToolInventoryEntry>;
+  history: ToolUpgradeHistoryEntry[];
 }
 
 export interface BootstrapStatus {
@@ -86,11 +117,22 @@ export interface McpServerActivity {
   recentEvents: McpActivityEvent[];
 }
 
+export interface CodebaseRepoStats {
+  name: string;
+  files: number;
+  nodes: number;
+  edges: number;
+  vectors: number;
+  nodeLabels: Array<{ label: string; count: number }>;
+  edgeTypes: Array<{ type: string; count: number }>;
+}
+
 export interface MemoryActivityPayload {
   ok: boolean;
   checkedAt: string;
   servers: McpServerActivity[];
   events: McpActivityEvent[];
+  codebaseStats?: CodebaseRepoStats[];
 }
 
 export type CrateBuildStatus = 'planned' | 'written' | 'verified';
@@ -271,4 +313,5 @@ export interface WorkspaceState {
   pagesUrl: string;
   pagesStatus?: GitHubPagesStatus;
   activityHeatmap?: DailyActivityCell[];
+  toolInventory?: ToolInventorySummary;
 }

@@ -37,6 +37,7 @@ export function SpecsEditorPane({
     }
   });
   const [docContent, setDocContent] = useState('');
+  const [loadedDocPath, setLoadedDocPath] = useState('');
   const [draftContent, setDraftContent] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -70,12 +71,14 @@ export function SpecsEditorPane({
       )
       .then((data) => {
         if (!cancelled) {
+          setLoadedDocPath(selectedDocPath);
           setDocContent(data.content);
           setDraftContent(data.content);
         }
       })
       .catch(() => {
         if (!cancelled) {
+          setLoadedDocPath(selectedDocPath);
           setDocContent('Failed to read document.');
           setDraftContent('Failed to read document.');
         }
@@ -312,7 +315,7 @@ export function SpecsEditorPane({
         )}
 
         <div className="p-5 flex-1 overflow-y-auto min-h-0 flex flex-col">
-          {loading ? (
+          {loading || (selectedDocPath && loadedDocPath !== selectedDocPath) ? (
             <p className="text-xs text-slate-400">Loading document...</p>
           ) : mode === 'edit' ? (
             <div className="space-y-2 flex-1 flex flex-col min-h-0">
@@ -344,7 +347,7 @@ export function SpecsEditorPane({
           ) : (
             <MarkdownViewer
               content={docContent}
-              docPath={selectedDocPath}
+              docPath={loadedDocPath || selectedDocPath}
               onNavigateDoc={(nextPath) => requestSelectDoc(nextPath)}
             />
           )}

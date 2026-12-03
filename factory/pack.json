@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/coleam00/Archon",
-  "integration_revision_required": "1cfb8fc541580fe5edf15e9a504b572bc9bb45bb",
-  "description": "Pinned workflow-only SDLC source: an unattended loop (pick, build or ship, black-box app check with fenced holdouts, review, merge gate) and a manager above it. Factory remains a thin consumer; workflow gates own decisions and scheduling is Archon's.",
+  "integration_revision_required": "92f03ef6db1817fd582d862fd78bbd1dafaacc3d",
+  "description": "Auto-upgrading workflow-only SDLC source: an unattended loop (pick, build or ship, black-box app check with fenced holdouts, review, merge gate) and a manager above it. Factory remains a thin consumer; workflow gates own decisions and scheduling is Archon's.",
   "source_directory": ".archon/workflows/sdlc",
   "default_inputs": {
     "archon-loop": {

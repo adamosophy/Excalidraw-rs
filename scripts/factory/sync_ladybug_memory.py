@@ -75,13 +75,13 @@ SEED_LESSONS = [
     (
         "opencode-v2-required",
         "tooling",
-        "Always enforce OpenCode v2.x (v2.4.3 via anomalyco/opencode tarball) and reject v1.x installs (https://opencode.ai/install serves v1.19.6).",
+        "Auto-upgrade to the latest OpenCode v2.x+ release (anomalyco/opencode tarball with SHA256 verification) and reject v1.x installers.",
         "verified",
     ),
     (
         "opencode-v2-mcp-streamable-http",
         "mcp",
-        "OpenCode v2.4.3 uses mcp.servers.<name> with disabled:false and Streamable HTTP POST on /mcp; expose both /mcp and /sse.",
+        "OpenCode v2.x+ uses mcp.servers.<name> with disabled:false and Streamable HTTP POST on /mcp; expose both /mcp and /sse.",
         "verified",
     ),
     (
@@ -188,6 +188,7 @@ def collect_docs() -> list[tuple[str, str, str, str]]:
         ("factory/WORKFLOW_POLICY.md", "governance"),
         ("docs/session.md", "session"),
         ("session.md", "session"),
+        ("docs/tool-inventory.md", "inventory"),
         ("docs/guide/user-guide.md", "guide"),
     ]
 

@@ -9,6 +9,7 @@ import { createServer as createViteServer } from 'vite';
 import type {
   ArchonTiers,
   BootstrapStatus,
+  CodebaseRepoStats,
   CrateBuildStatus,
   CrateStatusCounts,
   CrateSummary,
@@ -26,6 +27,7 @@ import type {
   MemoryHealth,
   MonitorStatus,
   RepoDocItem,
+  ToolInventorySummary,
   WorkspaceState,
 } from './src/types';
 
@@ -35,7 +37,6 @@ const PORT = 3000;
 const ARCHON_WEB_PORT = 3090;
 const GITHUB_OWNER = 'adamosophy';
 const GITHUB_REPO = 'Excalidraw-rs';
-const ARCHON_REV = '1cfb8fc541580fe5edf15e9a504b572bc9bb45bb';
 
 // Keep ALL runtime checkouts, DBs, and mutable configs outside /app/applet
 const RUNTIME_DIR = '/root/.factory-runtime';
@@ -43,8 +44,8 @@ const REPO_DIR = path.join(RUNTIME_DIR, 'Excalidraw-rs');
 const CACHE_DIR = '/root/.factory-cache';
 const SEED_DIR = path.resolve(import.meta.dirname, 'scripts/factory');
 const UPSTREAM_DIR = path.join(CACHE_DIR, 'excalidraw-upstream');
-const ARCHON_CHECKOUT = path.join(CACHE_DIR, 'archon', ARCHON_REV);
-const ARCHON_WEB_DIST = path.join(ARCHON_CHECKOUT, 'packages/web/dist');
+const ARCHON_CACHE_DIR = path.join(CACHE_DIR, 'archon');
+const ARCHON_CURRENT_JSON = path.join(ARCHON_CACHE_DIR, 'current.json');
 const ARCHON_CONFIG = path.join(RUNTIME_DIR, 'archon-home/config.yaml');
 const OPENCODE_CONFIG = path.join(RUNTIME_DIR, 'opencode-config/opencode.jsonc');
 const SEED_ARCHON_CONFIG = path.join(SEED_DIR, 'archon-config.yaml');
@@ -78,7 +79,97 @@ const CBM_REPO_DB = path.join(
   os.homedir(),
   '.cache/codebase-memory-mcp/root-.factory-runtime-Excalidraw-rs.db',
 );
+const CBM_UPSTREAM_DB = path.join(
+  os.homedir(),
+  '.cache/codebase-memory-mcp/root-.factory-cache-excalidraw-upstream.db',
+);
 const ACTIVITY_HISTORY_FILE = path.join(CACHE_DIR, 'activity-history.json');
+const UPGRADED_FLAG_FILE = '/tmp/factory-upgraded.flag';
+
+interface ArchonRuntimePaths {
+  tag: string;
+  revision: string;
+  checkoutDir: string;
+  webDist: string;
+  updatedAt: string | null;
+}
+
+function getArchonRuntimePaths(): ArchonRuntimePaths {
+  try {
+    if (fs.existsSync(ARCHON_CURRENT_JSON)) {
+      const parsed = JSON.parse(fs.readFileSync(ARCHON_CURRENT_JSON, 'utf-8')) as Partial<ArchonRuntimePaths>;
+      const checkoutDir = parsed.checkoutDir || (parsed.revision ? path.join(ARCHON_CACHE_DIR, parsed.revision) : '');
+      const webDist = parsed.webDist || (checkoutDir ? path.join(checkoutDir, 'packages/web/dist') : '');
+      if (checkoutDir && fs.existsSync(checkoutDir)) {
+        return {
+          tag: parsed.tag || '',
+          revision: parsed.revision || path.basename(checkoutDir),
+          checkoutDir,
+          webDist,
+          updatedAt: parsed.updatedAt || null,
+        };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  try {
+    const consumerFile = path.join(REPO_DIR, '.factory/consumer.json');
+    if (fs.existsSync(consumerFile)) {
+      const consumer = JSON.parse(fs.readFileSync(consumerFile, 'utf-8')) as {
+        revision?: string;
+        source?: string;
+      };
+      const checkoutDir = consumer.source || (consumer.revision ? path.join(ARCHON_CACHE_DIR, consumer.revision) : '');
+      if (checkoutDir && fs.existsSync(checkoutDir)) {
+        return {
+          tag: '',
+          revision: consumer.revision || path.basename(checkoutDir),
+          checkoutDir,
+          webDist: path.join(checkoutDir, 'packages/web/dist'),
+          updatedAt: null,
+        };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  try {
+    if (fs.existsSync(ARCHON_CACHE_DIR)) {
+      const dirs = fs
+        .readdirSync(ARCHON_CACHE_DIR, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name !== 'current')
+        .map((d) => {
+          const full = path.join(ARCHON_CACHE_DIR, d.name);
+          return { name: d.name, full, mtime: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const d of dirs) {
+        if (fs.existsSync(path.join(d.full, 'packages/web/dist/index.html'))) {
+          return {
+            tag: '',
+            revision: d.name,
+            checkoutDir: d.full,
+            webDist: path.join(d.full, 'packages/web/dist'),
+            updatedAt: null,
+          };
+        }
+      }
+    }
+  } catch {
+    // fallback empty
+  }
+
+  return {
+    tag: '',
+    revision: '',
+    checkoutDir: '',
+    webDist: '',
+    updatedAt: null,
+  };
+}
 
 const BASE_WORKSPACE_CRATES: Array<Omit<CrateSummary, 'status'>> = [
   {
@@ -152,6 +243,7 @@ function syncFactorySeedFiles(): void {
       ['ladybug_memory_mcp.py', LADYBUG_MCP_SCRIPT, 0o755, true],
       ['sync_ladybug_memory.py', path.join(RUNTIME_DIR, 'bin/sync_ladybug_memory.py'), 0o755, true],
       ['decision_mcp.py', DECISION_MCP_SCRIPT, 0o755, true],
+      ['record_tool_inventory.py', path.join(RUNTIME_DIR, 'bin/record_tool_inventory.py'), 0o755, true],
       ['opencode.jsonc', OPENCODE_CONFIG, undefined, !fs.existsSync(OPENCODE_CONFIG)],
       ['archon-config.yaml', ARCHON_CONFIG, undefined, !fs.existsSync(ARCHON_CONFIG)],
     ];
@@ -466,10 +558,12 @@ async function ensureArchonWebServer(): Promise<void> {
       await ensureArchonCodebaseRegistered();
       return;
     }
+    const archonPaths = getArchonRuntimePaths();
     if (
       !fs.existsSync('/usr/local/bin/bun') ||
-      !fs.existsSync(path.join(ARCHON_CHECKOUT, 'packages/cli/src/cli.ts')) ||
-      !fs.existsSync(path.join(ARCHON_WEB_DIST, 'index.html'))
+      !archonPaths.checkoutDir ||
+      !fs.existsSync(path.join(archonPaths.checkoutDir, 'packages/cli/src/cli.ts')) ||
+      !fs.existsSync(path.join(archonPaths.webDist, 'index.html'))
     ) {
       return;
     }
@@ -482,13 +576,13 @@ async function ensureArchonWebServer(): Promise<void> {
     const child = spawn(
       '/usr/local/bin/bun',
       [
-        path.join(ARCHON_CHECKOUT, 'packages/cli/src/cli.ts'),
+        path.join(archonPaths.checkoutDir, 'packages/cli/src/cli.ts'),
         'serve',
         '--port',
         String(ARCHON_WEB_PORT),
       ],
       {
-        cwd: fs.existsSync(path.join(REPO_DIR, '.git')) ? REPO_DIR : ARCHON_CHECKOUT,
+        cwd: fs.existsSync(path.join(REPO_DIR, '.git')) ? REPO_DIR : archonPaths.checkoutDir,
         env,
         stdio: ['ignore', logFd, logFd],
       },
@@ -572,6 +666,7 @@ async function needsRuntimeHydration(): Promise<boolean> {
   ]);
   const hasOpenCodeV2 = /(?:^|\s)v?2\./.test(ocVersion);
   const hasGh = Boolean(resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']));
+  const archonPaths = getArchonRuntimePaths();
   const hasSession =
     fs.existsSync(path.join(REPO_DIR, 'docs/session.md')) ||
     fs.existsSync(path.join(import.meta.dirname, 'docs/session.md'));
@@ -594,18 +689,87 @@ async function needsRuntimeHydration(): Promise<boolean> {
     !fs.existsSync(DECISION_VENV_PY) ||
     !fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx.data')) ||
     !hasGh ||
-    !fs.existsSync(ARCHON_CHECKOUT) ||
-    !fs.existsSync(path.join(ARCHON_WEB_DIST, 'index.html')) ||
+    !archonPaths.checkoutDir ||
+    !fs.existsSync(archonPaths.checkoutDir) ||
+    !fs.existsSync(path.join(archonPaths.webDist, 'index.html')) ||
     !fs.existsSync(UPSTREAM_DIR)
   );
 }
 
-function triggerRehydrate(force = false): Promise<void> {
+async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
+  if (!fs.existsSync(UPGRADED_FLAG_FILE)) return;
+  let upgraded = '';
+  try {
+    upgraded = fs.readFileSync(UPGRADED_FLAG_FILE, 'utf-8').trim();
+    fs.unlinkSync(UPGRADED_FLAG_FILE);
+  } catch {
+    return;
+  }
+  if (!upgraded) return;
+  console.log(`Factory upgraded components (${upgraded}); recycling daemons cleanly...`);
+
+  const killChild = (proc: ChildProcess | null): void => {
+    if (proc && proc.exitCode === null) {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  if (/\b(ladybug|mcp-sdk)\b/.test(upgraded)) {
+    killChild(ladybugProc);
+    ladybugProc = null;
+    if (fs.existsSync(LADYBUG_PID_FILE)) {
+      try {
+        const oldPid = Number(fs.readFileSync(LADYBUG_PID_FILE, 'utf-8').trim());
+        if (Number.isInteger(oldPid) && oldPid > 1 && oldPid !== process.pid) {
+          process.kill(oldPid, 'SIGTERM');
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (/\b(decision-venv|julia-1-onnx|mcp-sdk)\b/.test(upgraded)) {
+    killChild(decisionProc);
+    decisionProc = null;
+  }
+
+  if (/\barchon\b/.test(upgraded)) {
+    killChild(archonWebProc);
+    archonWebProc = null;
+    archonCodebaseRegistered = false;
+  }
+
+  cachedModels = null;
+  cachedMcp = null;
+  cachedCbm = null;
+  cachedCbmRepoStats = null;
+  await new Promise((r) => setTimeout(r, 900));
+
+  await Promise.all([
+    ensureLadybugMemoryServer(),
+    ensureDecisionServer(),
+    ensureArchonWebServer(),
+  ]);
+
+  if (fs.existsSync('/usr/local/bin/opencode')) {
+    await execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
+      env: loadFactoryEnv(),
+      timeout: 8000,
+    }).catch(() => undefined);
+  }
+}
+
+function triggerRehydrate(force = false, upgrade = false): Promise<void> {
   if (rehydratePromise) return rehydratePromise;
   syncFactorySeedFiles();
 
   rehydratePromise = (async () => {
-    const shouldRun = force || (await needsRuntimeHydration());
+    const shouldRun = force || upgrade || (await needsRuntimeHydration());
     if (!shouldRun || !fs.existsSync(REHYDRATE_SCRIPT)) {
       rehydrateStatus = 'ready';
       rehydratePhase = 'Runtime ready';
@@ -613,13 +777,16 @@ function triggerRehydrate(force = false): Promise<void> {
     }
 
     rehydrateStatus = 'running';
-    rehydratePhase = 'Restoring binaries, repos & MCP indexes';
+    rehydratePhase = upgrade
+      ? 'Checking upstream releases & upgrading unpinned tools'
+      : 'Restoring binaries, repos & MCP indexes';
     rehydrateError = '';
     fs.mkdirSync(path.dirname(REHYDRATE_LOG), { recursive: true });
 
+    const args = upgrade ? [REHYDRATE_SCRIPT, '--upgrade'] : [REHYDRATE_SCRIPT];
     await new Promise<void>((resolve, reject) => {
       const logFd = fs.openSync(REHYDRATE_LOG, 'w');
-      const child = spawn('bash', [REHYDRATE_SCRIPT], {
+      const child = spawn('bash', args, {
         cwd: '/app/applet',
         env: loadFactoryEnv(),
         stdio: ['ignore', logFd, logFd],
@@ -641,6 +808,7 @@ function triggerRehydrate(force = false): Promise<void> {
       });
     });
 
+    await restartSupervisedDaemonsAfterUpgrade();
     rehydrateStatus = 'ready';
     rehydratePhase = 'Runtime ready';
   })()
@@ -656,6 +824,7 @@ function triggerRehydrate(force = false): Promise<void> {
       void ensureLadybugMemoryServer();
       void ensureDecisionServer();
       void ensureArchonWebServer();
+      void broadcastLiveSnapshot();
     });
 
   return rehydratePromise;
@@ -896,6 +1065,7 @@ function listRepoDocuments(): RepoDocItem[] {
   };
 
   pushIfExists('docs/guide/user-guide.md', 'guide');
+  pushIfExists('docs/tool-inventory.md', 'inventory');
   pushIfExists('docs/session.md', 'session');
   pushIfExists('MISSION.md', 'spec');
   pushIfExists('PRD.md', 'spec');
@@ -1357,6 +1527,89 @@ async function triggerCodebaseMemoryReindex(): Promise<boolean> {
 }
 
 let cachedHeatmap: { fetchedAt: number; cells: DailyActivityCell[] } | null = null;
+let cachedCbmRepoStats: { fetchedAt: number; stats: CodebaseRepoStats[] } | null = null;
+
+async function readCodebaseMemoryRepoStats(force = false): Promise<CodebaseRepoStats[]> {
+  if (!force && cachedCbmRepoStats && Date.now() - cachedCbmRepoStats.fetchedAt < 20_000) {
+    return cachedCbmRepoStats.stats;
+  }
+  const targets = [
+    { name: 'Excalidraw-rs', db: CBM_REPO_DB },
+    { name: 'excalidraw-upstream', db: CBM_UPSTREAM_DB },
+  ].filter((t) => fs.existsSync(t.db));
+  if (targets.length === 0) return [];
+
+  const pyScript = `
+import json, sqlite3, sys
+items = json.loads(sys.argv[1])
+out = []
+for item in items:
+    db_path = item["db"]
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+        files = con.execute("SELECT COUNT(*) FROM file_hashes").fetchone()[0]
+        nodes = con.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+        edges = con.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+        vectors = con.execute("SELECT COUNT(*) FROM node_vectors").fetchone()[0]
+        node_labels = [
+            {"label": r[0] or "Other", "count": int(r[1])}
+            for r in con.execute("SELECT label, COUNT(*) c FROM nodes GROUP BY label ORDER BY c DESC LIMIT 6").fetchall()
+        ]
+        edge_types = [
+            {"type": r[0] or "OTHER", "count": int(r[1])}
+            for r in con.execute("SELECT type, COUNT(*) c FROM edges GROUP BY type ORDER BY c DESC LIMIT 6").fetchall()
+        ]
+        out.append({
+            "name": item["name"],
+            "files": int(files),
+            "nodes": int(nodes),
+            "edges": int(edges),
+            "vectors": int(vectors),
+            "nodeLabels": node_labels,
+            "edgeTypes": edge_types,
+        })
+    except Exception:
+        pass
+print(json.dumps(out))
+`;
+  try {
+    const { stdout } = await execFileAsync('python3', ['-c', pyScript, JSON.stringify(targets)], {
+      timeout: 3000,
+    });
+    const stats = JSON.parse(stdout || '[]') as CodebaseRepoStats[];
+    cachedCbmRepoStats = { fetchedAt: Date.now(), stats };
+    return stats;
+  } catch {
+    return cachedCbmRepoStats?.stats ?? [];
+  }
+}
+
+function readToolInventory(): ToolInventorySummary | undefined {
+  const candidates = [
+    path.resolve(import.meta.dirname, 'docs/tool-inventory.json'),
+    path.join(REPO_DIR, 'docs/tool-inventory.json'),
+  ];
+  let best: ToolInventorySummary | undefined;
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as ToolInventorySummary;
+      if (parsed && parsed.tools) {
+        if (
+          !best ||
+          (parsed.history?.length ?? 0) > (best.history?.length ?? 0) ||
+          ((parsed.history?.length ?? 0) === (best.history?.length ?? 0) &&
+            (parsed.lastCheckedAt || '') > (best.lastCheckedAt || ''))
+        ) {
+          best = parsed;
+        }
+      }
+    } catch {
+      // ignore invalid inventory json
+    }
+  }
+  return best;
+}
 
 async function buildDailyActivityHeatmap(
   commits: GitHubCommit[],
@@ -1387,13 +1640,13 @@ async function buildDailyActivityHeatmap(
     else cell.codeCount += 1;
   }
 
-  // 2. Local git log --numstat inside REPO_DIR for finer file-level code vs doc counts
+  // 2. Local git log --name-only inside REPO_DIR for finer file-level code vs doc counts
   if (fs.existsSync(path.join(REPO_DIR, '.git'))) {
     try {
       const { stdout } = await execFileAsync(
         'git',
-        ['-C', REPO_DIR, 'log', '-n', '60', '--date=short', '--pretty=format:@@@%ad', '--name-only'],
-        { timeout: 3000 },
+        ['-C', REPO_DIR, 'log', '-n', '400', '--date=short', '--pretty=format:@@@%ad', '--name-only'],
+        { timeout: 3500 },
       );
       let curDate = '';
       for (const line of stdout.split('\n')) {
@@ -1488,16 +1741,17 @@ print(json.dumps(out))
     // Ignore history read failure
   }
 
-  // Build exact 12-week (84-day) calendar matrix ending at the Saturday of current week (or padded to full weeks)
+  // Build 53-week (371-day) calendar matrix ending at the Saturday of current week so frontend fills full responsive container width
+  const totalDays = 371;
   const today = new Date();
   const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
   const endDayOfWeek = todayUtc.getUTCDay(); // 0=Sun .. 6=Sat
   const daysToEndOfWeek = 6 - endDayOfWeek;
   const endUtc = new Date(todayUtc.getTime() + daysToEndOfWeek * 86400_000);
-  const startUtc = new Date(endUtc.getTime() - 83 * 86400_000);
+  const startUtc = new Date(endUtc.getTime() - (totalDays - 1) * 86400_000);
 
   const cells: DailyActivityCell[] = [];
-  for (let i = 0; i < 84; i += 1) {
+  for (let i = 0; i < totalDays; i += 1) {
     const dt = new Date(startUtc.getTime() + i * 86400_000);
     const isoDate = dt.toISOString().slice(0, 10);
     const future = dt.getTime() > todayUtc.getTime();
@@ -1549,10 +1803,11 @@ async function buildMemoryActivityPayload(
   ladybugOk: boolean,
   decisionState?: DecisionModelState,
 ): Promise<MemoryActivityPayload> {
-  const [lbAct, cbmEvents, decAct] = await Promise.all([
+  const [lbAct, cbmEvents, decAct, codebaseStats] = await Promise.all([
     fetchLadybugActivity(),
     readCodebaseMemoryActivity(),
     fetchDecisionActivity(),
+    readCodebaseMemoryRepoStats(false),
   ]);
 
   const lbStatus = mcpServers.find((s) => s.name === 'ladybug-memory')?.status || (ladybugOk ? 'connected' : 'offline');
@@ -1611,6 +1866,7 @@ async function buildMemoryActivityPayload(
     checkedAt: new Date().toISOString(),
     servers,
     events: mergedEvents,
+    codebaseStats,
   };
 }
 
@@ -1675,6 +1931,9 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     lastMemorySyncAt,
   };
 
+  const archonPaths = getArchonRuntimePaths();
+  const toolInventory = readToolInventory();
+
   return {
     updatedAt: new Date().toISOString(),
     repoDirExists,
@@ -1703,8 +1962,9 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     },
     monitor,
     archon: {
-      installed: fs.existsSync(ARCHON_CHECKOUT),
-      revision: ARCHON_REV,
+      installed: Boolean(archonPaths.checkoutDir && fs.existsSync(archonPaths.checkoutDir)),
+      tag: archonPaths.tag || toolInventory?.tools?.archon?.rawTag || '',
+      revision: archonPaths.revision,
       assistant,
       opencodeVersion: ocVersion || 'Not installed',
       opencodeUpdatedAt: ocInfo.updatedAt,
@@ -1733,6 +1993,7 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     pagesUrl: `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`,
     pagesStatus: ghData.pagesStatus,
     activityHeatmap,
+    toolInventory,
   };
 }
 
@@ -1750,14 +2011,17 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/decision/health',
   '/api/decision/eval',
   '/api/rehydrate',
+  '/api/tools/upgrade',
 ]);
 
 function isArchonAssetPath(reqPath: string): boolean {
   if (!reqPath.startsWith('/assets/') && reqPath !== '/favicon.png') return false;
+  const { webDist } = getArchonRuntimePaths();
+  if (!webDist) return false;
   const rel = reqPath.replace(/^\/+/, '');
-  const candidate = path.resolve(ARCHON_WEB_DIST, rel);
+  const candidate = path.resolve(webDist, rel);
   return (
-    candidate.startsWith(path.resolve(ARCHON_WEB_DIST) + path.sep) &&
+    candidate.startsWith(path.resolve(webDist) + path.sep) &&
     fs.existsSync(candidate) &&
     fs.statSync(candidate).isFile()
   );
@@ -2088,6 +2352,13 @@ function startBackgroundMonitor(): void {
   setInterval(() => {
     void syncGitReposInBackground();
   }, 600_000);
+
+  // Automatic unpinned upstream check & upgrade every 6 hours
+  setInterval(() => {
+    if (!shuttingDown && !rehydratePromise) {
+      void triggerRehydrate(true, true);
+    }
+  }, 6 * 3600_000);
 }
 
 function resolveEditableDocTarget(rawPath: string): { rel: string; appletTarget: string } | null {
@@ -2433,7 +2704,12 @@ async function startServer() {
   });
 
   app.post('/api/rehydrate', (_req, res) => {
-    void triggerRehydrate(true);
+    void triggerRehydrate(true, false);
+    res.json({ ok: true, status: rehydrateStatus });
+  });
+
+  app.post('/api/tools/upgrade', (_req, res) => {
+    void triggerRehydrate(true, true);
     res.json({ ok: true, status: rehydrateStatus });
   });
 

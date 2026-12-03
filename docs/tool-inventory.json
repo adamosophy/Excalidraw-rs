@@ -1,0 +1,279 @@
+{
+  "schemaVersion": 1,
+  "policy": "unpinned-auto-upgrade",
+  "tools": {
+    "archon": {
+      "id": "archon",
+      "name": "Archon Orchestrator",
+      "upstream": "github:coleam00/Archon",
+      "role": "SDLC workflow engine, Web Console & scheduler",
+      "version": "v0.18.0 (92f03ef)",
+      "rawTag": "v0.18.0",
+      "revision": "92f03ef6db1817fd582d862fd78bbd1dafaacc3d",
+      "updatedAt": "2026-12-03T22:06:08Z",
+      "releaseUrl": "https://github.com/coleam00/Archon/releases/tag/v0.18.0"
+    },
+    "opencode": {
+      "id": "opencode",
+      "name": "OpenCode CLI",
+      "upstream": "github:anomalyco/opencode",
+      "role": "Free coding model runner & MCP host (v2.x+)",
+      "version": "opencode v2.4.4",
+      "rawTag": "opencode v2.4.4",
+      "revision": "",
+      "updatedAt": "2026-12-03T21:52:28Z",
+      "releaseUrl": "https://github.com/anomalyco/opencode/releases"
+    },
+    "codebase-memory-mcp": {
+      "id": "codebase-memory-mcp",
+      "name": "Codebase Memory MCP",
+      "upstream": "github:DeusData/codebase-memory-mcp",
+      "role": "Structural AST & Markdown heading MCP index",
+      "version": "v0.12.1",
+      "rawTag": "v0.12.1",
+      "revision": "",
+      "updatedAt": "2026-12-03T19:20:43Z",
+      "releaseUrl": "https://github.com/DeusData/codebase-memory-mcp/releases/tag/v0.12.1"
+    },
+    "ladybug": {
+      "id": "ladybug",
+      "name": "LadybugDB (Python SDK)",
+      "upstream": "pypi:ladybug",
+      "role": "Embedded property graph + BM25 operational memory",
+      "version": "v0.23.1",
+      "rawTag": "0.23.1",
+      "revision": "",
+      "updatedAt": "2026-12-03T22:06:31Z",
+      "releaseUrl": "https://pypi.org/project/ladybug/#history"
+    },
+    "mcp-sdk": {
+      "id": "mcp-sdk",
+      "name": "Python MCP SDK",
+      "upstream": "pypi:mcp",
+      "role": "Streamable HTTP & SSE server transport for LadybugDB + Julia-1",
+      "version": "v2.3.0",
+      "rawTag": "2.3.0",
+      "revision": "",
+      "updatedAt": "2026-12-03T22:06:31Z",
+      "releaseUrl": "https://pypi.org/project/mcp/#history"
+    },
+    "julia-1-onnx": {
+      "id": "julia-1-onnx",
+      "name": "Julia-1 ONNX Decision Model",
+      "upstream": "huggingface:SupersonicLabs/Julia-1-ONNX",
+      "role": "Local System-1 calibrated classifier (D: tier)",
+      "version": "sha:82a2fadf8fcc",
+      "rawTag": "",
+      "revision": "82a2fadf8fccfccdc5fd4e1009ba8f1a265eb7a8",
+      "updatedAt": "2026-12-03T21:56:40Z",
+      "releaseUrl": "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/commits/main"
+    },
+    "onnxruntime": {
+      "id": "onnxruntime",
+      "name": "ONNX Runtime",
+      "upstream": "pypi:onnxruntime",
+      "role": "CPU inference runtime for Julia-1 decision model",
+      "version": "v1.32.0",
+      "rawTag": "1.32.0",
+      "revision": "",
+      "updatedAt": "2026-12-03T22:06:31Z",
+      "releaseUrl": "https://pypi.org/project/onnxruntime/#history"
+    },
+    "gh": {
+      "id": "gh",
+      "name": "GitHub CLI (gh)",
+      "upstream": "github:cli/cli",
+      "role": "Repository sync, PRs, Actions & Pages API automation",
+      "version": "v2.106.0",
+      "rawTag": "v2.106.0",
+      "revision": "",
+      "updatedAt": "2026-12-03T19:20:28Z",
+      "releaseUrl": "https://github.com/cli/cli/releases/tag/v2.106.0"
+    },
+    "jq": {
+      "id": "jq",
+      "name": "jq JSON Processor",
+      "upstream": "github:jqlang/jq",
+      "role": "Structured JSON inspection in factory automation",
+      "version": "v1.8.2",
+      "rawTag": "jq-1.8.2",
+      "revision": "",
+      "updatedAt": "2026-12-03T21:51:55Z",
+      "releaseUrl": "https://github.com/jqlang/jq/releases"
+    },
+    "uv": {
+      "id": "uv",
+      "name": "uv Package Manager",
+      "upstream": "github:astral-sh/uv",
+      "role": "Fast unpinned Python venv provisioning & upgrades",
+      "version": "v0.13.12",
+      "rawTag": "v0.13.12",
+      "revision": "",
+      "updatedAt": "2026-12-01T21:50:32Z",
+      "releaseUrl": "https://github.com/astral-sh/uv/releases/tag/0.13.12"
+    }
+  },
+  "history": [
+    {
+      "timestamp": "2026-12-03T21:58:50Z",
+      "toolId": "jq",
+      "toolName": "jq JSON Processor",
+      "fromVersion": "v1.7.1",
+      "toVersion": "v1.8.2",
+      "upstream": "github:jqlang/jq",
+      "reason": "Automatic upstream upgrade (unpinned policy)",
+      "releaseUrl": "https://github.com/jqlang/jq/releases"
+    },
+    {
+      "timestamp": "2026-12-03T21:58:50Z",
+      "toolId": "julia-1-onnx",
+      "toolName": "Julia-1 ONNX Decision Model",
+      "fromVersion": "installed",
+      "toVersion": "sha:82a2fadf8fcc",
+      "upstream": "huggingface:SupersonicLabs/Julia-1-ONNX",
+      "reason": "Automatic upstream upgrade (unpinned policy)",
+      "releaseUrl": "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/commits/main"
+    },
+    {
+      "timestamp": "2026-12-03T21:58:50Z",
+      "toolId": "mcp-sdk",
+      "toolName": "Python MCP SDK",
+      "fromVersion": "v1.30.0",
+      "toVersion": "v2.3.0",
+      "upstream": "pypi:mcp",
+      "reason": "Automatic upstream upgrade (unpinned policy)",
+      "releaseUrl": "https://pypi.org/project/mcp/#history"
+    },
+    {
+      "timestamp": "2026-12-03T21:58:50Z",
+      "toolId": "ladybug",
+      "toolName": "LadybugDB (Python SDK)",
+      "fromVersion": "v0.23.0",
+      "toVersion": "v0.23.1",
+      "upstream": "pypi:ladybug",
+      "reason": "Automatic upstream upgrade (unpinned policy)",
+      "releaseUrl": "https://pypi.org/project/ladybug/#history"
+    },
+    {
+      "timestamp": "2026-12-03T21:58:50Z",
+      "toolId": "opencode",
+      "toolName": "OpenCode CLI",
+      "fromVersion": "opencode v2.4.3",
+      "toVersion": "opencode v2.4.4",
+      "upstream": "github:anomalyco/opencode",
+      "reason": "Automatic upstream upgrade (unpinned policy)",
+      "releaseUrl": "https://github.com/anomalyco/opencode/releases"
+    },
+    {
+      "timestamp": "2026-12-03T21:58:50Z",
+      "toolId": "archon",
+      "toolName": "Archon Orchestrator",
+      "fromVersion": "v0.11.1 (1cfb8fc)",
+      "toVersion": "v0.18.0 (92f03ef)",
+      "upstream": "github:coleam00/Archon",
+      "reason": "Automatic upstream upgrade (unpinned policy)",
+      "releaseUrl": "https://github.com/coleam00/Archon/releases/tag/v0.18.0"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "uv",
+      "toolName": "uv Package Manager",
+      "fromVersion": "baseline",
+      "toVersion": "v0.13.12",
+      "upstream": "github:astral-sh/uv",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://github.com/astral-sh/uv/releases/tag/0.13.12"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "jq",
+      "toolName": "jq JSON Processor",
+      "fromVersion": "baseline",
+      "toVersion": "v1.7.1",
+      "upstream": "github:jqlang/jq",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://github.com/jqlang/jq/releases"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "gh",
+      "toolName": "GitHub CLI (gh)",
+      "fromVersion": "baseline",
+      "toVersion": "v2.106.0",
+      "upstream": "github:cli/cli",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://github.com/cli/cli/releases/tag/v2.106.0"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "onnxruntime",
+      "toolName": "ONNX Runtime",
+      "fromVersion": "baseline",
+      "toVersion": "v1.32.0",
+      "upstream": "pypi:onnxruntime",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://pypi.org/project/onnxruntime/#history"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "julia-1-onnx",
+      "toolName": "Julia-1 ONNX Decision Model",
+      "fromVersion": "baseline",
+      "toVersion": "installed",
+      "upstream": "huggingface:SupersonicLabs/Julia-1-ONNX",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/commits/main"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "mcp-sdk",
+      "toolName": "Python MCP SDK",
+      "fromVersion": "baseline",
+      "toVersion": "v1.30.0",
+      "upstream": "pypi:mcp",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://pypi.org/project/mcp/#history"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "ladybug",
+      "toolName": "LadybugDB (Python SDK)",
+      "fromVersion": "baseline",
+      "toVersion": "v0.23.0",
+      "upstream": "pypi:ladybug",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://pypi.org/project/ladybug/#history"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "codebase-memory-mcp",
+      "toolName": "Codebase Memory MCP",
+      "fromVersion": "baseline",
+      "toVersion": "v0.12.1",
+      "upstream": "github:DeusData/codebase-memory-mcp",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://github.com/DeusData/codebase-memory-mcp/releases/tag/v0.12.1"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "opencode",
+      "toolName": "OpenCode CLI",
+      "fromVersion": "baseline",
+      "toVersion": "opencode v2.4.3",
+      "upstream": "github:anomalyco/opencode",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://github.com/anomalyco/opencode/releases"
+    },
+    {
+      "timestamp": "2026-12-03T21:49:05Z",
+      "toolId": "archon",
+      "toolName": "Archon Orchestrator",
+      "fromVersion": "baseline",
+      "toVersion": "v0.11.1 (1cfb8fc)",
+      "upstream": "github:coleam00/Archon",
+      "reason": "Baseline unpinned inventory recorded",
+      "releaseUrl": "https://github.com/coleam00/Archon/releases/tag/v0.11.1"
+    }
+  ],
+  "lastCheckedAt": "2026-12-03T22:06:30Z"
+}
