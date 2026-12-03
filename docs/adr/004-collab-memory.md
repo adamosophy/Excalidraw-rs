@@ -6,9 +6,11 @@ decision-makers: owner (adamosophy@gmail.com)
 
 # Embed LadybugDB for Live Collaborative Operational Memory and Contextual Guidance
 
+![Collaborative Operational Memory Loop](../guide/images/collab-memory-loop.jpg)
+
 ## Context and Problem Statement
 
-`Excalidraw-rs` is designed for diagramming complex ideas collaboratively. As signed-in collaborators draw step by step, the workspace should maintain a shared operational knowledge graph built directly from their canvas interactions and semantic context so that: (1) active drawing steps trigger in-context proposals for where to take the diagram next, and (2) collaborators who join a session late are naturally oriented to active context, settled threads, and open questions without interrupting others or manually reading change logs. The solution must remain permissively licensed (avoiding AGPL-3.0), run inside the browser WebAssembly client as well as native pinner peers, and avoid locking user-facing graph logic exclusively to Datalog.
+`Excalidraw-rs` is designed for diagramming complex ideas collaboratively. As signed-in collaborators draw step by step, the workspace should maintain a shared operational knowledge graph built directly from their canvas interactions and semantic context so that: (1) active drawing steps trigger in-context proposals for where to take the diagram next, and (2) collaborators who join a session late are naturally oriented to active context, settled threads, and open questions without interrupting others or manually reading change logs—surviving browser reloads and container wipes via Willow25 sync with always-on pinners (`exosystems.net`). The solution must remain permissively licensed (avoiding AGPL-3.0), run inside the browser WebAssembly client as well as native pinner peers, and avoid locking user-facing graph logic exclusively to Datalog.
 
 ## Decision Drivers
 

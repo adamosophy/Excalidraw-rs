@@ -15,13 +15,15 @@ A ground-up, idiomatic Rust re-engineering of the [Excalidraw](https://github.co
 - **Compile-time coordinate safety:** Phantom-typed coordinate spaces (`SceneSpace`, `ViewportSpace`, `LocalSpace`) prevent mixing screen pixels with infinite-canvas scene units.
 - **Pure-Rust core crates:** Geometry, scene state, deterministic Rough vector generation, and interaction commands compile and pass tests natively (`cargo test --workspace`) with zero DOM/JS coupling.
 - **Deterministic procedural rendering:** Seeded per-element PRNGs drive multi-pass hand-drawn wobble strokes and hachure/cross-hatch/zigzag/dot fills consistently across Canvas2D and SVG export.
-- **Serverless P2P collaboration & community pinners:** **Loro** CRDT + **Willow25/Meadowcap** + **Iroh** bring multi-user live drawing, capability-composed UI, and persistent archival via native `iroh-willow` pinner daemons (`excalidraw-pinner`) without centralized SaaS servers.
+- **Serverless P2P collaboration & community pinners:** **Loro** CRDT + **Willow25/Meadowcap** + **Iroh** bring multi-user live drawing, capability-composed UI, and persistent archival via always-on `iroh-willow` pinners—bootstrapped by **`exosystems.net`** alongside self-hostable `excalidraw-pinner` nodes—identified via W3C `did:peer` (`numalgo 2`/`4`) cryptographic identities without centralized SaaS accounts.
 - **Collaborative operational memory:** Embedded **LadybugDB** (WebAssembly worker in browser + native `lbug` on pinners) powers contextual drawing proposals and effortless orientation for late-arriving collaborators.
 - **Lossless interoperability:** Full `.excalidraw` v2 JSON and `.excalidrawlib` shape library compatibility, alongside SVG and PNG export.
 
 ---
 
 ## How Decentralized Live Drawing Works
+
+![P2P WASM & exosystems.net Always-On Willow25 Sync Loop](docs/guide/images/willow-exosystems-sync.jpg)
 
 ![Excalidraw-rs Decentralized Live Drawing Architecture](docs/guide/images/excalidraw-rs-decentralized-architecture.svg)
 
@@ -78,12 +80,15 @@ trunk serve
 
 ## AI Software Factory Setup
 
-This repository is orchestrated with **Mission Control**, **Archon**, **OpenCode v2**, **LadybugDB**, and **Codebase Memory MCP**:
+This repository is orchestrated with **Mission Control**, **[Archon](https://github.com/coleam00/Archon)** (created by **[Cole Medin](https://github.com/coleam00)**), **OpenCode v2**, **LadybugDB**, **Julia-1-ONNX**, and **Codebase Memory MCP**:
+
+![Auto-Upgrading Unpinned Software Factory Loop](docs/guide/images/factory-auto-upgrade.jpg)
 
 ![Excalidraw-rs Software Factory Pipeline](docs/guide/images/software-factory-pipeline.svg)
 
 - `MISSION.md` & `PRD.md` — product scope, non-goals, and architectural invariants
 - `engineering.md` & `factory/WORKFLOW_POLICY.md` — Rust/Leptos conventions and SDLC gate rules
+- `.env.example` — public `exosystems.net` Iroh/Willow25 bootstrap variables (`VITE_EXCALIDRAW_*`) alongside operator credentials
 - `harness/` — thin `gh`-based GitHub Actions verification gate (`ci.py` / `gha_gate.py`) and loopback WASM test server (`serve_wasm.py`) for black-box Playwright checks
 - `.factory/holdout/` — fenced holdout acceptance scenarios
 
@@ -91,4 +96,5 @@ This repository is orchestrated with **Mission Control**, **Archon**, **OpenCode
 
 ## Attribution & License
 
-Inspired by [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT) and [Rough.js](https://github.com/rough-stuff/rough) (MIT), re-engineered from scratch in Rust + Leptos.
+- **[Archon](https://github.com/coleam00/Archon)** — created by **Cole Medin** ([@coleam00](https://github.com/coleam00)), powering the autonomous AI workflow orchestration behind this project's software factory.
+- Inspired by [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT) and [Rough.js](https://github.com/rough-stuff/rough) (MIT), re-engineered from scratch in Rust + Leptos.

@@ -1,7 +1,7 @@
 # Mission
 
 **Derived from:** PRD.md and `docs/adr/`
-**Last reconciled with them:** 2026-11-29
+**Last reconciled with them:** 2026-12-03
 
 ## What Excalidraw-rs is
 Excalidraw-rs is a full, ground-up Rust re-engineering of the Excalidraw virtual hand-drawn whiteboard, built on **Leptos (CSR / `wasm32-unknown-unknown`)** and deployed as a static WebAssembly application to **GitHub Pages**, paired with serverless peer-to-peer live collaboration (**Loro** CRDT, **Willow25/Meadowcap**, **Iroh**), native community pinner/archiver daemons (`excalidraw-pinner`), and an embedded **LadybugDB** collaborative operational memory.
@@ -24,8 +24,8 @@ Excalidraw-rs is not a React/JavaScript wrapper around `@excalidraw/excalidraw`,
 
 **Serverless P2P Social Collaboration & Community Pinners**
 - Multi-user live scene convergence (`LoroDoc`: `LoroMap`, `LoroTree`, `LoroText`, local-origin undo filtering) and 60fps ephemeral awareness (`EphemeralStore`: live cursors, laser trails, active selections, follow-mode viewport bounds).
-- Capability-based decentralized permissions and subspace sync (`willow25` + Meadowcap) over `iroh` browser WASM transport (WebSocket relay fallback + `iroh-webrtc-transport` direct DataChannels), enabling capability-composed Leptos UI panels, live shared shape libraries, and anchored comments/reactions without central user accounts.
-- Distinct native `iroh-willow` daemon peers (`crates/excalidraw-pinner`) acting as self-hostable community pinners and archivers for persistent board availability and asynchronous catch-up.
+- Capability-based decentralized permissions and subspace sync (`willow25` + Meadowcap) over `iroh` browser WASM transport (WebSocket relay fallback + `iroh-webrtc-transport` direct DataChannels) identified by W3C `did:peer` (`numalgo 2`/`4`) credentials—bootstrapped against the facilitated always-on **`exosystems.net`** `iroh`/`willow25` sync host so shared boards, libraries, comments, and operational memory persist cleanly from the first WASM build.
+- Distinct native `iroh-willow` daemon peers (`crates/excalidraw-pinner`, deployed on `exosystems.net` and self-hostable anywhere) acting as community pinners and archivers for persistent board availability and asynchronous catch-up.
 
 **Collaborative Operational Knowledge Graph (LadybugDB)**
 - Embedded **LadybugDB** (MIT license: `@ladybugdb/wasm-core` Web Worker with browser persistence in `excalidraw-app` + native `lbug` crate in `excalidraw-pinner`), updated deterministically from synced peer drawing and interaction events.
@@ -74,6 +74,7 @@ Every change the factory ships clears all three gates:
 - 2026-11-28 **Scope parity** Build a complete, full-featured, idiomatic Rust re-engineering of Excalidraw rather than a reduced subset.
 - 2026-11-29 **Architecture Decision Records** Adopt MADR 4.0.0 under `docs/adr/` (`docs/adr/001-madr.md`).
 - 2026-11-29 **P2P social collaboration & native pinners** Use Loro CRDT + Willow25/Meadowcap + Iroh WASM (relay + WebRTC custom transport) plus distinct native `iroh-willow` community pinner/archiver daemons (`docs/adr/003-p2p-collab.md`).
+- 2026-12-03 **Always-on `exosystems.net` bootstrap sync & `did:peer`** Facilitate an always-on `iroh`/`willow25` sync instance on `exosystems.net` with provisioned `did:peer` (`numalgo 2`/`4`) identities, HTTPS/WSS relay ingress, and Meadowcap `NamespaceId` bootstrap parameters (`VITE_EXCALIDRAW_*`) as the first order of WASM sync work (`docs/adr/003-p2p-collab/002-willow-iroh.md`).
 - 2026-11-29 **Collaborative operational memory** Embed LadybugDB (MIT: `@ladybugdb/wasm-core` single-threaded Web Worker in browser + `lbug` crate in native pinners) for live in-context drawing proposals and natural latecomer orientation (`docs/adr/004-collab-memory.md`).
 
 ## What the factory does NOT own -- permanently human

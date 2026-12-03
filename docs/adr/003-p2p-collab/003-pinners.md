@@ -24,14 +24,14 @@ Browser-only WebAssembly peers disconnect whenever tabs close or devices sleep. 
 
 ## Decision Outcome
 
-Chosen option: "Distinct native `iroh-willow` daemon crate (`crates/excalidraw-pinner`) acting as community pinners/archivers", because native peers participate natively in Iroh QUIC + Willow25 sync, pin authorized namespaces cleanly, and allow anyone to run archival capacity without central lock-in.
+Chosen option: "Distinct native `iroh-willow` daemon crate (`crates/excalidraw-pinner`) acting as community pinners/archivers", bootstrapped immediately by the facilitated always-on **`exosystems.net`** `iroh`/`willow25` instance (reachable via its provisioned `did:peer` identity and HTTPS/WSS relay alongside UDP QUIC). Because native peers participate in both Iroh QUIC and relay-assisted Willow25 sync, any team or operator can run additional archival nodes (`excalidraw-pinner`) with zero central lock-in.
 
 ### Consequences
 
-* Good, because late-arriving collaborators can sync complete Loro state, `/files/` blobs, and LadybugDB graph checkpoints even when all human authors are temporarily offline.
+* Good, because late-arriving GitHub Pages WASM clients can sync immediately with `exosystems.net` even when all other browser tabs are closed or container environments have wiped, retrieving Loro snapshots, `/files/` blobs, and LadybugDB graph checkpoints.
 * Good, because `crates/excalidraw-pinner` can embed native `lbug` (LadybugDB) to pre-index and archive operational memory snapshots alongside raw Willow entries.
-* Neutral, because `MISSION.md` and `engineering.md` explicitly distinguish native community pinner daemons (`excalidraw-pinner`) from centralized SaaS collaboration servers, and `ci.yml` compiles and tests `excalidraw-pinner` natively alongside the WASM client.
+* Neutral, because `MISSION.md` and `engineering.md` explicitly distinguish always-on community pinner daemons (`exosystems.net` and self-hosted `excalidraw-pinner` instances) from centralized proprietary SaaS collaboration servers, and `ci.yml` compiles and tests `excalidraw-pinner` natively alongside the WASM client.
 
 ### Confirmation
 
-* `cargo test --workspace` compiles and tests `crates/excalidraw-pinner` natively in GitHub Actions, verifying Willow25 pinning, Iroh peer connectivity, and namespace archival.
+* `cargo test --workspace` compiles and tests `crates/excalidraw-pinner` natively in GitHub Actions, verifying Willow25 pinning, `did:peer` identity handling, Iroh peer connectivity, and namespace archival.

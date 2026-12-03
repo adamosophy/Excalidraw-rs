@@ -73,12 +73,16 @@ tests/
 ---
 
 ## 4. Bootstrap & CI/CD Contract (First Ticket)
-The first ticket must deliver a minimal, genuinely runnable end-to-end foundation:
+The first ticket must deliver a minimal, genuinely runnable end-to-end foundation and prepare the WASM app to start syncing immediately with **`exosystems.net`**'s always-on `iroh`/`willow25` store:
 - Cargo workspace initialized with the modular `crates/` layout (`excalidraw-math`, `excalidraw-model`, `excalidraw-rough`, `excalidraw-engine`, `excalidraw-sync`, `excalidraw-memory`, `excalidraw-pinner`, `excalidraw-render`, `excalidraw-io`, and `excalidraw-app` Leptos CSR — with stub/foundational traits cleanly compiling across both native and `wasm32` targets).
+- **`exosystems.net` Willow25 / Iroh WASM Sync Bootstrap (`crates/excalidraw-sync` + `crates/excalidraw-app`)**:
+  - Resolve `did:peer` (`numalgo 2`/`4`) identities for both the GitHub Pages WASM app (`VITE_EXCALIDRAW_WASM_DID_PEER`) and the always-on `exosystems.net` instance (`VITE_EXCALIDRAW_PINNER_DID_PEER`), plus per-browser persisted collaborator Ed25519 `did:peer` (`SubspaceId`) keypairs in `IndexedDB`/`OPFS`.
+  - Connect from `wasm32-unknown-unknown` over TLS WebSocket relay (`VITE_EXCALIDRAW_RELAY_URL`, with `iroh-webrtc-transport` direct upgrade when available) using the shared Willow25 `NamespaceId` (`VITE_EXCALIDRAW_WILLOW_NAMESPACE`) and Meadowcap capability delegations.
+  - Surface non-blocking peer sync connection state in `excalidraw-app` without blocking initial canvas mount.
 - `Trunk.toml` and `index.html` building cleanly to `dist/` for `wasm32-unknown-unknown` with configurable `public_url` for GitHub Pages.
 - Interactive canvas mounting in the browser with initial viewport pan/zoom, toolbar shell, and build metadata (`__EXCALIDRAW_BUILD_ID__` / `build-id.json` / health marker).
 - **Exact CI & Verification Contract**:
   - **GitHub Actions CI (`.github/workflows/ci.yml`)**: runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `trunk build --release`, and Playwright headless Chromium smoke test against the built `dist/` bundle, uploading `dist-wasm` as a workflow artifact.
-  - **GitHub Pages (`.github/workflows/pages.yml`)**: builds `dist/` with `--public-url` on `main` and deploys to GitHub Pages.
+  - **GitHub Pages (`.github/workflows/pages.yml`)**: builds `dist/` with `--public-url` on `main` and deploys to GitHub Pages, injecting public `VITE_EXCALIDRAW_*` bootstrap endpoints cleanly.
   - **Container Runtime Host**: `harness/serve_wasm.py` downloads or serves the built `dist/` artifact on `127.0.0.1:{port}`, answering `/health` (`true`) and `/build-id` (honoring `FACTORY_RUNTIME_CANDIDATE` when set, otherwise the Git SHA) for black-box Playwright verification in `archon-verify-runtime`.
   - **Container Ordinary Gate**: `python harness/ci.py` dispatches/watches the GitHub Actions CI run for the current commit SHA via `gh` with zero local Rust compilation.

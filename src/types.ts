@@ -127,12 +127,34 @@ export interface CodebaseRepoStats {
   edgeTypes: Array<{ type: string; count: number }>;
 }
 
+export interface ModuleCoverageItem {
+  name: string;
+  status: CrateBuildStatus;
+  governsDocs: number;
+  upstreamRefs: number;
+  astFiles: number;
+  astNodes: number;
+  astEdges: number;
+}
+
+export interface RetrievalMetrics {
+  totalMemoryCalls: number;
+  successfulCalls: number;
+  failedCalls: number;
+  hitRatePct: number | null;
+  decisionCalls: number;
+  decisionAvgMs: number | null;
+  avgLookupMs: number | null;
+}
+
 export interface MemoryActivityPayload {
   ok: boolean;
   checkedAt: string;
   servers: McpServerActivity[];
   events: McpActivityEvent[];
   codebaseStats?: CodebaseRepoStats[];
+  moduleCoverage?: ModuleCoverageItem[];
+  retrievalMetrics?: RetrievalMetrics;
 }
 
 export type CrateBuildStatus = 'planned' | 'written' | 'verified';
@@ -261,6 +283,19 @@ export interface GitHubWorkflowRun {
   url: string;
 }
 
+export interface GitHubPushEvent {
+  id: string;
+  pusher: string;
+  ref: string;
+  branch: string;
+  headSha: string;
+  beforeSha?: string;
+  commitCount: number;
+  message: string;
+  timestamp: string;
+  url: string;
+}
+
 export interface GitHubState {
   owner: string;
   repo: string;
@@ -269,6 +304,11 @@ export interface GitHubState {
   geminiKeyPresent: boolean;
   error?: string;
   commits: GitHubCommit[];
+  pushes?: GitHubPushEvent[];
+  aheadCount?: number;
+  uncommittedCount?: number;
+  changedFiles?: string[];
+  pendingCommitMessage?: string;
   pulls: GitHubPull[];
   workflowRuns: GitHubWorkflowRun[];
 }

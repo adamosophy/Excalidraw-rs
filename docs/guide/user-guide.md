@@ -4,11 +4,19 @@ Welcome to **Mission Control** for **Excalidraw-rs**. This workspace lets you di
 
 ---
 
-## 1. How the Software Factory Pipeline Connects
+## 1. How the Software Factory & Decentralized Sync Connect
+
+![Auto-Upgrading Unpinned Software Factory Loop](images/factory-auto-upgrade.jpg)
+
+![P2P WASM & exosystems.net Always-On Willow25 Sync Loop](images/willow-exosystems-sync.jpg)
+
+![Collaborative Operational Memory Loop](images/collab-memory-loop.jpg)
 
 ![Excalidraw-rs Software Factory Pipeline](images/software-factory-pipeline.svg)
 
 ![Excalidraw-rs Decentralized Live Drawing Architecture](images/excalidraw-rs-decentralized-architecture.svg)
+
+> Powered by **[Archon](https://github.com/coleam00/Archon)** (created by **Cole Medin** / `[@coleam00](https://github.com/coleam00)`), **OpenCode v2**, **LadybugDB**, **Julia-1-ONNX**, and **Codebase Memory MCP**.
 
 ---
 
@@ -46,10 +54,10 @@ Clicking **Modules**, **Docs**, **Lessons**, **Live Activity**, or **Interactive
 
 ![Project Memory & Architecture Explorer](images/memory-explorer.png)
 
-1. **Architecture Map:** Interactive 5-layer dependency map showing how the 10 Rust modules connect (`Pure Rust Core` -> `Interaction Engine` -> `P2P Sync & Memory` -> `Browser App & IO` -> `Native Pinner Daemon`), their 3-state build status, upstream `excalidraw/excalidraw` mappings, and governing ADRs.
+1. **Architecture Map:** Interactive 5-layer dependency map showing how the 10 Rust modules connect (`Pure Rust Core` -> `Interaction Engine` -> `P2P Sync & Memory` -> `Browser App & IO` -> `Native Pinner Daemon`), their 3-state build status, upstream `excalidraw/excalidraw` mappings, and governing ADRs. The right-hand **`Module Inspector`** panel has its own collapse toggle icon beside the **`Module Inspector`** heading so collapsing it gives the diagram full horizontal width.
 2. **Indexed Docs:** Search and filter all ADRs, specs, guides, the unpinned tool inventory, and `docs/session.md`, then jump straight to any file.
 3. **Lessons & Guardrails:** Operational rules permanently preserved across coding sessions.
-4. **Live MCP Activity:** Includes a live pulsing activity indicator on the tab and on each compact collapsible **MCP Servers** summary row (`ladybug-memory`, `codebase-memory`, `decision-model`—click any row to expand transport, scope, and recent-call details), a collapsible **Recent Memory Operations** stream anchored cleanly at the top, and live **Dual-Memory Visual Insights** (**Dual-Memory Footprint & Coverage** + **Live MCP Latency & Operation Mix**) visualizing LadybugDB knowledge graph coverage alongside Codebase Memory AST SQLite indexes and live call latencies.
+4. **Live MCP Activity:** Includes a live pulsing activity indicator on the tab and on each compact collapsible **MCP Servers** summary row (`ladybug-memory`, `codebase-memory`, `decision-model`—click any row to expand transport, scope, and recent-call details), a collapsible **Recent Memory Operations** stream, and four live telemetry cards: **Dual-Memory Footprint & Coverage**, **Live MCP Latency & Operation Mix**, **Per-Module Spec-to-Code Coverage**, and **Cross-Session Retrieval Hit Rate & Decision Offload**.
 
 ---
 
@@ -63,5 +71,14 @@ Click **Specs & Log** in the left sidebar to view or edit project documents dire
 - **Rendered:** Full GitHub-Flavored Markdown rendering including tables, task checkboxes, nested lists, diagrams, copyable code blocks, and internal document links.
 - **Raw:** Inspect exact Markdown source.
 - **Edit:** Modify any specification, ADR, or `docs/session.md` entry in place and click **Save & Sync Memory**. Saving updates the workspace, mirrors to the runtime repository, and triggers immediate re-indexing in both **LadybugDB** and **Codebase Memory MCP** while logging daily activity.
+
+---
+
+## 6. GitHub & CI Operations (Recent Pushes & Inline Commits)
+
+Open **GitHub & CI** in the left navigation bar to trigger and monitor live repository updates:
+
+- **Recent Pushes (Collapsible):** Sits above commits, shows recent pushes to `main` with a **Push** button right in the header that syncs committed history live and animates newly arrived push rows.
+- **Recent Commits (Collapsible):** Includes a **Commit** button in the header that expands an inline commit pane directly above the top commit row. Whenever an engineering or documentation task concludes, the commit message box is automatically pre-populated with a clear summary ready for one-click committing and pushing.
 
 ![Archon Console Workspace](images/archon-console.png)

@@ -9,6 +9,8 @@ import {
   FileText,
   GitBranch,
   Layers,
+  PanelRightClose,
+  PanelRightOpen,
   Search,
   ShieldAlert,
   X,
@@ -168,6 +170,13 @@ export function MemoryExplorer({
       return true;
     }
   });
+  const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('mc.explorer.inspectorCollapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -255,6 +264,18 @@ export function MemoryExplorer({
 
   const toggleServerRow = (name: string) => {
     setExpandedServers((prev) => ({ ...prev, [name]: !prev[name] }));
+  };
+
+  const toggleInspectorCollapsed = () => {
+    setInspectorCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('mc.explorer.inspectorCollapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -449,9 +470,13 @@ export function MemoryExplorer({
           ) : null}
 
           {tab === 'graph' && graph && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <div className={`grid grid-cols-1 ${inspectorCollapsed ? '' : 'lg:grid-cols-3'} gap-5`}>
               {/* Interactive 5-layer SVG Dependency Map */}
-              <div className="lg:col-span-2 min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 p-3 overflow-x-auto">
+              <div
+                className={`${
+                  inspectorCollapsed ? 'col-span-1' : 'lg:col-span-2'
+                } min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 p-3 overflow-x-auto`}
+              >
                 <div className="flex items-center justify-between gap-3 flex-nowrap px-1 pb-1 text-xs text-slate-400">
                   <span className="truncate">
                     Click any module to inspect dependencies, upstream parity &amp; governing specs
@@ -469,6 +494,18 @@ export function MemoryExplorer({
                       <span className="w-2 h-2 rounded-full bg-slate-500" />
                       Planned
                     </span>
+                    {inspectorCollapsed && (
+                      <button
+                        type="button"
+                        onClick={toggleInspectorCollapsed}
+                        title="Expand Module Inspector"
+                        aria-label="Expand Module Inspector"
+                        className="ml-1 inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-800 bg-slate-900/70 text-slate-300 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors"
+                      >
+                        <PanelRightOpen className="w-3.5 h-3.5" />
+                        <span className="font-medium">Module Inspector</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -588,8 +625,23 @@ export function MemoryExplorer({
                 </svg>
               </div>
 
-              {/* Selected Module Inspector */}
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-4 space-y-4">
+              {/* Collapsible Selected Module Inspector */}
+              {!inspectorCollapsed && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col">
+                  <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/40 shrink-0">
+                    <span className="text-xs font-semibold text-[#e5e9f0]">Module Inspector</span>
+                    <button
+                      type="button"
+                      onClick={toggleInspectorCollapsed}
+                      title="Collapse Module Inspector"
+                      aria-label="Collapse Module Inspector"
+                      aria-expanded={!inspectorCollapsed}
+                      className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0"
+                    >
+                      <PanelRightClose className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="p-4 space-y-4">
                 {selectedCrate ? (
                   <>
                     <div className="space-y-1">
@@ -715,7 +767,9 @@ export function MemoryExplorer({
                 ) : (
                   <p className="text-xs text-slate-400">Select a module from the graph.</p>
                 )}
-              </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1353,6 +1407,232 @@ export function MemoryExplorer({
                         </div>
                       </div>
                     </div>
+
+                    {/* Chart 3: Per-Module Spec-to-Code Coverage */}
+                    {(() => {
+                      const coverageRows =
+                        effectiveActivity?.moduleCoverage && effectiveActivity.moduleCoverage.length > 0
+                          ? effectiveActivity.moduleCoverage
+                          : (graph?.crates || []).map((c) => ({
+                              name: c.name,
+                              status: c.status,
+                              governsDocs: (graph?.governs || []).filter((g) => g.crate === c.name).length,
+                              upstreamRefs: (graph?.mapsFrom || []).filter((m) => m.crate === c.name).length,
+                              astFiles: 0,
+                              astNodes: 0,
+                              astEdges: 0,
+                            }));
+                      const maxSpecs = Math.max(
+                        1,
+                        ...coverageRows.map((m) => m.governsDocs + m.upstreamRefs),
+                      );
+                      const maxAst = Math.max(1, ...coverageRows.map((m) => m.astNodes));
+                      const writtenOrVerified = coverageRows.filter(
+                        (m) => m.status === 'written' || m.status === 'verified',
+                      ).length;
+
+                      return (
+                        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-xs font-semibold text-[#e5e9f0]">
+                                Per-Module Spec-to-Code Coverage
+                              </h4>
+                              <p className="text-[11px] text-slate-400">
+                                Governing specs &amp; upstream references vs indexed Rust AST symbols per module
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                              {writtenOrVerified}/{coverageRows.length} code active
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            {coverageRows.map((mod) => {
+                              const specTotal = mod.governsDocs + mod.upstreamRefs;
+                              const specPct = Math.max(
+                                specTotal > 0 ? 10 : 0,
+                                Math.round((specTotal / maxSpecs) * 100),
+                              );
+                              const astPct =
+                                mod.astNodes > 0
+                                  ? Math.max(8, Math.round((mod.astNodes / maxAst) * 100))
+                                  : 0;
+                              const dotColor =
+                                mod.status === 'verified'
+                                  ? 'bg-emerald-400'
+                                  : mod.status === 'written'
+                                    ? 'bg-amber-400'
+                                    : 'bg-slate-600';
+                              return (
+                                <div key={mod.name} className="space-y-1 text-[10px] font-mono">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
+                                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
+                                      <span>{mod.name}</span>
+                                    </span>
+                                    <span className="text-slate-400 tabular-nums shrink-0">
+                                      {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles}f/{mod.astNodes}n
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <div
+                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                                      title={`Spec & Upstream Blueprints: ${mod.governsDocs} governing docs, ${mod.upstreamRefs} upstream refs`}
+                                    >
+                                      <div
+                                        className="h-full rounded-full bg-emerald-500/80"
+                                        style={{ width: `${specPct}%` }}
+                                      />
+                                    </div>
+                                    <div
+                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                                      title={`Codebase Memory Rust AST: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} edges`}
+                                    >
+                                      <div
+                                        className="h-full rounded-full bg-blue-400/85"
+                                        style={{ width: `${astPct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-slate-800/70">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-sm bg-emerald-500/80" />
+                              Left bar: ADRs &amp; Upstream Specs
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
+                              Right bar: Indexed Rust AST
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Chart 4: Cross-Session Retrieval Hit Rate & Decision Offload */}
+                    {(() => {
+                      const rm = effectiveActivity?.retrievalMetrics;
+                      const memTotal = rm?.totalMemoryCalls ?? 0;
+                      const memOk = rm?.successfulCalls ?? 0;
+                      const memErr = rm?.failedCalls ?? 0;
+                      const hitPct = rm?.hitRatePct ?? null;
+                      const decisionCalls = rm?.decisionCalls ?? 0;
+                      const decisionAvgMs = rm?.decisionAvgMs ?? null;
+                      const avgLookupMs = rm?.avgLookupMs ?? null;
+                      const totalObserved = memTotal + decisionCalls;
+                      const offloadPct =
+                        totalObserved > 0 ? Math.round((decisionCalls / totalObserved) * 100) : 0;
+
+                      return (
+                        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-xs font-semibold text-[#e5e9f0]">
+                                Cross-Session Retrieval &amp; Decision Offload
+                              </h4>
+                              <p className="text-[11px] text-slate-400">
+                                Memory lookup reliability, persistent cross-session continuity &amp; Julia-1-ONNX offload
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-mono text-emerald-400 tabular-nums shrink-0">
+                              {hitPct !== null ? `${hitPct}% hit rate` : 'Idle · ready'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2.5 text-xs">
+                            <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
+                              <div className="text-[10px] text-slate-400">Memory Hit Rate</div>
+                              <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                                {hitPct !== null ? `${hitPct}%` : '—'}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                {memOk} ok · {memErr} err
+                              </div>
+                            </div>
+                            <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
+                              <div className="text-[10px] text-slate-400">Avg Lookup Speed</div>
+                              <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                                {avgLookupMs !== null ? `${avgLookupMs}ms` : '—'}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                {memTotal} calls sampled
+                              </div>
+                            </div>
+                            <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
+                              <div className="text-[10px] text-slate-400">Local Triage Offload</div>
+                              <div className="font-mono text-sm font-semibold text-purple-300 tabular-nums">
+                                {decisionCalls} ops ({offloadPct}%)
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                {decisionAvgMs !== null
+                                  ? `${decisionAvgMs}ms CPU ONNX`
+                                  : decision?.warmMs
+                                    ? `warmed ${decision.warmMs}ms`
+                                    : 'Julia-1-ONNX ready'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                                <span>Retrieval Success vs Fallback Errors</span>
+                                <span>{memTotal} total lookups</span>
+                              </div>
+                              <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
+                                {memOk > 0 && (
+                                  <div
+                                    className="h-full bg-emerald-500"
+                                    style={{ width: `${(memOk / Math.max(1, memTotal)) * 100}%` }}
+                                  />
+                                )}
+                                {memErr > 0 && (
+                                  <div
+                                    className="h-full bg-rose-500"
+                                    style={{ width: `${(memErr / Math.max(1, memTotal)) * 100}%` }}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                                <span>Local System-1 Triage Share vs Heavy Memory Queries</span>
+                                <span>{offloadPct}% offloaded</span>
+                              </div>
+                              <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
+                                {decisionCalls > 0 && (
+                                  <div
+                                    className="h-full bg-purple-400"
+                                    style={{ width: `${offloadPct}%` }}
+                                  />
+                                )}
+                                {memTotal > 0 && (
+                                  <div
+                                    className="h-full bg-blue-500/80"
+                                    style={{ width: `${100 - offloadPct}%` }}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="pt-1 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                              <span>
+                                Persisted Git Docs: <span className="text-slate-200">{docsList.length}</span> · Rules:{' '}
+                                <span className="text-slate-200">{graph?.lessons?.length ?? 0}</span>
+                              </span>
+                              <span>
+                                CBM Projects: <span className="text-slate-200">{cbmRepos.length}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })()}

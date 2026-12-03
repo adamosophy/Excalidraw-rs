@@ -18,6 +18,7 @@ import type {
   GitHubCommit,
   GitHubPagesStatus,
   GitHubPull,
+  GitHubPushEvent,
   GitHubWorkflowRun,
   McpActivityEvent,
   McpServerActivity,
@@ -25,8 +26,10 @@ import type {
   MemoryActivityPayload,
   MemoryGraphPayload,
   MemoryHealth,
+  ModuleCoverageItem,
   MonitorStatus,
   RepoDocItem,
+  RetrievalMetrics,
   ToolInventorySummary,
   WorkspaceState,
 } from './src/types';
@@ -84,6 +87,8 @@ const CBM_UPSTREAM_DB = path.join(
   '.cache/codebase-memory-mcp/root-.factory-cache-excalidraw-upstream.db',
 );
 const ACTIVITY_HISTORY_FILE = path.join(CACHE_DIR, 'activity-history.json');
+const PENDING_COMMIT_FILE = path.join(CACHE_DIR, 'pending-commit-message.txt');
+const LOCAL_PUSHES_FILE = path.join(CACHE_DIR, 'recent-pushes.json');
 const UPGRADED_FLAG_FILE = '/tmp/factory-upgraded.flag';
 
 interface ArchonRuntimePaths {
@@ -1112,9 +1117,192 @@ function listRepoDocuments(): RepoDocItem[] {
   return items;
 }
 
+const REPO_SYNC_FILES = [
+  '.env.example',
+  '.gitignore',
+  '.ignore',
+  'AGENTS.md',
+  'FACTORY.md',
+  'FACTORY_RULES.md',
+  'MISSION.md',
+  'PRD.md',
+  'README.md',
+  'UPSTREAM.md',
+  'engineering.md',
+  'index.html',
+  'metadata.json',
+  'package.json',
+  'server.ts',
+  'tsconfig.json',
+  'vite.config.ts',
+];
+
+const REPO_SYNC_DIRS = [
+  'src',
+  'docs',
+  'scripts/factory',
+  'factory',
+  'harness',
+  '.github',
+  '.claude',
+  '.factory',
+];
+
+const REPO_SYNC_SKIP_NAMES = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  '__pycache__',
+  '.results',
+  'consumer.json',
+  'aistudio',
+]);
+
+function copyRepoTreeSync(srcDir: string, dstDir: string): void {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (REPO_SYNC_SKIP_NAMES.has(entry.name)) continue;
+    if (entry.name.endsWith('.pyc') || entry.name.endsWith('.pyo') || entry.name.endsWith('.lock')) {
+      continue;
+    }
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyRepoTreeSync(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      const prevBuf = fs.existsSync(dstPath) ? fs.readFileSync(dstPath) : null;
+      const nextBuf = fs.readFileSync(srcPath);
+      if (!prevBuf || Buffer.compare(prevBuf, nextBuf) !== 0) {
+        fs.copyFileSync(srcPath, dstPath);
+        const mode = fs.statSync(srcPath).mode;
+        fs.chmodSync(dstPath, mode & 0o777);
+      }
+    }
+  }
+}
+
+function syncRepoFromApplet(): void {
+  if (!fs.existsSync(path.join(REPO_DIR, '.git'))) return;
+  const srcRoot = path.resolve(import.meta.dirname);
+  const dstRoot = path.resolve(REPO_DIR);
+  for (const relFile of REPO_SYNC_FILES) {
+    const srcPath = path.join(srcRoot, relFile);
+    const dstPath = path.join(dstRoot, relFile);
+    if (!fs.existsSync(srcPath)) continue;
+    const prevBuf = fs.existsSync(dstPath) ? fs.readFileSync(dstPath) : null;
+    const nextBuf = fs.readFileSync(srcPath);
+    if (!prevBuf || Buffer.compare(prevBuf, nextBuf) !== 0) {
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+  for (const relDir of REPO_SYNC_DIRS) {
+    copyRepoTreeSync(path.join(srcRoot, relDir), path.join(dstRoot, relDir));
+  }
+}
+
+function readPendingCommitMessage(): string {
+  try {
+    if (!fs.existsSync(PENDING_COMMIT_FILE)) return '';
+    return fs.readFileSync(PENDING_COMMIT_FILE, 'utf-8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function writePendingCommitMessage(message: string): string {
+  const clean = message.trim().slice(0, 4000);
+  try {
+    fs.mkdirSync(path.dirname(PENDING_COMMIT_FILE), { recursive: true });
+    if (!clean) {
+      if (fs.existsSync(PENDING_COMMIT_FILE)) fs.unlinkSync(PENDING_COMMIT_FILE);
+      return '';
+    }
+    fs.writeFileSync(PENDING_COMMIT_FILE, `${clean}\n`, 'utf-8');
+  } catch {
+    // ignore non-fatal cache write failure
+  }
+  return clean;
+}
+
+function readLocalPushes(): GitHubPushEvent[] {
+  try {
+    if (!fs.existsSync(LOCAL_PUSHES_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_PUSHES_FILE, 'utf-8')) as GitHubPushEvent[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendLocalPush(push: GitHubPushEvent): void {
+  try {
+    const existing = readLocalPushes().filter((p) => p.headSha !== push.headSha && p.id !== push.id);
+    const next = [push, ...existing].slice(0, 20);
+    fs.mkdirSync(path.dirname(LOCAL_PUSHES_FILE), { recursive: true });
+    fs.writeFileSync(LOCAL_PUSHES_FILE, JSON.stringify(next, null, 2), 'utf-8');
+  } catch {
+    // ignore non-fatal cache write failure
+  }
+}
+
+async function readRepoGitStatus(): Promise<{
+  aheadCount: number;
+  localCommits: GitHubCommit[];
+  uncommittedCount: number;
+  changedFiles: string[];
+}> {
+  if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    return { aheadCount: 0, localCommits: [], uncommittedCount: 0, changedFiles: [] };
+  }
+  const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
+  try {
+    const [statusRes, aheadRes, logRes] = await Promise.all([
+      execFileAsync('git', ['-C', REPO_DIR, 'status', '--porcelain'], { timeout: 3000 }),
+      execFileAsync('git', ['-C', REPO_DIR, 'rev-list', '--count', 'origin/main..HEAD'], {
+        timeout: 3000,
+      }).catch(() => ({ stdout: '0' })),
+      execFileAsync(
+        'git',
+        ['-C', REPO_DIR, 'log', 'origin/main..HEAD', '--pretty=format:%H%x09%an%x09%aI%x09%s'],
+        { timeout: 3000 },
+      ).catch(() => ({ stdout: '' })),
+    ]);
+
+    const changedFiles = statusRes.stdout
+      .split('\n')
+      .map((line) => line.slice(3).trim())
+      .filter(Boolean);
+    const aheadCount = Number.parseInt(aheadRes.stdout.trim() || '0', 10) || 0;
+    const localCommits: GitHubCommit[] = logRes.stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [fullSha = '', author = 'owner', date = '', ...msgParts] = line.split('\t');
+        return {
+          sha: fullSha.slice(0, 7),
+          message: msgParts.join('\t'),
+          author,
+          date,
+          url: `https://github.com/${repoSlug}/commit/${fullSha}`,
+        };
+      });
+
+    return {
+      aheadCount,
+      localCommits,
+      uncommittedCount: changedFiles.length,
+      changedFiles: changedFiles.slice(0, 40),
+    };
+  } catch {
+    return { aheadCount: 0, localCommits: [], uncommittedCount: 0, changedFiles: [] };
+  }
+}
+
 interface CachedGitHubState {
   fetchedAt: number;
   commits: GitHubCommit[];
+  pushes: GitHubPushEvent[];
   pulls: GitHubPull[];
   workflowRuns: GitHubWorkflowRun[];
   pagesStatus: GitHubPagesStatus;
@@ -1124,6 +1312,7 @@ interface CachedGitHubState {
 let ghCache: CachedGitHubState = {
   fetchedAt: 0,
   commits: [],
+  pushes: [],
   pulls: [],
   workflowRuns: [],
   pagesStatus: {
@@ -1149,12 +1338,17 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
   const env = loadFactoryEnv();
   const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
   try {
-    const [commitsRes, prsRes, runsRes, repoMetaRes] = await Promise.all([
+    const [commitsRes, eventsRes, prsRes, runsRes, repoMetaRes] = await Promise.all([
       execFileAsync(
         ghBin,
         ['api', `repos/${repoSlug}/commits?per_page=100`],
         { env, timeout: 8000 },
       ),
+      execFileAsync(
+        ghBin,
+        ['api', `repos/${repoSlug}/events?per_page=30`],
+        { env, timeout: 8000 },
+      ).catch(() => ({ stdout: '[]' })),
       execFileAsync(
         ghBin,
         [
@@ -1208,6 +1402,61 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
       date: c.commit?.author?.date || '',
       url: c.html_url || `https://github.com/${repoSlug}/commit/${c.sha ?? ''}`,
     }));
+
+    const commitByShortSha = new Map<string, GitHubCommit>();
+    for (const c of commits) commitByShortSha.set(c.sha, c);
+
+    const rawEvents = JSON.parse(eventsRes.stdout || '[]') as Array<{
+      id?: string;
+      type?: string;
+      actor?: { login?: string };
+      created_at?: string;
+      payload?: {
+        ref?: string;
+        head?: string;
+        before?: string;
+        size?: number;
+        commits?: Array<{ sha?: string; message?: string }>;
+      };
+    }>;
+
+    const remotePushes: GitHubPushEvent[] = rawEvents
+      .filter((ev) => ev.type === 'PushEvent')
+      .map((ev) => {
+        const ref = ev.payload?.ref || 'refs/heads/main';
+        const branch = ref.replace(/^refs\/heads\//, '');
+        const headFull = ev.payload?.head || '';
+        const headSha = headFull.slice(0, 7);
+        const beforeSha = (ev.payload?.before || '').slice(0, 7);
+        const payloadCommits = ev.payload?.commits || [];
+        const latestMsg =
+          payloadCommits[payloadCommits.length - 1]?.message?.split('\n')[0] ||
+          commitByShortSha.get(headSha)?.message ||
+          `Push to ${branch}`;
+        return {
+          id: String(ev.id || headSha || ev.created_at || ''),
+          pusher: ev.actor?.login || GITHUB_OWNER,
+          ref,
+          branch,
+          headSha,
+          beforeSha,
+          commitCount: ev.payload?.size ?? (payloadCommits.length || 1),
+          message: latestMsg,
+          timestamp: ev.created_at || new Date().toISOString(),
+          url: `https://github.com/${repoSlug}/commit/${headFull}`,
+        };
+      });
+
+    const localPushes = readLocalPushes();
+    const seenPushHeads = new Set<string>();
+    const mergedPushes: GitHubPushEvent[] = [];
+    for (const p of [...localPushes, ...remotePushes]) {
+      const dedupeKey = p.headSha || p.id;
+      if (!dedupeKey || seenPushHeads.has(dedupeKey)) continue;
+      seenPushHeads.add(dedupeKey);
+      mergedPushes.push(p);
+    }
+    mergedPushes.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
 
     const rawPrs = JSON.parse(prsRes.stdout || '[]') as Array<{
       number: number;
@@ -1268,6 +1517,7 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
     ghCache = {
       fetchedAt: Date.now(),
       commits,
+      pushes: mergedPushes.slice(0, 15),
       pulls,
       workflowRuns,
       pagesStatus,
@@ -1584,6 +1834,51 @@ print(json.dumps(out))
   }
 }
 
+async function readPerCrateCodebaseStats(): Promise<
+  Record<string, { files: number; nodes: number; edges: number }>
+> {
+  if (!fs.existsSync(CBM_REPO_DB)) return {};
+  const pyScript = `
+import json, sqlite3, sys
+out = {}
+try:
+    con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=1.5)
+    for rel_path, in con.execute("SELECT rel_path FROM file_hashes"):
+        if rel_path.startswith("crates/"):
+            parts = rel_path.split("/")
+            if len(parts) >= 2:
+                c = parts[1]
+                out.setdefault(c, {"files": 0, "nodes": 0, "edges": 0})
+                out[c]["files"] += 1
+    for fp, cnt in con.execute("SELECT file_path, COUNT(*) FROM nodes WHERE file_path LIKE 'crates/%' GROUP BY file_path"):
+        parts = (fp or "").split("/")
+        if len(parts) >= 2:
+            c = parts[1]
+            out.setdefault(c, {"files": 0, "nodes": 0, "edges": 0})
+            out[c]["nodes"] += int(cnt)
+    for fp, cnt in con.execute("SELECT n.file_path, COUNT(*) FROM edges e JOIN nodes n ON e.source_id = n.id WHERE n.file_path LIKE 'crates/%' GROUP BY n.file_path"):
+        parts = (fp or "").split("/")
+        if len(parts) >= 2:
+            c = parts[1]
+            out.setdefault(c, {"files": 0, "nodes": 0, "edges": 0})
+            out[c]["edges"] += int(cnt)
+except Exception:
+    pass
+print(json.dumps(out))
+`;
+  try {
+    const { stdout } = await execFileAsync('python3', ['-c', pyScript, CBM_REPO_DB], {
+      timeout: 2500,
+    });
+    return JSON.parse(stdout || '{}') as Record<
+      string,
+      { files: number; nodes: number; edges: number }
+    >;
+  } catch {
+    return {};
+  }
+}
+
 function readToolInventory(): ToolInventorySummary | undefined {
   const candidates = [
     path.resolve(import.meta.dirname, 'docs/tool-inventory.json'),
@@ -1802,12 +2097,17 @@ async function buildMemoryActivityPayload(
   indexedRepos: string[],
   ladybugOk: boolean,
   decisionState?: DecisionModelState,
+  mainCiGreen = false,
 ): Promise<MemoryActivityPayload> {
-  const [lbAct, cbmEvents, decAct, codebaseStats] = await Promise.all([
+  const [lbAct, cbmEvents, decAct, codebaseStats, perCrateAst, graphData] = await Promise.all([
     fetchLadybugActivity(),
     readCodebaseMemoryActivity(),
     fetchDecisionActivity(),
     readCodebaseMemoryRepoStats(false),
+    readPerCrateCodebaseStats(),
+    fetch(LADYBUG_GRAPH_URL, { signal: AbortSignal.timeout(1800) })
+      .then(async (r) => (r.ok ? ((await r.json()) as MemoryGraphPayload) : null))
+      .catch(() => null),
   ]);
 
   const lbStatus = mcpServers.find((s) => s.name === 'ladybug-memory')?.status || (ladybugOk ? 'connected' : 'offline');
@@ -1861,12 +2161,62 @@ async function buildMemoryActivityPayload(
     .sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
     .slice(0, 30);
 
+  const governsCountByCrate = new Map<string, number>();
+  for (const g of graphData?.governs || []) {
+    governsCountByCrate.set(g.crate, (governsCountByCrate.get(g.crate) || 0) + 1);
+  }
+  const upstreamCountByCrate = new Map<string, number>();
+  for (const m of graphData?.mapsFrom || []) {
+    upstreamCountByCrate.set(m.crate, (upstreamCountByCrate.get(m.crate) || 0) + 1);
+  }
+
+  const moduleCoverage: ModuleCoverageItem[] = BASE_WORKSPACE_CRATES.map((crate) => {
+    const ast = perCrateAst[crate.name] || { files: 0, nodes: 0, edges: 0 };
+    return {
+      name: crate.name,
+      status: resolveCrateStatus(crate.name, mainCiGreen),
+      governsDocs: governsCountByCrate.get(crate.name) || 0,
+      upstreamRefs: upstreamCountByCrate.get(crate.name) || 0,
+      astFiles: ast.files,
+      astNodes: ast.nodes,
+      astEdges: ast.edges,
+    };
+  });
+
+  const memoryCalls = mergedEvents.filter(
+    (e) => e.server === 'ladybug-memory' || e.server === 'codebase-memory',
+  );
+  const successfulCalls = memoryCalls.filter((e) => e.status === 'ok').length;
+  const failedCalls = memoryCalls.length - successfulCalls;
+  const decisionCallsList = mergedEvents.filter(
+    (e) => e.server === 'decision-model' || (e.op || '').toLowerCase().includes('decide'),
+  );
+  const retrievalMetrics: RetrievalMetrics = {
+    totalMemoryCalls: memoryCalls.length,
+    successfulCalls,
+    failedCalls,
+    hitRatePct: memoryCalls.length > 0 ? Math.round((successfulCalls / memoryCalls.length) * 100) : null,
+    decisionCalls: decisionCallsList.length,
+    decisionAvgMs:
+      decisionCallsList.length > 0
+        ? Math.round(
+            decisionCallsList.reduce((s, e) => s + (e.durationMs || 0), 0) / decisionCallsList.length,
+          )
+        : null,
+    avgLookupMs:
+      memoryCalls.length > 0
+        ? Math.round(memoryCalls.reduce((s, e) => s + (e.durationMs || 0), 0) / memoryCalls.length)
+        : null,
+  };
+
   return {
     ok: true,
     checkedAt: new Date().toISOString(),
     servers,
     events: mergedEvents,
     codebaseStats,
+    moduleCoverage,
+    retrievalMetrics,
   };
 }
 
@@ -1875,7 +2225,7 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
   const upstreamDirExists = fs.existsSync(path.join(UPSTREAM_DIR, '.git'));
   const env = loadFactoryEnv();
 
-  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, needsMore, webReady, decisionState] = await Promise.all([
+  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState] = await Promise.all([
     getOpenCodeInfo(),
     readOpenCodeFreeModels(refreshGitHub),
     repoDirExists
@@ -1889,12 +2239,20 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
           .catch(() => '')
       : Promise.resolve(null),
     readGitHubSnapshot(refreshGitHub),
+    readRepoGitStatus(),
     needsRuntimeHydration(),
     isArchonWebHealthy(),
     fetchDecisionHealth(),
   ]);
   const ocVersion = ocInfo.version;
-  const activityHeatmap = await buildDailyActivityHeatmap(ghData.commits, refreshGitHub);
+  const seenCommitShas = new Set<string>();
+  const combinedCommits: GitHubCommit[] = [];
+  for (const c of [...repoGitStatus.localCommits, ...ghData.commits]) {
+    if (!c.sha || seenCommitShas.has(c.sha)) continue;
+    seenCommitShas.add(c.sha);
+    combinedCommits.push(c);
+  }
+  const activityHeatmap = await buildDailyActivityHeatmap(combinedCommits, refreshGitHub);
 
   const configText =
     readFileSafe(ARCHON_CONFIG, 8000) || readFileSafe(SEED_ARCHON_CONFIG, 8000);
@@ -1986,7 +2344,12 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
       opencodeKeyPresent: Boolean(env.OPENCODE_API_KEY),
       geminiKeyPresent: Boolean(env.GEMINI_API_KEY),
       error: ghData.error,
-      commits: ghData.commits.slice(0, 10),
+      commits: combinedCommits.slice(0, 12),
+      pushes: ghData.pushes,
+      aheadCount: repoGitStatus.aheadCount,
+      uncommittedCount: repoGitStatus.uncommittedCount,
+      changedFiles: repoGitStatus.changedFiles,
+      pendingCommitMessage: readPendingCommitMessage(),
       pulls: ghData.pulls,
       workflowRuns: ghData.workflowRuns,
     },
@@ -2010,6 +2373,9 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/archon/config',
   '/api/decision/health',
   '/api/decision/eval',
+  '/api/github/commit-draft',
+  '/api/github/commit',
+  '/api/github/push',
   '/api/rehydrate',
   '/api/tools/upgrade',
 ]);
@@ -2203,6 +2569,7 @@ async function readMemoryHealthPayload(): Promise<MemoryHealth> {
     codebaseMemory.projects,
     Boolean(ladybug.ok),
     decisionState,
+    mainCiGreen,
   );
 
   return {
@@ -2501,17 +2868,19 @@ async function startServer() {
   });
 
   app.get('/api/memory/activity', async (_req, res) => {
-    const [cbm, mcpServers, ladybugUp, decisionState] = await Promise.all([
+    const [cbm, mcpServers, ladybugUp, decisionState, ghData] = await Promise.all([
       probeCodebaseMemory(false),
       probeMcpServers(false),
       isLadybugHealthy(),
       fetchDecisionHealth(),
+      readGitHubSnapshot(false),
     ]);
     const activity = await buildMemoryActivityPayload(
       mcpServers,
       cbm.projects,
       ladybugUp,
       decisionState,
+      isMainCiPassing(ghData.workflowRuns),
     );
     res.json(activity);
   });
@@ -2699,6 +3068,177 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to update Archon configuration',
+      });
+    }
+  });
+
+  app.post('/api/github/commit-draft', (req, res) => {
+    const { message } = (req.body || {}) as { message?: string };
+    if (typeof message !== 'string') {
+      res.status(400).json({ error: 'Commit message string is required' });
+      return;
+    }
+    syncRepoFromApplet();
+    const saved = writePendingCommitMessage(message);
+    void broadcastLiveSnapshot();
+    res.json({ ok: true, message: saved });
+  });
+
+  app.post('/api/github/commit', async (req, res) => {
+    if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
+      res.status(503).json({ ok: false, error: 'Repository clone is still initializing' });
+      return;
+    }
+    const bodyMsg = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const commitMsg = bodyMsg || readPendingCommitMessage();
+    if (!commitMsg) {
+      res.status(400).json({ ok: false, error: 'Commit message cannot be empty' });
+      return;
+    }
+
+    const env = loadFactoryEnv();
+    try {
+      syncRepoFromApplet();
+      await execFileAsync(
+        'git',
+        ['-C', REPO_DIR, 'config', 'user.name', 'adamosophy'],
+        { env, timeout: 3000 },
+      );
+      await execFileAsync(
+        'git',
+        ['-C', REPO_DIR, 'config', 'user.email', 'eurasiansonline@gmail.com'],
+        { env, timeout: 3000 },
+      );
+      await execFileAsync('git', ['-C', REPO_DIR, 'add', '-A'], { env, timeout: 5000 });
+      const { stdout: statusOut } = await execFileAsync(
+        'git',
+        ['-C', REPO_DIR, 'status', '--porcelain'],
+        { env, timeout: 4000 },
+      );
+      if (!statusOut.trim()) {
+        writePendingCommitMessage('');
+        void broadcastLiveSnapshot();
+        res.json({
+          ok: true,
+          noop: true,
+          message: 'Working tree is already clean — nothing new to commit.',
+        });
+        return;
+      }
+
+      const lines = statusOut
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const docOnly = lines.every((l) => l.includes('.md') || l.includes('docs/'));
+      await execFileAsync('git', ['-C', REPO_DIR, 'commit', '-m', commitMsg], {
+        env,
+        timeout: 10000,
+      });
+      const sha = (
+        await execFileAsync('git', ['-C', REPO_DIR, 'rev-parse', '--short', 'HEAD'], {
+          env,
+          timeout: 3000,
+        })
+      ).stdout.trim();
+
+      writePendingCommitMessage('');
+      recordLocalActivity(docOnly ? 'doc' : 'code', 1);
+      cachedHeatmap = null;
+      ghCache.fetchedAt = 0;
+      await Promise.all([
+        readGitHubSnapshot(true),
+        triggerLadybugSync(),
+        triggerCodebaseMemoryReindex().then((ok) => {
+          if (ok) recordLocalActivity('mcp', 1);
+          return ok;
+        }),
+      ]);
+      void broadcastLiveSnapshot();
+      res.json({ ok: true, sha, message: commitMsg });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Git commit failed',
+      });
+    }
+  });
+
+  app.post('/api/github/push', async (_req, res) => {
+    if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
+      res.status(503).json({ ok: false, error: 'Repository clone is still initializing' });
+      return;
+    }
+    const env = loadFactoryEnv();
+    const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
+    const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
+    try {
+      syncRepoFromApplet();
+      const repoStatus = await readRepoGitStatus();
+      if (repoStatus.aheadCount === 0 && repoStatus.uncommittedCount > 0) {
+        res.status(400).json({
+          ok: false,
+          error: `${repoStatus.uncommittedCount} uncommitted changes detected. Click Commit first to stage & commit before pushing.`,
+        });
+        return;
+      }
+      if (repoStatus.aheadCount === 0) {
+        res.json({
+          ok: true,
+          noop: true,
+          message: 'Branch main is already up to date with origin/main.',
+        });
+        return;
+      }
+
+      if (ghBin) {
+        await execFileAsync(ghBin, ['auth', 'setup-git'], { env, timeout: 6000 }).catch(
+          () => undefined,
+        );
+      }
+      await execFileAsync('git', ['-C', REPO_DIR, 'pull', '--rebase', 'origin', 'main'], {
+        env,
+        timeout: 20000,
+      });
+      await execFileAsync('git', ['-C', REPO_DIR, 'push', 'origin', 'main'], {
+        env,
+        timeout: 25000,
+      });
+
+      const headFull = (
+        await execFileAsync('git', ['-C', REPO_DIR, 'rev-parse', 'HEAD'], {
+          env,
+          timeout: 3000,
+        })
+      ).stdout.trim();
+      const headMsg = (
+        await execFileAsync('git', ['-C', REPO_DIR, 'log', '-1', '--pretty=%s'], {
+          env,
+          timeout: 3000,
+        })
+      ).stdout.trim();
+
+      const pushEntry: GitHubPushEvent = {
+        id: `push-${headFull.slice(0, 7)}-${Date.now()}`,
+        pusher: GITHUB_OWNER,
+        ref: 'refs/heads/main',
+        branch: 'main',
+        headSha: headFull.slice(0, 7),
+        commitCount: repoStatus.aheadCount,
+        message: headMsg || 'Push to main',
+        timestamp: new Date().toISOString(),
+        url: `https://github.com/${repoSlug}/commit/${headFull}`,
+      };
+      appendLocalPush(pushEntry);
+      cachedHeatmap = null;
+      ghCache.fetchedAt = 0;
+      await readGitHubSnapshot(true);
+      void broadcastLiveSnapshot();
+      res.json({ ok: true, push: pushEntry });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Git push failed',
       });
     }
   });

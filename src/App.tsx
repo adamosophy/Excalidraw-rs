@@ -19,6 +19,7 @@ import {
   Search,
   Server,
   Terminal,
+  Upload,
   Wrench,
   X,
   XCircle,
@@ -119,6 +120,8 @@ const APP_SURFACE_KEY = 'mc.app.surface';
 const ACTIVE_TAB_KEY = 'mc.factory.tab';
 const SELECTED_DOC_KEY = 'mc.factory.docPath';
 const ARCHON_LAST_ROUTE_KEY = 'mc.archon.lastRoute';
+const GITHUB_PUSHES_EXPANDED_KEY = 'mc.github.pushesExpanded';
+const GITHUB_COMMITS_EXPANDED_KEY = 'mc.github.commitsExpanded';
 const DEFAULT_SIDEBAR_WIDTH = 288;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 520;
@@ -258,6 +261,24 @@ export default function App() {
   const archonRateRetryRef = useRef(0);
   const archonRetryTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [pushesExpanded, setPushesExpanded] = useState<boolean>(() =>
+    readInitialFlag(GITHUB_PUSHES_EXPANDED_KEY, true),
+  );
+  const [commitsExpanded, setCommitsExpanded] = useState<boolean>(() =>
+    readInitialFlag(GITHUB_COMMITS_EXPANDED_KEY, true),
+  );
+  const [commitPaneOpen, setCommitPaneOpen] = useState(false);
+  const [commitMessageDraft, setCommitMessageDraft] = useState('');
+  const commitDraftDirtyRef = useRef(false);
+  const [committing, setCommitting] = useState(false);
+  const [pushing, setPushing] = useState(false);
+  const [gitActionNotice, setGitActionNotice] = useState<string | null>(null);
+  const [gitActionError, setGitActionError] = useState<string | null>(null);
+  const seenPushIdsRef = useRef<Set<string> | null>(null);
+  const seenCommitShasRef = useRef<Set<string> | null>(null);
+  const [animatingPushIds, setAnimatingPushIds] = useState<Set<string>>(() => new Set());
+  const [animatingCommitShas, setAnimatingCommitShas] = useState<Set<string>>(() => new Set());
 
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((prev) => {
@@ -625,6 +646,193 @@ export default function App() {
       await loadState(false);
     } finally {
       setSavingTier(false);
+    }
+  };
+
+  useEffect(() => {
+    const serverDraft = state?.github.pendingCommitMessage ?? '';
+    if (!commitDraftDirtyRef.current && serverDraft !== commitMessageDraft) {
+      setCommitMessageDraft(serverDraft);
+    }
+  }, [state?.github.pendingCommitMessage, commitMessageDraft]);
+
+  useEffect(() => {
+    const pushes = state?.github.pushes || [];
+    if (pushes.length === 0) return;
+    if (!seenPushIdsRef.current) {
+      seenPushIdsRef.current = new Set(pushes.map((p) => p.id));
+      return;
+    }
+    const newlyAdded: string[] = [];
+    for (const p of pushes) {
+      if (!seenPushIdsRef.current.has(p.id)) {
+        seenPushIdsRef.current.add(p.id);
+        newlyAdded.push(p.id);
+      }
+    }
+    if (newlyAdded.length > 0) {
+      setAnimatingPushIds((prev) => new Set([...prev, ...newlyAdded]));
+      window.setTimeout(() => {
+        setAnimatingPushIds((prev) => {
+          const next = new Set(prev);
+          for (const id of newlyAdded) next.delete(id);
+          return next;
+        });
+      }, 650);
+    }
+  }, [state?.github.pushes]);
+
+  useEffect(() => {
+    const commits = state?.github.commits || [];
+    if (commits.length === 0) return;
+    if (!seenCommitShasRef.current) {
+      seenCommitShasRef.current = new Set(commits.map((c) => c.sha));
+      return;
+    }
+    const newlyAdded: string[] = [];
+    for (const c of commits) {
+      if (!seenCommitShasRef.current.has(c.sha)) {
+        seenCommitShasRef.current.add(c.sha);
+        newlyAdded.push(c.sha);
+      }
+    }
+    if (newlyAdded.length > 0) {
+      setAnimatingCommitShas((prev) => new Set([...prev, ...newlyAdded]));
+      window.setTimeout(() => {
+        setAnimatingCommitShas((prev) => {
+          const next = new Set(prev);
+          for (const sha of newlyAdded) next.delete(sha);
+          return next;
+        });
+      }, 650);
+    }
+  }, [state?.github.commits]);
+
+  const togglePushesExpanded = () => {
+    setPushesExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(GITHUB_PUSHES_EXPANDED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleCommitsExpanded = () => {
+    setCommitsExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(GITHUB_COMMITS_EXPANDED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleToggleCommitPane = () => {
+    setGitActionError(null);
+    setGitActionNotice(null);
+    if (!commitsExpanded) {
+      setCommitsExpanded(true);
+      try {
+        window.localStorage.setItem(GITHUB_COMMITS_EXPANDED_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
+    setCommitPaneOpen((prev) => {
+      const next = !prev;
+      if (next && !commitMessageDraft.trim() && state?.github.pendingCommitMessage) {
+        commitDraftDirtyRef.current = false;
+        setCommitMessageDraft(state.github.pendingCommitMessage);
+      }
+      return next;
+    });
+  };
+
+  const handleCommitChanges = async () => {
+    const trimmed = commitMessageDraft.trim();
+    if (!trimmed) {
+      setGitActionError('Please enter a commit message before committing.');
+      return;
+    }
+    setCommitting(true);
+    setGitActionError(null);
+    setGitActionNotice(null);
+    try {
+      const resp = await fetch('/api/github/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: trimmed }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        noop?: boolean;
+        sha?: string;
+        message?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        setGitActionError(data.error || 'Failed to commit changes');
+        return;
+      }
+      commitDraftDirtyRef.current = false;
+      setCommitMessageDraft('');
+      setCommitPaneOpen(false);
+      setGitActionNotice(
+        data.noop
+          ? data.message || 'Working tree is already clean.'
+          : `Committed ${data.sha || ''} cleanly to main. Click Push in Recent Pushes when ready.`,
+      );
+      await loadState(false);
+    } catch (err) {
+      setGitActionError(err instanceof Error ? err.message : 'Git commit failed');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const handlePushChanges = async () => {
+    setPushing(true);
+    setGitActionError(null);
+    setGitActionNotice(null);
+    if (!pushesExpanded) {
+      setPushesExpanded(true);
+      try {
+        window.localStorage.setItem(GITHUB_PUSHES_EXPANDED_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const resp = await fetch('/api/github/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        noop?: boolean;
+        message?: string;
+        push?: { headSha: string; branch: string };
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        setGitActionError(data.error || 'Failed to push to GitHub');
+        return;
+      }
+      setGitActionNotice(
+        data.noop
+          ? data.message || 'Already up to date with origin/main.'
+          : `Pushed ${data.push?.headSha || ''} to ${data.push?.branch || 'main'}.`,
+      );
+      await loadState(false);
+    } catch (err) {
+      setGitActionError(err instanceof Error ? err.message : 'Git push failed');
+    } finally {
+      setPushing(false);
     }
   };
 
@@ -1634,37 +1842,266 @@ export default function App() {
                     </div>
                   )}
 
+                  {gitActionNotice && (
+                    <div className="px-4 py-2.5 rounded-lg border border-emerald-500/35 bg-emerald-950/25 flex items-center justify-between gap-3 text-xs text-emerald-300">
+                      <span>{gitActionNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setGitActionNotice(null)}
+                        aria-label="Dismiss notification"
+                        className="text-emerald-400 hover:text-emerald-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {gitActionError && (
+                    <div className="px-4 py-2.5 rounded-lg border border-rose-500/40 bg-rose-950/25 flex items-center justify-between gap-3 text-xs text-rose-200">
+                      <span>{gitActionError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setGitActionError(null)}
+                        aria-label="Dismiss error"
+                        className="text-rose-400 hover:text-rose-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Collapsible Recent Pushes with Header Push Action */}
                   <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <GitCommit className="w-4 h-4 text-slate-400" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0]">Recent Commits</h3>
+                    <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={togglePushesExpanded}
+                        aria-expanded={pushesExpanded}
+                        className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                      >
+                        {pushesExpanded ? (
+                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <Upload className="w-4 h-4 text-slate-400 shrink-0" />
+                        <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                          Recent Pushes
+                        </h3>
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          ({state.github.pushes?.length ?? 0})
+                        </span>
+                        {(state.github.aheadCount ?? 0) > 0 && (
+                          <span className="text-[11px] font-mono text-blue-300 tabular-nums truncate">
+                            · {state.github.aheadCount} ahead
+                          </span>
+                        )}
+                      </button>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="hidden sm:inline text-xs font-mono text-slate-500">
+                          {state.github.owner}/{state.github.repo}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={pushing}
+                          onClick={() => void handlePushChanges()}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            (state.github.aheadCount ?? 0) > 0
+                              ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                              : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{pushing ? 'Pushing...' : 'Push'}</span>
+                        </button>
                       </div>
-                      <span className="text-xs font-mono text-slate-400">
-                        {state.github.owner}/{state.github.repo}
-                      </span>
                     </div>
-                    <div className="divide-y divide-slate-800/80">
-                      {state.github.commits.length > 0 ? (
-                        state.github.commits.map((c) => (
-                          <a
-                            key={c.sha}
-                            href={c.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <span className="font-mono text-blue-300 shrink-0 tabular-nums">{c.sha}</span>
-                              <span className="text-slate-200 truncate">{c.message}</span>
+
+                    {pushesExpanded && (
+                      <div className="divide-y divide-slate-800/80">
+                        {state.github.pushes && state.github.pushes.length > 0 ? (
+                          state.github.pushes.map((p) => (
+                            <a
+                              key={p.id}
+                              href={p.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs ${
+                                animatingPushIds.has(p.id) ? 'mc-row-enter' : ''
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="font-mono text-emerald-300 shrink-0 tabular-nums">
+                                  {p.headSha || p.branch}
+                                </span>
+                                <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                                  {p.branch}
+                                </span>
+                                <span className="text-slate-200 truncate">{p.message}</span>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                                <span>
+                                  {p.commitCount} {p.commitCount === 1 ? 'commit' : 'commits'}
+                                </span>
+                                <span>{p.pusher}</span>
+                                <span className="text-slate-500">{formatRelTime(p.timestamp)}</span>
+                              </div>
+                            </a>
+                          ))
+                        ) : (
+                          <p className="px-4 py-4 text-xs text-slate-400">
+                            No recent GitHub push events recorded yet.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Collapsible Recent Commits with Header Commit Toggle & Pre-Populated Inline Commit Pane */}
+                  <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={toggleCommitsExpanded}
+                        aria-expanded={commitsExpanded}
+                        className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                      >
+                        {commitsExpanded ? (
+                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <GitCommit className="w-4 h-4 text-slate-400 shrink-0" />
+                        <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                          Recent Commits
+                        </h3>
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          ({state.github.commits.length})
+                        </span>
+                        {(state.github.uncommittedCount ?? 0) > 0 && (
+                          <span className="text-[11px] font-mono text-amber-300 tabular-nums truncate">
+                            · {state.github.uncommittedCount} uncommitted
+                          </span>
+                        )}
+                      </button>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="hidden sm:inline text-xs font-mono text-slate-500">
+                          {state.github.owner}/{state.github.repo}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleToggleCommitPane}
+                          aria-expanded={commitPaneOpen}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            commitPaneOpen
+                              ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
+                              : (state.github.uncommittedCount ?? 0) > 0 ||
+                                  Boolean(state.github.pendingCommitMessage)
+                                ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                                : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <GitCommit className="w-3.5 h-3.5" />
+                          <span>Commit</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {commitsExpanded && (
+                      <>
+                        {commitPaneOpen && (
+                          <div className="p-4 border-b border-slate-800 bg-slate-950/60 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <label
+                                htmlFor="mc-commit-message"
+                                className="font-medium text-[#e5e9f0]"
+                              >
+                                Commit Message
+                              </label>
+                              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                {(state.github.uncommittedCount ?? 0) > 0
+                                  ? `${state.github.uncommittedCount} changed paths on main`
+                                  : 'Target branch: main'}
+                              </span>
                             </div>
-                            <span className="text-slate-400 shrink-0">{c.author}</span>
-                          </a>
-                        ))
-                      ) : (
-                        <p className="px-4 py-4 text-xs text-slate-400">No commits loaded.</p>
-                      )}
-                    </div>
+                            <textarea
+                              id="mc-commit-message"
+                              rows={3}
+                              value={commitMessageDraft}
+                              onChange={(e) => {
+                                commitDraftDirtyRef.current = true;
+                                setCommitMessageDraft(e.target.value);
+                              }}
+                              onKeyDown={(e) => {
+                                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !committing) {
+                                  e.preventDefault();
+                                  void handleCommitChanges();
+                                }
+                              }}
+                              placeholder="Enter commit message (auto-populated when tasks finish)..."
+                              className="w-full p-2.5 rounded-md border border-slate-700 bg-slate-900 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
+                            />
+                            {state.github.changedFiles && state.github.changedFiles.length > 0 && (
+                              <p className="text-[11px] font-mono text-slate-400 truncate">
+                                Changed: {state.github.changedFiles.slice(0, 6).join(', ')}
+                                {state.github.changedFiles.length > 6
+                                  ? ` +${state.github.changedFiles.length - 6} more`
+                                  : ''}
+                              </p>
+                            )}
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={committing}
+                                onClick={() => setCommitPaneOpen(false)}
+                                className="px-3 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={committing || !commitMessageDraft.trim()}
+                                onClick={() => void handleCommitChanges()}
+                                className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
+                              >
+                                {committing ? 'Committing...' : 'Commit Changes'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="divide-y divide-slate-800/80">
+                          {state.github.commits.length > 0 ? (
+                            state.github.commits.map((c) => (
+                              <a
+                                key={c.sha}
+                                href={c.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs ${
+                                  animatingCommitShas.has(c.sha) ? 'mc-row-enter' : ''
+                                }`}
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <span className="font-mono text-blue-300 shrink-0 tabular-nums">
+                                    {c.sha}
+                                  </span>
+                                  <span className="text-slate-200 truncate">{c.message}</span>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                                  <span>{c.author}</span>
+                                  {c.date && (
+                                    <span className="text-slate-500">{formatRelTime(c.date)}</span>
+                                  )}
+                                </div>
+                              </a>
+                            ))
+                          ) : (
+                            <p className="px-4 py-4 text-xs text-slate-400">No commits loaded.</p>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </section>
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
