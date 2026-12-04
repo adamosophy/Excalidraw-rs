@@ -1209,11 +1209,14 @@ export default function App() {
                   <section ref={providerSectionRef} className="flex flex-col shrink-0">
                     {providerExpanded && (
                       <div className="px-4 pt-3 pb-2 space-y-2.5 border-b border-slate-800/60">
-                        {state && !state.archon.opencodeV2Valid && state.bootstrap.binaries.opencode && (
-                          <p className="text-[11px] text-amber-400">
-                            OpenCode v2.x required (found {state.archon.opencodeVersion}).
-                          </p>
-                        )}
+                        {state &&
+                          state.bootstrap.binaries.opencode &&
+                          state.archon.opencodeVersion !== 'Not installed' &&
+                          !/(?:^|\s)v?2\./.test(state.archon.opencodeVersion) && (
+                            <p className="text-[11px] text-amber-400">
+                              OpenCode v2.x required (found {state.archon.opencodeVersion}).
+                            </p>
+                          )}
 
                         {/* Tier Rows L / M / S + Local Decision Model D */}
                         <div className="space-y-1 text-xs font-mono">
@@ -1452,7 +1455,7 @@ export default function App() {
               <div className="flex items-center gap-3 shrink-0" />
             </header>
 
-            <main className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6 w-full">
+            <main className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-5 w-full">
               {errorMsg && (
                 <div className="px-4 py-3 rounded-lg border border-red-500/40 bg-red-950/30 text-sm text-red-200">
                   {errorMsg}
@@ -1526,9 +1529,7 @@ export default function App() {
                               {opencodeModels.length} Free OpenCode models
                             </p>
                             <p className="text-[11px] text-slate-400 font-mono leading-snug line-clamp-2 break-words">
-                              {state.archon.opencodeV2Valid
-                                ? `v2 verified · L: ${state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx`
-                                : 'Requires OpenCode v2.x+ runtime'}
+                              L: {state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx
                             </p>
                           </div>
 
@@ -2387,7 +2388,7 @@ export default function App() {
               )}
 
               {state && (
-                <div className={activeTab === 'documents' ? '' : 'hidden'}>
+                <div className={activeTab === 'documents' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
                   <SpecsEditorPane
                     documents={state.documents}
                     selectedDocPath={selectedDocPath}
@@ -2398,8 +2399,8 @@ export default function App() {
               )}
 
               {state && previewMounted && (
-                <div className={activeTab === 'preview' ? 'space-y-4' : 'hidden'}>
-                  <div className="p-4 rounded-lg border border-slate-800 bg-slate-900/40 flex items-center justify-between gap-4">
+                <div className={activeTab === 'preview' ? 'flex-1 min-h-0 flex flex-col gap-3' : 'hidden'}>
+                  <div className="p-4 rounded-lg border border-slate-800 bg-slate-900/40 flex items-center justify-between gap-4 shrink-0">
                     <div>
                       <h3 className="text-sm font-semibold text-[#e5e9f0]">Excalidraw-rs Deployed Build</h3>
                       <p className="text-xs font-mono text-slate-400 mt-0.5">{state.pagesUrl}</p>
@@ -2425,7 +2426,7 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <div className="rounded-lg border border-slate-800 bg-white overflow-hidden h-[calc(100vh-12rem)] min-h-[36rem]">
+                    <div className="rounded-lg border border-slate-800 bg-white overflow-hidden flex-1 min-h-[28rem]">
                       <iframe
                         src={state.pagesUrl}
                         title="Excalidraw-rs GitHub Pages App"

@@ -2540,7 +2540,6 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
   const configText =
     readFileSafe(ARCHON_CONFIG, 8000) || readFileSafe(SEED_ARCHON_CONFIG, 8000);
   const { assistant, tiers } = parseArchonConfig(configText);
-  const opencodeV2Valid = /(?:^|\s)v?2\./.test(ocVersion);
   const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
   const crates: CrateSummary[] = BASE_WORKSPACE_CRATES.map((c) => ({
     ...c,
@@ -2609,7 +2608,6 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
       assistant,
       opencodeVersion: ocVersion || 'Not installed',
       opencodeUpdatedAt: ocInfo.updatedAt,
-      opencodeV2Valid,
       opencodeModels,
       tiers,
       configText,

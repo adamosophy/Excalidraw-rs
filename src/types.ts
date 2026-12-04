@@ -31,7 +31,6 @@ export interface ArchonState {
   assistant: string;
   opencodeVersion: string;
   opencodeUpdatedAt?: string | null;
-  opencodeV2Valid: boolean;
   opencodeModels: string[];
   tiers: ArchonTiers;
   configText: string;
