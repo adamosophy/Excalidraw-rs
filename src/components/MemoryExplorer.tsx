@@ -464,18 +464,26 @@ export function MemoryExplorer({
         })()}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div
+          className={`flex-1 min-h-0 p-5 ${
+            tab === 'graph' ? 'lg:overflow-hidden overflow-y-auto' : 'overflow-y-auto'
+          }`}
+        >
           {loading && !graph ? (
             <div className="h-80 rounded-lg border border-slate-800 bg-slate-950/40 animate-pulse" />
           ) : null}
 
           {tab === 'graph' && graph && (
-            <div className={`grid grid-cols-1 ${inspectorCollapsed ? '' : 'lg:grid-cols-3'} gap-5`}>
+            <div
+              className={`grid grid-cols-1 ${
+                inspectorCollapsed ? '' : 'lg:grid-cols-3'
+              } gap-5 lg:h-full min-h-0`}
+            >
               {/* Interactive 5-layer SVG Dependency Map */}
               <div
                 className={`${
                   inspectorCollapsed ? 'col-span-1' : 'lg:col-span-2'
-                } min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 p-3 overflow-x-auto`}
+                } min-w-0 min-h-[420px] lg:h-full flex flex-col rounded-lg border border-slate-800 bg-slate-950/60 p-3 overflow-hidden`}
               >
                 <div className="flex items-center justify-between gap-3 flex-nowrap px-1 pb-1 text-xs text-slate-400">
                   <span className="truncate">
@@ -509,12 +517,14 @@ export function MemoryExplorer({
                   </div>
                 </div>
 
-                <svg
-                  viewBox={`0 22 ${layout.svgWidth} ${layout.svgHeight - 22}`}
-                  className="w-full h-auto sm:min-w-[640px] lg:min-w-0"
-                  role="img"
-                  aria-label="Excalidraw-rs Module Dependency Graph"
-                >
+                <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-x-auto lg:overflow-hidden pt-1">
+                  <svg
+                    viewBox={`0 22 ${layout.svgWidth} ${layout.svgHeight - 22}`}
+                    preserveAspectRatio="xMidYMid meet"
+                    className="w-full h-full max-h-full sm:min-w-[640px] lg:min-w-0"
+                    role="img"
+                    aria-label="Excalidraw-rs Module Dependency Graph"
+                  >
                   {/* Layer guides */}
                   {LAYER_ORDER.map((layer) => (
                     <g key={layer.key}>
@@ -623,11 +633,12 @@ export function MemoryExplorer({
                     );
                   })}
                 </svg>
+                </div>
               </div>
 
               {/* Collapsible Selected Module Inspector */}
               {!inspectorCollapsed && (
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col">
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col lg:h-full min-h-0">
                   <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/40 shrink-0">
                     <span className="text-xs font-semibold text-[#e5e9f0]">Module Inspector</span>
                     <button
@@ -641,7 +652,7 @@ export function MemoryExplorer({
                       <PanelRightClose className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="p-4 space-y-4">
+                  <div className="p-4 space-y-4 flex-1 min-h-0 overflow-y-auto">
                 {selectedCrate ? (
                   <>
                     <div className="space-y-1">

@@ -23,7 +23,7 @@ A ground-up, idiomatic Rust re-engineering of the [Excalidraw](https://github.co
 
 ## How Decentralized Live Drawing Works
 
-![P2P WASM & exosystems.net Always-On Willow25 Sync Loop](docs/guide/images/willow-exosystems-sync.jpg)
+![P2P WASM & exosystems.net Always-On Willow25 Sync Constellation](docs/guide/images/willow-exosystems-sync.svg)
 
 ![Excalidraw-rs Decentralized Live Drawing Architecture](docs/guide/images/excalidraw-rs-decentralized-architecture.svg)
 
@@ -82,7 +82,7 @@ trunk serve
 
 This repository is orchestrated with **Mission Control**, **[Archon](https://github.com/coleam00/Archon)** (created by **[Cole Medin](https://github.com/coleam00)**), **OpenCode v2**, **LadybugDB**, **Julia-1-ONNX**, and **Codebase Memory MCP**:
 
-![Auto-Upgrading Unpinned Software Factory Loop](docs/guide/images/factory-auto-upgrade.jpg)
+![Auto-Upgrading Software Factory Protected Strata](docs/guide/images/factory-auto-upgrade.svg)
 
 ![Excalidraw-rs Software Factory Pipeline](docs/guide/images/software-factory-pipeline.svg)
 

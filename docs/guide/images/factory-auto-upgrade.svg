@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="3-Tier Horizontal Architectural Strata showing how Factory and Archon customizations survive unpinned auto-upgrades">
+  <defs>
+    <filter id="strataGlowGold" x="-15%" y="-30%" width="130%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <marker id="sArrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 Z" fill="#38bdf8" />
+    </marker>
+    <marker id="sArrGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 Z" fill="#fbbf24" />
+    </marker>
+  </defs>
+
+  <!-- TOP STRATUM: Swappable Unpinned Upstream Tools (5 modular horizontal docks) -->
+  <g transform="translate(36, 16)">
+    <rect width="1048" height="148" rx="18" fill="#09111e" fill-opacity="0.86" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.6" stroke-dasharray="7 5" />
+    <text x="24" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="#7dd3fc">Layer 1 · Swappable Unpinned Upstream Releases (Auto-Upgraded in Parallel Cache)</text>
+    <text x="1024" y="34" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" fill="#34d399">Tracked in docs/tool-inventory.md</text>
+
+    <!-- 5 Compact Plug-In Dock Modules -->
+    <g transform="translate(24, 52)">
+      <rect width="188" height="76" rx="12" fill="#0f1c30" stroke="#38bdf8" stroke-width="1.3" />
+      <text x="94" y="28" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#e2e8f0">Archon</text>
+      <text x="94" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#7dd3fc">coleam00/Archon</text>
+      <text x="94" y="63" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Latest SHA checkout</text>
+    </g>
+    <g transform="translate(226, 52)">
+      <rect width="188" height="76" rx="12" fill="#0f1c30" stroke="#38bdf8" stroke-width="1.3" />
+      <text x="94" y="28" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#e2e8f0">OpenCode v2.x+</text>
+      <text x="94" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#7dd3fc">Free Catalog Runtime</text>
+      <text x="94" y="63" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">SHA256 release binary</text>
+    </g>
+    <g transform="translate(428, 52)">
+      <rect width="188" height="76" rx="12" fill="#0f1c30" stroke="#38bdf8" stroke-width="1.3" />
+      <text x="94" y="28" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#e2e8f0">LadybugDB</text>
+      <text x="94" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#7dd3fc">ladybug + MCP SDK</text>
+      <text x="94" y="63" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Dual MCP v2/v1 venv</text>
+    </g>
+    <g transform="translate(630, 52)">
+      <rect width="188" height="76" rx="12" fill="#0f1c30" stroke="#38bdf8" stroke-width="1.3" />
+      <text x="94" y="28" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#e2e8f0">Codebase Memory</text>
+      <text x="94" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#7dd3fc">AST &amp; Call Graph</text>
+      <text x="94" y="63" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Supervised keepalive</text>
+    </g>
+    <g transform="translate(832, 52)">
+      <rect width="192" height="76" rx="12" fill="#0f1c30" stroke="#38bdf8" stroke-width="1.3" />
+      <text x="96" y="28" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#e2e8f0">Julia-1-ONNX</text>
+      <text x="96" y="47" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#7dd3fc">Tier D: Local Triage</text>
+      <text x="96" y="63" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Parallel Range Fetch</text>
+    </g>
+  </g>
+
+  <!-- Vertical Adapter Isolation Bolts between Layer 1 & Layer 2 -->
+  <path d="M 154 164 L 154 202" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#sArrCyan)" />
+  <path d="M 356 164 L 356 202" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#sArrCyan)" />
+  <path d="M 560 164 L 560 202" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#sArrCyan)" />
+  <path d="M 762 164 L 762 202" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#sArrCyan)" />
+  <path d="M 964 164 L 964 202" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#sArrCyan)" />
+
+  <!-- MIDDLE STRATUM: Armored Customization & Proxy Injection Layer -->
+  <g transform="translate(36, 206)">
+    <rect width="1048" height="162" rx="18" fill="#14110b" fill-opacity="0.94" stroke="#fbbf24" stroke-width="2.4" filter="url(#strataGlowGold)" />
+    <text x="24" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="15.5" font-weight="700" fill="#fde68a">Layer 2 · Protected Customizations &amp; Runtime Injection Barrier (Never Overwritten by Upgrades)</text>
+    <text x="1024" y="34" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" fill="#fbbf24">Git-Tracked + Applied Dynamically</text>
+
+    <g transform="translate(24, 52)">
+      <rect width="320" height="90" rx="12" fill="#0b1220" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="1.3" />
+      <text x="16" y="26" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#fef3c7">Mission Control UI &amp; Proxy</text>
+      <text x="16" y="46" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• GitHub Pushes/Commits, Explorer, Charts</text>
+      <text x="16" y="64" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Injects full-width Archon CSS &amp; auth shim</text>
+      <text x="16" y="80" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">• Survives every Archon Web UI upgrade</text>
+    </g>
+
+    <g transform="translate(364, 52)">
+      <rect width="320" height="90" rx="12" fill="#0b1220" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="1.3" />
+      <text x="16" y="26" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#fef3c7">External Policy &amp; Routing</text>
+      <text x="16" y="46" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Generates config.yaml &amp; opencode.jsonc</text>
+      <text x="16" y="64" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Enforces 0/0 cost Free catalog + Tier D:</text>
+      <text x="16" y="80" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">• External symlinks keep tool cores clean</text>
+    </g>
+
+    <g transform="translate(704, 52)">
+      <rect width="320" height="90" rx="12" fill="#0b1220" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="1.3" />
+      <text x="16" y="26" font-family="system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#fef3c7">Project Governance &amp; Docs</text>
+      <text x="16" y="46" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• AGENTS.md rules, MADR 4.0.0 ADRs, PRD</text>
+      <text x="16" y="64" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Author-segregated docs/session.md</text>
+      <text x="16" y="80" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">• Instant local graph load on container boot</text>
+    </g>
+  </g>
+
+  <!-- Vertical Sync Arrows down to Persistence Floor -->
+  <path d="M 290 368 L 290 408" fill="none" stroke="#fbbf24" stroke-width="2" marker-start="url(#sArrGold)" marker-end="url(#sArrGold)" />
+  <path d="M 830 368 L 830 408" fill="none" stroke="#38bdf8" stroke-width="2" marker-start="url(#sArrCyan)" marker-end="url(#sArrCyan)" />
+
+  <!-- BOTTOM STRATUM: Split Persistence Floor -->
+  <g transform="translate(36, 412)">
+    <rect width="510" height="128" rx="16" fill="#09111e" fill-opacity="0.92" stroke="#34d399" stroke-width="1.8" />
+    <text x="22" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#6ee7b7">Permanent Source of Truth (GitHub &amp; Snapshot)</text>
+    <text x="22" y="57" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">adamosophy/Excalidraw-rs (main) + /app/applet</text>
+    <text x="22" y="79" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">• Stores Mission Control, ADRs, Rules &amp; Factory Scripts</text>
+    <text x="22" y="99" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">• Survives container wipes &amp; multi-user sessions identically</text>
+  </g>
+
+  <g transform="translate(574, 412)">
+    <rect width="510" height="128" rx="16" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1.8" />
+    <text x="22" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#7dd3fc">Ephemeral Isolated Runtime &amp; Cache</text>
+    <text x="22" y="57" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">Staged Fast Core (&lt;10s) + Parallel Background Heavy Fetch</text>
+    <text x="22" y="79" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">• Isolates binaries, venvs, weights &amp; clones outside Git</text>
+    <text x="22" y="99" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">• Boots LadybugDB + Codebase Memory immediately on wake</text>
+  </g>
+</svg>

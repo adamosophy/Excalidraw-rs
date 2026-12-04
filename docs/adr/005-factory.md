@@ -6,7 +6,7 @@ decision-makers: owner (adamosophy@gmail.com, ayurvedicalliance@gmail.com, euras
 
 # Mission Control Software Factory, Isolated Runtime, and Live Operations
 
-![Auto-Upgrading Unpinned Software Factory Loop](../guide/images/factory-auto-upgrade.jpg)
+![Auto-Upgrading Software Factory Protected Strata](../guide/images/factory-auto-upgrade.svg)
 
 ## Context and Problem Statement
 

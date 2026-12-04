@@ -17,11 +17,20 @@ RUNTIME_DIR="/root/.factory-runtime"
 SEED_DIR="/app/applet/scripts/factory"
 CACHE_DIR="/root/.factory-cache"
 UPGRADE_STAMP_FILE="$CACHE_DIR/last-upgrade-check.ts"
-UPGRADE_TTL_SEC=3600
-UPGRADED_COMPONENTS=""
+UPGRADE_TTL_SEC=21600
+
+WORK_STATUS_DIR=$(mktemp -d /tmp/factory-rehydrate-status.XXXXXX)
+CBM_KEEPALIVE_PID=""
+cleanup_rehydrate() {
+  if [ -n "${CBM_KEEPALIVE_PID:-}" ]; then
+    kill "$CBM_KEEPALIVE_PID" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK_STATUS_DIR" >/dev/null 2>&1 || true
+}
+trap cleanup_rehydrate EXIT
 
 mark_upgraded() {
-  UPGRADED_COMPONENTS="${UPGRADED_COMPONENTS} $1"
+  printf "1\n" > "$WORK_STATUS_DIR/upgraded.$1"
 }
 
 rm -rf /app/applet/.factory-runtime
@@ -33,7 +42,8 @@ mkdir -p \
   "$RUNTIME_DIR/private" \
   "$CACHE_DIR/bin" \
   "$CACHE_DIR/archon" \
-  "$CACHE_DIR/ladybug-memory"
+  "$CACHE_DIR/ladybug-memory" \
+  "$CACHE_DIR/decision-model/julia-1-onnx"
 chmod 700 "$RUNTIME_DIR/private" || true
 
 # Sync persistent factory scripts/configs into /root/.factory-runtime
@@ -52,6 +62,9 @@ fi
 
 [ -L /root/.cache/codebase-memory-mcp ] && rm -f /root/.cache/codebase-memory-mcp
 mkdir -p /root/.config /root/.cache/factory /root/.cache/codebase-memory-mcp
+# Remove stale 0-byte staging files left behind by interrupted container resets
+find /root/.cache/codebase-memory-mcp -maxdepth 1 -name '*.stage.*' -size 0 -delete >/dev/null 2>&1 || true
+
 [ -d /root/.archon ] && [ ! -L /root/.archon ] && rm -rf /root/.archon
 [ -d /root/.config/opencode ] && [ ! -L /root/.config/opencode ] && rm -rf /root/.config/opencode
 [ -d /root/private ] && [ ! -L /root/private ] && rm -rf /root/private
@@ -110,8 +123,9 @@ else
   fi
 fi
 
-# Resolve latest unpinned upstream releases dynamically (with GITHUB_PAT auth when available)
+# Resolve latest unpinned upstream releases concurrently (~0.5s)
 UPSTREAM_META_JSON=$(python3 - <<'PY'
+from concurrent.futures import ThreadPoolExecutor
 import json, os, urllib.request
 
 token = os.environ.get("GITHUB_PAT") or os.environ.get("GH_TOKEN") or ""
@@ -123,15 +137,8 @@ def fetch_json(url):
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode())
 
-meta = {}
-for key, repo in [
-    ("archon", "coleam00/Archon"),
-    ("opencode", "anomalyco/opencode"),
-    ("codebase-memory-mcp", "DeusData/codebase-memory-mcp"),
-    ("gh", "cli/cli"),
-    ("jq", "jqlang/jq"),
-    ("uv", "astral-sh/uv"),
-]:
+def fetch_gh(item):
+    key, repo = item
     try:
         rel = fetch_json(f"https://api.github.com/repos/{repo}/releases/latest")
         tag = rel.get("tag_name") or ""
@@ -148,15 +155,33 @@ for key, repo in [
                 entry["revision"] = tag_obj.get("object", {}).get("sha", "")
             else:
                 entry["revision"] = obj.get("sha", "")
-        meta[key] = entry
+        return key, entry
     except Exception:
-        pass
+        return key, None
 
-try:
-    hf = fetch_json("https://huggingface.co/api/models/SupersonicLabs/Julia-1-ONNX")
-    meta["julia-1-onnx"] = {"sha": hf.get("sha", ""), "lastModified": hf.get("lastModified", "")}
-except Exception:
-    pass
+def fetch_hf():
+    try:
+        hf = fetch_json("https://huggingface.co/api/models/SupersonicLabs/Julia-1-ONNX")
+        return "julia-1-onnx", {"sha": hf.get("sha", ""), "lastModified": hf.get("lastModified", "")}
+    except Exception:
+        return "julia-1-onnx", None
+
+repos = [
+    ("archon", "coleam00/Archon"),
+    ("opencode", "anomalyco/opencode"),
+    ("codebase-memory-mcp", "DeusData/codebase-memory-mcp"),
+    ("gh", "cli/cli"),
+    ("jq", "jqlang/jq"),
+    ("uv", "astral-sh/uv"),
+]
+meta = {}
+with ThreadPoolExecutor(max_workers=7) as ex:
+    futs = [ex.submit(fetch_gh, r) for r in repos]
+    hf_fut = ex.submit(fetch_hf)
+    for f in futs + [hf_fut]:
+        k, v = f.result()
+        if v is not None:
+            meta[k] = v
 
 print(json.dumps(meta))
 PY
@@ -171,62 +196,136 @@ for k in sys.argv[2:]:
 print(cur if isinstance(cur, str) else "")' "$UPSTREAM_META_JSON" "$@"
 }
 
-# 1. jq (unpinned latest)
-JQ_LATEST_TAG=$(meta_field jq tag)
-JQ_CUR=$(jq --version 2>/dev/null || true)
-NEED_JQ=0
-if ! command -v jq >/dev/null 2>&1; then
-  NEED_JQ=1
-elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$JQ_LATEST_TAG" ] && [ "$JQ_CUR" != "$JQ_LATEST_TAG" ]; then
-  NEED_JQ=1
-fi
-if [ "$NEED_JQ" = "1" ]; then
-  JQ_URL=$(meta_field jq assets jq-linux-amd64)
-  [ -z "$JQ_URL" ] && [ -n "$JQ_LATEST_TAG" ] && JQ_URL="https://github.com/jqlang/jq/releases/download/${JQ_LATEST_TAG}/jq-linux-amd64"
-  if [ -n "$JQ_URL" ] && curl -fsSL -o "$CACHE_DIR/bin/jq.tmp" "$JQ_URL"; then
-    chmod 0755 "$CACHE_DIR/bin/jq.tmp"
-    mv -f "$CACHE_DIR/bin/jq.tmp" "$CACHE_DIR/bin/jq"
-    ln -sf "$CACHE_DIR/bin/jq" /usr/local/bin/jq
-    mark_upgraded "jq"
-  else
-    rm -f "$CACHE_DIR/bin/jq.tmp"
-  fi
-fi
+# ==============================================================================
+# PHASE 1: Core Lightweight CLIs + Primary Repo + LadybugDB Memory (Parallel)
+# Goal: Bring LadybugDB (:3177), codebase-memory, and Excalidraw-rs live fast.
+# ==============================================================================
 
-# 2. GitHub CLI gh (unpinned latest + checksum verification)
-GH_LATEST_TAG=$(meta_field gh tag)
-GH_CUR=$(gh --version 2>/dev/null | head -n 1 || true)
-NEED_GH=0
-if ! command -v gh >/dev/null 2>&1; then
-  NEED_GH=1
-elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$GH_LATEST_TAG" ]; then
-  case "$GH_CUR" in
-    *"${GH_LATEST_TAG#v}"*) NEED_GH=0 ;;
-    *) NEED_GH=1 ;;
-  esac
-fi
-if [ "$NEED_GH" = "1" ] && [ -n "$GH_LATEST_TAG" ]; then
-  GH_VER="${GH_LATEST_TAG#v}"
-  TMP_GH=$(mktemp -d)
-  if curl -fsSL -o "$TMP_GH/checksums.txt" "https://github.com/cli/cli/releases/download/${GH_LATEST_TAG}/gh_${GH_VER}_checksums.txt" && \
-     curl -fsSL -o "$TMP_GH/gh.tar.gz" "https://github.com/cli/cli/releases/download/${GH_LATEST_TAG}/gh_${GH_VER}_linux_amd64.tar.gz"; then
-    EXPECTED=$(grep "gh_${GH_VER}_linux_amd64.tar.gz$" "$TMP_GH/checksums.txt" | awk '{print $1}')
-    ACTUAL=$(sha256sum "$TMP_GH/gh.tar.gz" | awk '{print $1}')
-    if [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ]; then
-      tar -xzf "$TMP_GH/gh.tar.gz" -C "$TMP_GH"
-      GH_BIN=$(find "$TMP_GH" -type f -name "gh" | head -n 1 || true)
-      if [ -n "$GH_BIN" ]; then
-        cp "$GH_BIN" "$CACHE_DIR/bin/gh.tmp"
-        chmod 0755 "$CACHE_DIR/bin/gh.tmp"
-        mv -f "$CACHE_DIR/bin/gh.tmp" "$CACHE_DIR/bin/gh"
-        ln -sf "$CACHE_DIR/bin/gh" /usr/local/bin/gh
-        [ -e /usr/bin/gh ] || ln -sf "$CACHE_DIR/bin/gh" /usr/bin/gh
-        mark_upgraded "gh"
-      fi
+# 1a. jq
+(
+  JQ_LATEST_TAG=$(meta_field jq tag)
+  JQ_CUR=$(jq --version 2>/dev/null || true)
+  NEED_JQ=0
+  if ! command -v jq >/dev/null 2>&1; then
+    NEED_JQ=1
+  elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$JQ_LATEST_TAG" ] && [ "$JQ_CUR" != "$JQ_LATEST_TAG" ]; then
+    NEED_JQ=1
+  fi
+  if [ "$NEED_JQ" = "1" ]; then
+    JQ_URL=$(meta_field jq assets jq-linux-amd64)
+    [ -z "$JQ_URL" ] && [ -n "$JQ_LATEST_TAG" ] && JQ_URL="https://github.com/jqlang/jq/releases/download/${JQ_LATEST_TAG}/jq-linux-amd64"
+    if [ -n "$JQ_URL" ] && curl -fsSL --retry 3 --retry-delay 1 -o "$CACHE_DIR/bin/jq.tmp" "$JQ_URL"; then
+      chmod 0755 "$CACHE_DIR/bin/jq.tmp"
+      mv -f "$CACHE_DIR/bin/jq.tmp" "$CACHE_DIR/bin/jq"
+      ln -sf "$CACHE_DIR/bin/jq" /usr/local/bin/jq
+      mark_upgraded "jq"
+    else
+      rm -f "$CACHE_DIR/bin/jq.tmp"
     fi
   fi
-  rm -rf "$TMP_GH"
-fi
+) &
+PID_JQ=$!
+
+# 1b. GitHub CLI (gh)
+(
+  GH_LATEST_TAG=$(meta_field gh tag)
+  GH_CUR=$(gh --version 2>/dev/null | head -n 1 || true)
+  NEED_GH=0
+  if ! command -v gh >/dev/null 2>&1; then
+    NEED_GH=1
+  elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$GH_LATEST_TAG" ]; then
+    case "$GH_CUR" in
+      *"${GH_LATEST_TAG#v}"*) NEED_GH=0 ;;
+      *) NEED_GH=1 ;;
+    esac
+  fi
+  if [ "$NEED_GH" = "1" ] && [ -n "$GH_LATEST_TAG" ]; then
+    GH_VER="${GH_LATEST_TAG#v}"
+    TMP_GH=$(mktemp -d)
+    if curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_GH/checksums.txt" "https://github.com/cli/cli/releases/download/${GH_LATEST_TAG}/gh_${GH_VER}_checksums.txt" && \
+       curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_GH/gh.tar.gz" "https://github.com/cli/cli/releases/download/${GH_LATEST_TAG}/gh_${GH_VER}_linux_amd64.tar.gz"; then
+      EXPECTED=$(grep "gh_${GH_VER}_linux_amd64.tar.gz$" "$TMP_GH/checksums.txt" | awk '{print $1}')
+      ACTUAL=$(sha256sum "$TMP_GH/gh.tar.gz" | awk '{print $1}')
+      if [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ]; then
+        tar -xzf "$TMP_GH/gh.tar.gz" -C "$TMP_GH"
+        GH_BIN=$(find "$TMP_GH" -type f -name "gh" | head -n 1 || true)
+        if [ -n "$GH_BIN" ]; then
+          cp "$GH_BIN" "$CACHE_DIR/bin/gh.tmp"
+          chmod 0755 "$CACHE_DIR/bin/gh.tmp"
+          mv -f "$CACHE_DIR/bin/gh.tmp" "$CACHE_DIR/bin/gh"
+          ln -sf "$CACHE_DIR/bin/gh" /usr/local/bin/gh
+          [ -e /usr/bin/gh ] || ln -sf "$CACHE_DIR/bin/gh" /usr/bin/gh
+          mark_upgraded "gh"
+        fi
+      fi
+    fi
+    rm -rf "$TMP_GH"
+  fi
+) &
+PID_GH=$!
+
+# 1c. uv
+(
+  UV_LATEST_TAG=$(meta_field uv tag)
+  UV_CUR=$(uv --version 2>/dev/null || true)
+  NEED_UV=0
+  if [ ! -x "$CACHE_DIR/bin/uv" ] && ! command -v uv >/dev/null 2>&1; then
+    NEED_UV=1
+  elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$UV_LATEST_TAG" ]; then
+    case "$UV_CUR" in
+      *"${UV_LATEST_TAG#v}"*) NEED_UV=0 ;;
+      *) NEED_UV=1 ;;
+    esac
+  fi
+  if [ "$NEED_UV" = "1" ]; then
+    if curl -LsSf --retry 3 --retry-delay 1 https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$CACHE_DIR/bin" sh >/dev/null 2>&1; then
+      mark_upgraded "uv"
+    fi
+  fi
+  [ -x "$CACHE_DIR/bin/uv" ] && ln -sf "$CACHE_DIR/bin/uv" /usr/local/bin/uv
+) &
+PID_UV=$!
+
+# 1d. codebase-memory-mcp
+(
+  CBM_LATEST_TAG=$(meta_field codebase-memory-mcp tag)
+  CBM_CUR=$(/usr/local/bin/codebase-memory-mcp --version 2>/dev/null || true)
+  NEED_CBM=0
+  if ! /usr/local/bin/codebase-memory-mcp --version >/dev/null 2>&1; then
+    NEED_CBM=1
+  elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$CBM_LATEST_TAG" ]; then
+    case "$CBM_CUR" in
+      *"${CBM_LATEST_TAG#v}"*) NEED_CBM=0 ;;
+      *) NEED_CBM=1 ;;
+    esac
+  fi
+  if [ "$NEED_CBM" = "1" ] && [ -n "$CBM_LATEST_TAG" ]; then
+    TMP_CBM=$(mktemp -d)
+    if curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_CBM/checksums.txt" "https://github.com/DeusData/codebase-memory-mcp/releases/download/${CBM_LATEST_TAG}/checksums.txt" && \
+       curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_CBM/cbm.tar.gz" "https://github.com/DeusData/codebase-memory-mcp/releases/download/${CBM_LATEST_TAG}/codebase-memory-mcp-linux-amd64-portable.tar.gz"; then
+      EXPECTED=$(grep "codebase-memory-mcp-linux-amd64-portable.tar.gz$" "$TMP_CBM/checksums.txt" | awk '{print $1}')
+      ACTUAL=$(sha256sum "$TMP_CBM/cbm.tar.gz" | awk '{print $1}')
+      if [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ]; then
+        tar -xzf "$TMP_CBM/cbm.tar.gz" -C "$TMP_CBM"
+        BIN=$(find "$TMP_CBM" -maxdepth 2 -type f -name "codebase-memory-mcp*" | head -n 1)
+        if [ -n "$BIN" ]; then
+          cp "$BIN" /usr/local/bin/codebase-memory-mcp.tmp
+          chmod 0755 /usr/local/bin/codebase-memory-mcp.tmp
+          mv -f /usr/local/bin/codebase-memory-mcp.tmp /usr/local/bin/codebase-memory-mcp
+          /usr/local/bin/codebase-memory-mcp config set ui_enabled false >/dev/null 2>&1 || true
+          mark_upgraded "codebase-memory-mcp"
+        fi
+      fi
+    fi
+    rm -rf "$TMP_CBM"
+  fi
+) &
+PID_CBM=$!
+
+wait "$PID_JQ" "$PID_GH" "$PID_UV" "$PID_CBM" || true
+
+[ -x "$CACHE_DIR/bin/uv" ] && ln -sf "$CACHE_DIR/bin/uv" /usr/local/bin/uv
+UV_BIN=$(command -v uv || echo "$CACHE_DIR/bin/uv")
 
 if command -v gh >/dev/null 2>&1 && [ -n "${GITHUB_PAT:-}" ]; then
   if ! gh auth status >/dev/null 2>&1; then
@@ -235,98 +334,13 @@ if command -v gh >/dev/null 2>&1 && [ -n "${GITHUB_PAT:-}" ]; then
   gh auth setup-git >/dev/null 2>&1 || true
 fi
 
-# 3. uv (unpinned latest)
-UV_LATEST_TAG=$(meta_field uv tag)
-UV_CUR=$(uv --version 2>/dev/null || true)
-NEED_UV=0
-if [ ! -x "$CACHE_DIR/bin/uv" ] && ! command -v uv >/dev/null 2>&1; then
-  NEED_UV=1
-elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$UV_LATEST_TAG" ]; then
-  case "$UV_CUR" in
-    *"${UV_LATEST_TAG#v}"*) NEED_UV=0 ;;
-    *) NEED_UV=1 ;;
-  esac
-fi
-if [ "$NEED_UV" = "1" ]; then
-  if curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$CACHE_DIR/bin" sh >/dev/null 2>&1; then
-    mark_upgraded "uv"
-  fi
-fi
-[ -x "$CACHE_DIR/bin/uv" ] && ln -sf "$CACHE_DIR/bin/uv" /usr/local/bin/uv
-UV_BIN=$(command -v uv || echo "$CACHE_DIR/bin/uv")
-
-# 4. OpenCode v2.x+ (unpinned latest v2+ release verified by SHA256SUMS — NEVER v1.x)
-OC_LATEST_TAG=$(meta_field opencode tag)
-OC_LATEST_VER="${OC_LATEST_TAG#v}"
-OC_ACTUAL=$("$CACHE_DIR/bin/opencode" --version 2>/dev/null || opencode --version 2>/dev/null || true)
-NEED_OC=0
-if [ ! -x "$CACHE_DIR/bin/opencode" ]; then
-  NEED_OC=1
-elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$OC_LATEST_VER" ]; then
-  case "$OC_LATEST_TAG" in
-    v[2-9].*|v[1-9][0-9].*)
-      case "$OC_ACTUAL" in
-        *"$OC_LATEST_VER"*) NEED_OC=0 ;;
-        *) NEED_OC=1 ;;
-      esac
-      ;;
-  esac
-fi
-if [ "$NEED_OC" = "1" ] && [ -n "$OC_LATEST_TAG" ]; then
-  TMP_OC=$(mktemp -d)
-  if curl -fsSL -o "$TMP_OC/SHA256SUMS" "https://github.com/anomalyco/opencode/releases/download/${OC_LATEST_TAG}/SHA256SUMS" && \
-     curl -fsSL -o "$TMP_OC/opencode.tar.gz" "https://github.com/anomalyco/opencode/releases/download/${OC_LATEST_TAG}/opencode-linux-x64.tar.gz"; then
-    EXPECTED=$(grep -E "opencode-linux-x64\.tar\.gz$" "$TMP_OC/SHA256SUMS" | awk '{print $1}' | head -n 1)
-    ACTUAL=$(sha256sum "$TMP_OC/opencode.tar.gz" | awk '{print $1}')
-    if [ -n "$EXPECTED" ] && [ "$ACTUAL" = "$EXPECTED" ]; then
-      tar -xzf "$TMP_OC/opencode.tar.gz" -C "$TMP_OC"
-      BIN=$(find "$TMP_OC" -maxdepth 2 -type f -name "opencode" | head -n 1)
-      if [ -n "$BIN" ]; then
-        cp "$BIN" "$CACHE_DIR/bin/opencode.tmp"
-        chmod 0755 "$CACHE_DIR/bin/opencode.tmp"
-        mv -f "$CACHE_DIR/bin/opencode.tmp" "$CACHE_DIR/bin/opencode"
-        mark_upgraded "opencode"
-      fi
-    fi
-  fi
-  rm -rf "$TMP_OC"
-fi
-[ -x "$CACHE_DIR/bin/opencode" ] && ln -sf "$CACHE_DIR/bin/opencode" /usr/local/bin/opencode
-
-# 5. codebase-memory-mcp (unpinned latest portable glibc release verified by checksums.txt)
-CBM_LATEST_TAG=$(meta_field codebase-memory-mcp tag)
-CBM_CUR=$(/usr/local/bin/codebase-memory-mcp --version 2>/dev/null || true)
-NEED_CBM=0
-if ! /usr/local/bin/codebase-memory-mcp --version >/dev/null 2>&1; then
-  NEED_CBM=1
-elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$CBM_LATEST_TAG" ]; then
-  case "$CBM_CUR" in
-    *"${CBM_LATEST_TAG#v}"*) NEED_CBM=0 ;;
-    *) NEED_CBM=1 ;;
-  esac
-fi
-if [ "$NEED_CBM" = "1" ] && [ -n "$CBM_LATEST_TAG" ]; then
-  TMP_CBM=$(mktemp -d)
-  if curl -fsSL -o "$TMP_CBM/checksums.txt" "https://github.com/DeusData/codebase-memory-mcp/releases/download/${CBM_LATEST_TAG}/checksums.txt" && \
-     curl -fsSL -o "$TMP_CBM/cbm.tar.gz" "https://github.com/DeusData/codebase-memory-mcp/releases/download/${CBM_LATEST_TAG}/codebase-memory-mcp-linux-amd64-portable.tar.gz"; then
-    EXPECTED=$(grep "codebase-memory-mcp-linux-amd64-portable.tar.gz$" "$TMP_CBM/checksums.txt" | awk '{print $1}')
-    ACTUAL=$(sha256sum "$TMP_CBM/cbm.tar.gz" | awk '{print $1}')
-    if [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ]; then
-      tar -xzf "$TMP_CBM/cbm.tar.gz" -C "$TMP_CBM"
-      BIN=$(find "$TMP_CBM" -maxdepth 2 -type f -name "codebase-memory-mcp*" | head -n 1)
-      if [ -n "$BIN" ]; then
-        cp "$BIN" /usr/local/bin/codebase-memory-mcp.tmp
-        chmod 0755 /usr/local/bin/codebase-memory-mcp.tmp
-        mv -f /usr/local/bin/codebase-memory-mcp.tmp /usr/local/bin/codebase-memory-mcp
-        /usr/local/bin/codebase-memory-mcp config set ui_enabled false >/dev/null 2>&1 || true
-        mark_upgraded "codebase-memory-mcp"
-      fi
-    fi
-  fi
-  rm -rf "$TMP_CBM"
+# Hold a lightweight codebase-memory-mcp stdio session open across Phases 1-2 so
+# --cbm-daemon-internal never disconnects & restarts mid-indexing.
+if [ -x /usr/local/bin/codebase-memory-mcp ]; then
+  tail -f /dev/null | /usr/local/bin/codebase-memory-mcp >/dev/null 2>&1 &
+  CBM_KEEPALIVE_PID=$!
 fi
 
-# 6. Archon Orchestrator + Web UI (unpinned latest release, verified archon-web.tar.gz)
 ARCHON_LATEST_TAG=$(meta_field archon tag)
 ARCHON_LATEST_REV=$(meta_field archon revision)
 ARCHON_CUR_JSON="$CACHE_DIR/archon/current.json"
@@ -340,44 +354,163 @@ if [ -z "$TARGET_ARCHON_TAG" ] && [ -f "$ARCHON_CUR_JSON" ]; then
   TARGET_ARCHON_TAG=$(python3 -c "import json; print(json.load(open('$ARCHON_CUR_JSON')).get('tag',''))" 2>/dev/null || true)
 fi
 
-if [ -n "$TARGET_ARCHON_REV" ] && [ -n "$TARGET_ARCHON_TAG" ]; then
-  ARCHON_DIR="$CACHE_DIR/archon/$TARGET_ARCHON_REV"
-  WEB_DIST="$ARCHON_DIR/packages/web/dist"
-  if [ ! -d "$ARCHON_DIR/.git" ]; then
-    git clone --filter=blob:none https://github.com/coleam00/Archon.git "$ARCHON_DIR" >/dev/null 2>&1 || true
-    git -C "$ARCHON_DIR" checkout "$TARGET_ARCHON_REV" >/dev/null 2>&1 || true
+# Prepare Excalidraw-rs + LadybugDB venv IN PARALLEL so LadybugDB starts immediately
+(
+  if [ ! -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
+    rm -rf "$RUNTIME_DIR/Excalidraw-rs.tmp"
+    if git clone --depth 50 https://github.com/adamosophy/Excalidraw-rs.git "$RUNTIME_DIR/Excalidraw-rs.tmp" >/dev/null 2>&1; then
+      [ -f "$RUNTIME_DIR/Excalidraw-rs/session.md" ] && cp "$RUNTIME_DIR/Excalidraw-rs/session.md" "$RUNTIME_DIR/Excalidraw-rs.tmp/session.md"
+      rm -rf "$RUNTIME_DIR/Excalidraw-rs"
+      mv "$RUNTIME_DIR/Excalidraw-rs.tmp" "$RUNTIME_DIR/Excalidraw-rs"
+    else
+      rm -rf "$RUNTIME_DIR/Excalidraw-rs.tmp"
+    fi
   fi
-  if [ -d "$ARCHON_DIR" ] && [ ! -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ]; then
-    (cd "$ARCHON_DIR" && (/usr/local/bin/bun install --frozen-lockfile >/dev/null 2>&1 || /usr/local/bin/bun install >/dev/null 2>&1 || true))
+
+  if [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
+    if [ -n "$(git -C "$RUNTIME_DIR/Excalidraw-rs" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
+      git -C "$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
+    fi
+    if [ -f "/app/applet/docs/session.md" ]; then
+      mkdir -p "$RUNTIME_DIR/Excalidraw-rs/docs"
+      cp -f "/app/applet/docs/session.md" "$RUNTIME_DIR/Excalidraw-rs/docs/session.md"
+    fi
+    git -C "$RUNTIME_DIR/Excalidraw-rs" config user.name "adamosophy" || true
+    git -C "$RUNTIME_DIR/Excalidraw-rs" config user.email "eurasiansonline@gmail.com" || true
+    if [ -n "${TARGET_ARCHON_REV:-}" ]; then
+      mkdir -p "$RUNTIME_DIR/Excalidraw-rs/.factory"
+      cat > "$RUNTIME_DIR/Excalidraw-rs/.factory/consumer.json" <<JSON
+{
+  "revision": "$TARGET_ARCHON_REV",
+  "source": "$CACHE_DIR/archon/$TARGET_ARCHON_REV",
+  "bun": "/usr/local/bin/bun"
+}
+JSON
+    fi
   fi
-  if [ -d "$ARCHON_DIR" ] && [ ! -f "$WEB_DIST/index.html" ]; then
-    TMP_WEB=$(mktemp -d)
-    if curl -fsSL -o "$TMP_WEB/checksums.txt" "https://github.com/coleam00/Archon/releases/download/${TARGET_ARCHON_TAG}/checksums.txt" && \
-       curl -fsSL -o "$TMP_WEB/archon-web.tar.gz" "https://github.com/coleam00/Archon/releases/download/${TARGET_ARCHON_TAG}/archon-web.tar.gz"; then
-      EXPECTED=$(grep "archon-web.tar.gz$" "$TMP_WEB/checksums.txt" | awk '{print $1}')
-      ACTUAL=$(sha256sum "$TMP_WEB/archon-web.tar.gz" | awk '{print $1}')
-      if [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ]; then
-        mkdir -p "$WEB_DIST"
-        tar -xzf "$TMP_WEB/archon-web.tar.gz" -C "$TMP_WEB"
-        if [ -f "$TMP_WEB/index.html" ]; then
-          cp -a "$TMP_WEB"/. "$WEB_DIST/"
-          rm -f "$WEB_DIST/checksums.txt" "$WEB_DIST/archon-web.tar.gz"
-        elif [ -d "$TMP_WEB/dist" ] && [ -f "$TMP_WEB/dist/index.html" ]; then
-          cp -a "$TMP_WEB/dist"/. "$WEB_DIST/"
-        else
-          INDEX_DIR=$(dirname "$(find "$TMP_WEB" -name "index.html" | head -n 1 || true)")
-          [ -d "$INDEX_DIR" ] && cp -a "$INDEX_DIR"/. "$WEB_DIST/"
+  ln -sfn "$RUNTIME_DIR/Excalidraw-rs" /root/Excalidraw-rs
+) &
+PID_REPO=$!
+
+(
+  if [ -x "$UV_BIN" ]; then
+    LB_CREATED=0
+    if [ ! -x "$CACHE_DIR/ladybug-venv/bin/python" ]; then
+      "$UV_BIN" venv "$CACHE_DIR/ladybug-venv" --python python3 >/dev/null 2>&1 || true
+      LB_CREATED=1
+    fi
+    if [ "$LB_CREATED" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
+      LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'))" 2>/dev/null || true)
+      "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn >/dev/null 2>&1 || true
+      LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'))" 2>/dev/null || true)
+      [ "$LB_BEFORE" != "$LB_AFTER" ] && mark_upgraded "ladybug mcp-sdk"
+    fi
+  fi
+) &
+PID_LBVENV=$!
+
+wait "$PID_REPO" "$PID_LBVENV" || true
+
+# Synchronize LadybugDB + index Excalidraw-rs immediately before heavy Phase 2 downloads
+if [ -x "$CACHE_DIR/ladybug-venv/bin/python" ] && [ -f "$RUNTIME_DIR/bin/sync_ladybug_memory.py" ]; then
+  if [ ! -f "$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" ] || [ -f "$WORK_STATUS_DIR/upgraded.ladybug mcp-sdk" ]; then
+    "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" >/dev/null 2>&1 || true
+  fi
+fi
+
+if [ -x /usr/local/bin/codebase-memory-mcp ] && [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
+  if [ ! -s "/root/.cache/codebase-memory-mcp/root-.factory-runtime-Excalidraw-rs.db" ] || [ -f "$WORK_STATUS_DIR/upgraded.codebase-memory-mcp" ]; then
+    /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path "$RUNTIME_DIR/Excalidraw-rs" >/dev/null 2>&1 || true
+  fi
+fi
+
+# ==============================================================================
+# PHASE 2: Heavy Downloads & Runtimes All Concurrently
+# OpenCode v2.x+, Archon, excalidraw-upstream + AST index, Julia-1-ONNX (12-conn range)
+# ==============================================================================
+
+# 2a. OpenCode v2.x+
+(
+  OC_LATEST_TAG=$(meta_field opencode tag)
+  OC_LATEST_VER="${OC_LATEST_TAG#v}"
+  OC_ACTUAL=$("$CACHE_DIR/bin/opencode" --version 2>/dev/null || opencode --version 2>/dev/null || true)
+  NEED_OC=0
+  if [ ! -x "$CACHE_DIR/bin/opencode" ]; then
+    NEED_OC=1
+  elif [ "$CHECK_UPDATES" = "1" ] && [ -n "$OC_LATEST_VER" ]; then
+    case "$OC_LATEST_TAG" in
+      v[2-9].*|v[1-9][0-9].*)
+        case "$OC_ACTUAL" in
+          *"$OC_LATEST_VER"*) NEED_OC=0 ;;
+          *) NEED_OC=1 ;;
+        esac
+        ;;
+    esac
+  fi
+  if [ "$NEED_OC" = "1" ] && [ -n "$OC_LATEST_TAG" ]; then
+    TMP_OC=$(mktemp -d)
+    if curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_OC/SHA256SUMS" "https://github.com/anomalyco/opencode/releases/download/${OC_LATEST_TAG}/SHA256SUMS" && \
+       curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_OC/opencode.tar.gz" "https://github.com/anomalyco/opencode/releases/download/${OC_LATEST_TAG}/opencode-linux-x64.tar.gz"; then
+      EXPECTED=$(grep -E "opencode-linux-x64\.tar\.gz$" "$TMP_OC/SHA256SUMS" | awk '{print $1}' | head -n 1)
+      ACTUAL=$(sha256sum "$TMP_OC/opencode.tar.gz" | awk '{print $1}')
+      if [ -n "$EXPECTED" ] && [ "$ACTUAL" = "$EXPECTED" ]; then
+        tar -xzf "$TMP_OC/opencode.tar.gz" -C "$TMP_OC"
+        BIN=$(find "$TMP_OC" -maxdepth 2 -type f -name "opencode" | head -n 1)
+        if [ -n "$BIN" ]; then
+          cp "$BIN" "$CACHE_DIR/bin/opencode.tmp"
+          chmod 0755 "$CACHE_DIR/bin/opencode.tmp"
+          mv -f "$CACHE_DIR/bin/opencode.tmp" "$CACHE_DIR/bin/opencode"
+          mark_upgraded "opencode"
         fi
       fi
     fi
-    rm -rf "$TMP_WEB"
+    rm -rf "$TMP_OC"
   fi
-  if [ -d "$ARCHON_DIR/.git" ] && [ -f "$WEB_DIST/index.html" ]; then
-    ln -sfn "$ARCHON_DIR" "$CACHE_DIR/archon/current"
-    if [ "$ARCHON_CURRENT_REV" != "$TARGET_ARCHON_REV" ]; then
-      mark_upgraded "archon"
+  [ -x "$CACHE_DIR/bin/opencode" ] && ln -sf "$CACHE_DIR/bin/opencode" /usr/local/bin/opencode
+) &
+PID_OC=$!
+
+# 2b. Archon Orchestrator + Web UI
+(
+  if [ -n "$TARGET_ARCHON_REV" ] && [ -n "$TARGET_ARCHON_TAG" ]; then
+    ARCHON_DIR="$CACHE_DIR/archon/$TARGET_ARCHON_REV"
+    WEB_DIST="$ARCHON_DIR/packages/web/dist"
+    if [ ! -d "$ARCHON_DIR/.git" ]; then
+      git clone --filter=blob:none --depth 1 --branch "$TARGET_ARCHON_TAG" https://github.com/coleam00/Archon.git "$ARCHON_DIR" >/dev/null 2>&1 || \
+        git clone --filter=blob:none https://github.com/coleam00/Archon.git "$ARCHON_DIR" >/dev/null 2>&1 || true
+      git -C "$ARCHON_DIR" checkout "$TARGET_ARCHON_REV" >/dev/null 2>&1 || true
     fi
-    python3 - <<PY
+    if [ -d "$ARCHON_DIR" ] && [ ! -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ]; then
+      (cd "$ARCHON_DIR" && (/usr/local/bin/bun install --frozen-lockfile >/dev/null 2>&1 || /usr/local/bin/bun install >/dev/null 2>&1 || true))
+    fi
+    if [ -d "$ARCHON_DIR" ] && [ ! -f "$WEB_DIST/index.html" ]; then
+      TMP_WEB=$(mktemp -d)
+      if curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_WEB/checksums.txt" "https://github.com/coleam00/Archon/releases/download/${TARGET_ARCHON_TAG}/checksums.txt" && \
+         curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_WEB/archon-web.tar.gz" "https://github.com/coleam00/Archon/releases/download/${TARGET_ARCHON_TAG}/archon-web.tar.gz"; then
+        EXPECTED=$(grep "archon-web.tar.gz$" "$TMP_WEB/checksums.txt" | awk '{print $1}')
+        ACTUAL=$(sha256sum "$TMP_WEB/archon-web.tar.gz" | awk '{print $1}')
+        if [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ]; then
+          mkdir -p "$WEB_DIST"
+          tar -xzf "$TMP_WEB/archon-web.tar.gz" -C "$TMP_WEB"
+          if [ -f "$TMP_WEB/index.html" ]; then
+            cp -a "$TMP_WEB"/. "$WEB_DIST/"
+            rm -f "$WEB_DIST/checksums.txt" "$WEB_DIST/archon-web.tar.gz"
+          elif [ -d "$TMP_WEB/dist" ] && [ -f "$TMP_WEB/dist/index.html" ]; then
+            cp -a "$TMP_WEB/dist"/. "$WEB_DIST/"
+          else
+            INDEX_DIR=$(dirname "$(find "$TMP_WEB" -name "index.html" | head -n 1 || true)")
+            [ -d "$INDEX_DIR" ] && cp -a "$INDEX_DIR"/. "$WEB_DIST/"
+          fi
+        fi
+      fi
+      rm -rf "$TMP_WEB"
+    fi
+    if [ -d "$ARCHON_DIR/.git" ] && [ -f "$WEB_DIST/index.html" ]; then
+      ln -sfn "$ARCHON_DIR" "$CACHE_DIR/archon/current"
+      if [ "$ARCHON_CURRENT_REV" != "$TARGET_ARCHON_REV" ]; then
+        mark_upgraded "archon"
+      fi
+      python3 - <<PY
 import datetime, json
 payload = {
     "tag": "$TARGET_ARCHON_TAG",
@@ -389,119 +522,147 @@ payload = {
 with open("$ARCHON_CUR_JSON", "w", encoding="utf-8") as f:
     json.dump(payload, f, indent=2)
 PY
-  fi
-fi
-
-# Ensure Excalidraw-rs is cloned into /root/.factory-runtime (never /app/applet)
-if [ ! -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
-  rm -rf "$RUNTIME_DIR/Excalidraw-rs.tmp"
-  if git clone https://github.com/adamosophy/Excalidraw-rs.git "$RUNTIME_DIR/Excalidraw-rs.tmp" >/dev/null 2>&1; then
-    [ -f "$RUNTIME_DIR/Excalidraw-rs/session.md" ] && cp "$RUNTIME_DIR/Excalidraw-rs/session.md" "$RUNTIME_DIR/Excalidraw-rs.tmp/session.md"
-    rm -rf "$RUNTIME_DIR/Excalidraw-rs"
-    mv "$RUNTIME_DIR/Excalidraw-rs.tmp" "$RUNTIME_DIR/Excalidraw-rs"
-  else
-    rm -rf "$RUNTIME_DIR/Excalidraw-rs.tmp"
-  fi
-fi
-
-if [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
-  if [ -n "$(git -C "$RUNTIME_DIR/Excalidraw-rs" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
-    git -C "$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
-  fi
-  if [ -f "/app/applet/docs/session.md" ]; then
-    mkdir -p "$RUNTIME_DIR/Excalidraw-rs/docs"
-    cp -f "/app/applet/docs/session.md" "$RUNTIME_DIR/Excalidraw-rs/docs/session.md"
-  fi
-  git -C "$RUNTIME_DIR/Excalidraw-rs" config user.name "adamosophy" || true
-  git -C "$RUNTIME_DIR/Excalidraw-rs" config user.email "adamosophy@users.noreply.github.com" || true
-  if [ -n "${TARGET_ARCHON_REV:-}" ]; then
-    mkdir -p "$RUNTIME_DIR/Excalidraw-rs/.factory"
-    cat > "$RUNTIME_DIR/Excalidraw-rs/.factory/consumer.json" <<JSON
-{
-  "revision": "$TARGET_ARCHON_REV",
-  "source": "$CACHE_DIR/archon/$TARGET_ARCHON_REV",
-  "bun": "/usr/local/bin/bun"
-}
-JSON
-  fi
-fi
-ln -sfn "$RUNTIME_DIR/Excalidraw-rs" /root/Excalidraw-rs
-
-if [ ! -d "$CACHE_DIR/excalidraw-upstream/.git" ]; then
-  git clone --depth 1 https://github.com/excalidraw/excalidraw.git "$CACHE_DIR/excalidraw-upstream" >/dev/null 2>&1 || true
-fi
-[ -d "$CACHE_DIR/excalidraw-upstream" ] && ln -sfn "$CACHE_DIR/excalidraw-upstream" /root/excalidraw-upstream
-
-# 7. Unpinned Python LadybugDB + MCP SDK environment
-if [ -x "$UV_BIN" ]; then
-  LB_CREATED=0
-  if [ ! -x "$CACHE_DIR/ladybug-venv/bin/python" ]; then
-    "$UV_BIN" venv "$CACHE_DIR/ladybug-venv" --python python3 >/dev/null 2>&1 || true
-    LB_CREATED=1
-  fi
-  if [ "$LB_CREATED" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
-    LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'))" 2>/dev/null || true)
-    "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn >/dev/null 2>&1 || true
-    LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'))" 2>/dev/null || true)
-    [ "$LB_BEFORE" != "$LB_AFTER" ] && mark_upgraded "ladybug mcp-sdk"
-  fi
-fi
-
-# 8. Unpinned Decision Model runtime + latest Julia-1-ONNX weights
-DECISION_MODEL_DIR="$CACHE_DIR/decision-model/julia-1-onnx"
-mkdir -p "$DECISION_MODEL_DIR"
-if [ -x "$UV_BIN" ]; then
-  DEC_CREATED=0
-  if [ ! -x "$CACHE_DIR/decision-venv/bin/python" ]; then
-    "$UV_BIN" venv "$CACHE_DIR/decision-venv" --python python3 >/dev/null 2>&1 || true
-    DEC_CREATED=1
-  fi
-  if [ "$DEC_CREATED" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
-    DEC_BEFORE=$("$CACHE_DIR/decision-venv/bin/python" -c "import importlib.metadata as m; print(m.version('onnxruntime'), m.version('mcp'), m.version('numpy'))" 2>/dev/null || true)
-    "$UV_BIN" pip install --python "$CACHE_DIR/decision-venv/bin/python" --upgrade onnxruntime tokenizers numpy mcp starlette uvicorn >/dev/null 2>&1 || true
-    DEC_AFTER=$("$CACHE_DIR/decision-venv/bin/python" -c "import importlib.metadata as m; print(m.version('onnxruntime'), m.version('mcp'), m.version('numpy'))" 2>/dev/null || true)
-    [ "$DEC_BEFORE" != "$DEC_AFTER" ] && mark_upgraded "decision-venv"
-  fi
-fi
-
-JULIA_UPSTREAM_SHA=$(meta_field julia-1-onnx sha)
-JULIA_LOCAL_SHA=$(cat "$DECISION_MODEL_DIR/.upstream-sha" 2>/dev/null || true)
-NEED_JULIA=0
-for f in tokenizer.json tokenizer_config.json model.onnx model.onnx.data; do
-  [ ! -s "$DECISION_MODEL_DIR/$f" ] && NEED_JULIA=1
-done
-if [ "$CHECK_UPDATES" = "1" ] && [ -n "$JULIA_UPSTREAM_SHA" ] && [ "$JULIA_UPSTREAM_SHA" != "$JULIA_LOCAL_SHA" ]; then
-  NEED_JULIA=1
-fi
-if [ "$NEED_JULIA" = "1" ]; then
-  ALL_OK=1
-  for f in tokenizer.json tokenizer_config.json model.onnx model.onnx.data; do
-    TMP_F="$DECISION_MODEL_DIR/${f}.tmp"
-    if curl -fsSL -o "$TMP_F" "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/resolve/main/${f}"; then
-      mv -f "$TMP_F" "$DECISION_MODEL_DIR/$f"
-    else
-      rm -f "$TMP_F"
-      ALL_OK=0
     fi
+  fi
+) &
+PID_ARCHON=$!
+
+# 2c. Upstream Excalidraw shallow checkout + full AST index
+(
+  if [ ! -d "$CACHE_DIR/excalidraw-upstream/.git" ]; then
+    git clone --depth 1 --filter=blob:none https://github.com/excalidraw/excalidraw.git "$CACHE_DIR/excalidraw-upstream" >/dev/null 2>&1 || true
+  fi
+  [ -d "$CACHE_DIR/excalidraw-upstream" ] && ln -sfn "$CACHE_DIR/excalidraw-upstream" /root/excalidraw-upstream
+  if [ -x /usr/local/bin/codebase-memory-mcp ] && [ -d "/root/excalidraw-upstream/.git" ]; then
+    if [ ! -s "/root/.cache/codebase-memory-mcp/root-.factory-cache-excalidraw-upstream.db" ] || [ -f "$WORK_STATUS_DIR/upgraded.codebase-memory-mcp" ]; then
+      /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path /root/excalidraw-upstream >/dev/null 2>&1 || true
+    fi
+  fi
+) &
+PID_UPSTREAM=$!
+
+# 2d. Decision Model Python runtime + 12-connection parallel HTTP Range downloader for Julia-1-ONNX
+(
+  DECISION_MODEL_DIR="$CACHE_DIR/decision-model/julia-1-onnx"
+  mkdir -p "$DECISION_MODEL_DIR"
+  if [ -x "$UV_BIN" ]; then
+    DEC_CREATED=0
+    if [ ! -x "$CACHE_DIR/decision-venv/bin/python" ]; then
+      "$UV_BIN" venv "$CACHE_DIR/decision-venv" --python python3 >/dev/null 2>&1 || true
+      DEC_CREATED=1
+    fi
+    if [ "$DEC_CREATED" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
+      DEC_BEFORE=$("$CACHE_DIR/decision-venv/bin/python" -c "import importlib.metadata as m; print(m.version('onnxruntime'), m.version('mcp'), m.version('numpy'))" 2>/dev/null || true)
+      "$UV_BIN" pip install --python "$CACHE_DIR/decision-venv/bin/python" --upgrade onnxruntime tokenizers numpy mcp starlette uvicorn >/dev/null 2>&1 || true
+      DEC_AFTER=$("$CACHE_DIR/decision-venv/bin/python" -c "import importlib.metadata as m; print(m.version('onnxruntime'), m.version('mcp'), m.version('numpy'))" 2>/dev/null || true)
+      [ "$DEC_BEFORE" != "$DEC_AFTER" ] && mark_upgraded "decision-venv"
+    fi
+  fi
+
+  JULIA_UPSTREAM_SHA=$(meta_field julia-1-onnx sha)
+  JULIA_LOCAL_SHA=$(cat "$DECISION_MODEL_DIR/.upstream-sha" 2>/dev/null || true)
+  NEED_JULIA=0
+  for f in tokenizer.json tokenizer_config.json model.onnx model.onnx.data; do
+    [ ! -s "$DECISION_MODEL_DIR/$f" ] && NEED_JULIA=1
   done
-  if [ "$ALL_OK" = "1" ] && [ -n "$JULIA_UPSTREAM_SHA" ]; then
-    printf "%s\n" "$JULIA_UPSTREAM_SHA" > "$DECISION_MODEL_DIR/.upstream-sha"
-    mark_upgraded "julia-1-onnx"
+  if [ "$CHECK_UPDATES" = "1" ] && [ -n "$JULIA_UPSTREAM_SHA" ] && [ "$JULIA_UPSTREAM_SHA" != "$JULIA_LOCAL_SHA" ]; then
+    NEED_JULIA=1
   fi
-fi
+  if [ "$NEED_JULIA" = "1" ]; then
+    if python3 - "$DECISION_MODEL_DIR" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import os, pathlib, sys, time, urllib.request
 
-# 9. Re-index repositories & LadybugDB
-if [ -x /usr/local/bin/codebase-memory-mcp ]; then
-  PROJECTS_OUT=$(/usr/local/bin/codebase-memory-mcp cli list_projects 2>/dev/null || true)
-  if [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ] && { ! echo "$PROJECTS_OUT" | grep -q "$RUNTIME_DIR/Excalidraw-rs" || echo "$UPGRADED_COMPONENTS" | grep -q "codebase-memory-mcp"; }; then
-    /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path "$RUNTIME_DIR/Excalidraw-rs" >/dev/null 2>&1 || true
-  fi
-  if [ -d "/root/excalidraw-upstream/.git" ] && { ! echo "$PROJECTS_OUT" | grep -q "excalidraw-upstream" || echo "$UPGRADED_COMPONENTS" | grep -q "codebase-memory-mcp"; }; then
-    /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path /root/excalidraw-upstream >/dev/null 2>&1 || true
-  fi
-fi
+dest_dir = pathlib.Path(sys.argv[1])
+files = ["tokenizer.json", "tokenizer_config.json", "model.onnx", "model.onnx.data"]
+base_url = "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/resolve/main"
+ua = {"User-Agent": "Excalidraw-rs-Factory/2.0"}
 
-# Record tool metadata & append-only upgrade history
+def resolve_head(url):
+    req = urllib.request.Request(url, headers=ua, method="HEAD")
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        final_url = resp.geturl()
+        size = int(resp.headers.get("Content-Length") or 0)
+        accepts = "bytes" in (resp.headers.get("Accept-Ranges") or "").lower()
+        return final_url, size, accepts
+
+def download_range(final_url, tmp_path, start, end):
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(final_url, headers={**ua, "Range": f"bytes={start}-{end}"})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                if resp.status not in (200, 206):
+                    raise RuntimeError(f"HTTP {resp.status}")
+                offset = start
+                with open(tmp_path, "r+b") as fh:
+                    fh.seek(offset)
+                    while True:
+                        buf = resp.read(262144)
+                        if not buf:
+                            break
+                        fh.write(buf)
+                        offset += len(buf)
+                return
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(1.0 * (attempt + 1))
+
+def fetch_file(fname):
+    dest = dest_dir / fname
+    tmp = dest_dir / f"{fname}.tmp"
+    url = f"{base_url}/{fname}"
+    final_url, size, accepts = resolve_head(url)
+    if size >= 4 * 1024 * 1024 and accepts:
+        workers = 12
+        chunk = (size + workers - 1) // workers
+        with open(tmp, "wb") as fh:
+            fh.truncate(size)
+        ranges = [(i * chunk, min(size - 1, (i + 1) * chunk - 1)) for i in range(workers) if i * chunk < size]
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(download_range, final_url, tmp, s, e) for s, e in ranges]
+            for f in futs:
+                f.result()
+        if tmp.stat().st_size != size:
+            raise RuntimeError(f"Incomplete size for {fname}: {tmp.stat().st_size} != {size}")
+    else:
+        req = urllib.request.Request(final_url, headers=ua)
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as fh:
+            while True:
+                buf = resp.read(262144)
+                if not buf:
+                    break
+                fh.write(buf)
+    os.replace(tmp, dest)
+
+for fname in files:
+    fetch_file(fname)
+PY
+    then
+      if [ -n "$JULIA_UPSTREAM_SHA" ]; then
+        printf "%s\n" "$JULIA_UPSTREAM_SHA" > "$DECISION_MODEL_DIR/.upstream-sha"
+        mark_upgraded "julia-1-onnx"
+      fi
+    else
+      rm -f "$DECISION_MODEL_DIR"/*.tmp
+    fi
+  fi
+) &
+PID_DECISION=$!
+
+wait "$PID_OC" "$PID_ARCHON" "$PID_UPSTREAM" "$PID_DECISION" || true
+
+# ==============================================================================
+# PHASE 3: Record Tool Inventory, Finalize Ladybug Sync & Stamp Upgrade State
+# ==============================================================================
+
+UPGRADED_COMPONENTS=""
+for flag in "$WORK_STATUS_DIR"/upgraded.*; do
+  [ -e "$flag" ] || continue
+  comp="${flag##*/upgraded.}"
+  UPGRADED_COMPONENTS="${UPGRADED_COMPONENTS} ${comp}"
+done
+
 if [ -x "$RUNTIME_DIR/bin/record_tool_inventory.py" ]; then
   APPLET_ROOT="/app/applet" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" FACTORY_CACHE_DIR="$CACHE_DIR" \
     python3 "$RUNTIME_DIR/bin/record_tool_inventory.py" >/dev/null 2>&1 || true

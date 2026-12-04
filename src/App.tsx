@@ -16,6 +16,8 @@ import {
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
+  RefreshCw,
   Search,
   Server,
   Terminal,
@@ -122,6 +124,8 @@ const SELECTED_DOC_KEY = 'mc.factory.docPath';
 const ARCHON_LAST_ROUTE_KEY = 'mc.archon.lastRoute';
 const GITHUB_PUSHES_EXPANDED_KEY = 'mc.github.pushesExpanded';
 const GITHUB_COMMITS_EXPANDED_KEY = 'mc.github.commitsExpanded';
+const GITHUB_PULLS_EXPANDED_KEY = 'mc.github.pullsExpanded';
+const GITHUB_WORKFLOWS_EXPANDED_KEY = 'mc.github.workflowsExpanded';
 const DEFAULT_SIDEBAR_WIDTH = 288;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 520;
@@ -268,17 +272,29 @@ export default function App() {
   const [commitsExpanded, setCommitsExpanded] = useState<boolean>(() =>
     readInitialFlag(GITHUB_COMMITS_EXPANDED_KEY, true),
   );
+  const [pullsExpanded, setPullsExpanded] = useState<boolean>(() =>
+    readInitialFlag(GITHUB_PULLS_EXPANDED_KEY, true),
+  );
+  const [workflowsExpanded, setWorkflowsExpanded] = useState<boolean>(() =>
+    readInitialFlag(GITHUB_WORKFLOWS_EXPANDED_KEY, true),
+  );
   const [commitPaneOpen, setCommitPaneOpen] = useState(false);
   const [commitMessageDraft, setCommitMessageDraft] = useState('');
   const commitDraftDirtyRef = useRef(false);
   const [committing, setCommitting] = useState(false);
   const [pushing, setPushing] = useState(false);
+  const [refreshingPulls, setRefreshingPulls] = useState(false);
+  const [dispatchingCi, setDispatchingCi] = useState(false);
   const [gitActionNotice, setGitActionNotice] = useState<string | null>(null);
   const [gitActionError, setGitActionError] = useState<string | null>(null);
   const seenPushIdsRef = useRef<Set<string> | null>(null);
   const seenCommitShasRef = useRef<Set<string> | null>(null);
+  const seenPullNumbersRef = useRef<Set<number> | null>(null);
+  const seenRunIdsRef = useRef<Set<number> | null>(null);
   const [animatingPushIds, setAnimatingPushIds] = useState<Set<string>>(() => new Set());
   const [animatingCommitShas, setAnimatingCommitShas] = useState<Set<string>>(() => new Set());
+  const [animatingPullNumbers, setAnimatingPullNumbers] = useState<Set<number>>(() => new Set());
+  const [animatingRunIds, setAnimatingRunIds] = useState<Set<number>>(() => new Set());
 
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((prev) => {
@@ -833,6 +849,133 @@ export default function App() {
       setGitActionError(err instanceof Error ? err.message : 'Git push failed');
     } finally {
       setPushing(false);
+    }
+  };
+
+  useEffect(() => {
+    const pulls = state?.github.pulls || [];
+    if (!seenPullNumbersRef.current) {
+      seenPullNumbersRef.current = new Set(pulls.map((p) => p.number));
+      return;
+    }
+    const newlyAdded: number[] = [];
+    for (const p of pulls) {
+      if (!seenPullNumbersRef.current.has(p.number)) {
+        seenPullNumbersRef.current.add(p.number);
+        newlyAdded.push(p.number);
+      }
+    }
+    if (newlyAdded.length > 0) {
+      setAnimatingPullNumbers((prev) => new Set([...prev, ...newlyAdded]));
+      window.setTimeout(() => {
+        setAnimatingPullNumbers((prev) => {
+          const next = new Set(prev);
+          for (const num of newlyAdded) next.delete(num);
+          return next;
+        });
+      }, 650);
+    }
+  }, [state?.github.pulls]);
+
+  useEffect(() => {
+    const runs = state?.github.workflowRuns || [];
+    if (!seenRunIdsRef.current) {
+      seenRunIdsRef.current = new Set(runs.map((r) => r.id));
+      return;
+    }
+    const newlyAdded: number[] = [];
+    for (const r of runs) {
+      if (!seenRunIdsRef.current.has(r.id)) {
+        seenRunIdsRef.current.add(r.id);
+        newlyAdded.push(r.id);
+      }
+    }
+    if (newlyAdded.length > 0) {
+      setAnimatingRunIds((prev) => new Set([...prev, ...newlyAdded]));
+      window.setTimeout(() => {
+        setAnimatingRunIds((prev) => {
+          const next = new Set(prev);
+          for (const id of newlyAdded) next.delete(id);
+          return next;
+        });
+      }, 650);
+    }
+  }, [state?.github.workflowRuns]);
+
+  const togglePullsExpanded = () => {
+    setPullsExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(GITHUB_PULLS_EXPANDED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleWorkflowsExpanded = () => {
+    setWorkflowsExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(GITHUB_WORKFLOWS_EXPANDED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleRefreshPulls = async () => {
+    setRefreshingPulls(true);
+    setGitActionError(null);
+    if (!pullsExpanded) {
+      setPullsExpanded(true);
+      try {
+        window.localStorage.setItem(GITHUB_PULLS_EXPANDED_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await loadState(true);
+    } finally {
+      setRefreshingPulls(false);
+    }
+  };
+
+  const handleDispatchCiWorkflow = async () => {
+    setDispatchingCi(true);
+    setGitActionError(null);
+    setGitActionNotice(null);
+    if (!workflowsExpanded) {
+      setWorkflowsExpanded(true);
+      try {
+        window.localStorage.setItem(GITHUB_WORKFLOWS_EXPANDED_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const resp = await fetch('/api/github/workflow-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        setGitActionError(data.error || 'Failed to dispatch CI workflow');
+        return;
+      }
+      setGitActionNotice(data.message || 'Dispatched CI workflow on main.');
+      await loadState(true);
+    } catch (err) {
+      setGitActionError(err instanceof Error ? err.message : 'Failed to dispatch CI workflow');
+    } finally {
+      setDispatchingCi(false);
     }
   };
 
@@ -2106,58 +2249,144 @@ export default function App() {
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                      <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2">
-                        <GitPullRequest className="w-4 h-4 text-slate-400" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0]">Open Pull Requests</h3>
+                      <div
+                        className={`px-4 py-2.5 flex items-center justify-between gap-3 ${
+                          pullsExpanded ? 'border-b border-slate-800' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={togglePullsExpanded}
+                          aria-expanded={pullsExpanded}
+                          className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                        >
+                          {pullsExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                          <GitPullRequest className="w-4 h-4 text-slate-400 shrink-0" />
+                          <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                            Open Pull Requests
+                          </h3>
+                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                            ({state.github.pulls.length})
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="hidden sm:inline text-xs font-mono text-slate-500">
+                            {state.github.owner}/{state.github.repo}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={refreshingPulls}
+                            onClick={() => void handleRefreshPulls()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${refreshingPulls ? 'animate-spin' : ''}`}
+                            />
+                            <span>{refreshingPulls ? 'Syncing...' : 'Sync'}</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="divide-y divide-slate-800/80">
-                        {state.github.pulls.length > 0 ? (
-                          state.github.pulls.map((p) => (
-                            <a
-                              key={p.number}
-                              href={p.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs"
-                            >
-                              <span className="text-slate-200 truncate">
-                                <span className="font-mono text-slate-400 mr-2">#{p.number}</span>
-                                {p.title}
-                              </span>
-                              <span className="text-slate-400 shrink-0">{p.author}</span>
-                            </a>
-                          ))
-                        ) : (
-                          <p className="px-4 py-4 text-xs text-slate-400">No open pull requests.</p>
-                        )}
-                      </div>
+                      {pullsExpanded && (
+                        <div className="divide-y divide-slate-800/80">
+                          {state.github.pulls.length > 0 ? (
+                            state.github.pulls.map((p) => (
+                              <a
+                                key={p.number}
+                                href={p.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs ${
+                                  animatingPullNumbers.has(p.number) ? 'mc-row-enter' : ''
+                                }`}
+                              >
+                                <span className="text-slate-200 truncate">
+                                  <span className="font-mono text-slate-400 mr-2 tabular-nums">
+                                    #{p.number}
+                                  </span>
+                                  {p.title}
+                                </span>
+                                <span className="text-slate-400 shrink-0">{p.author}</span>
+                              </a>
+                            ))
+                          ) : (
+                            <p className="px-4 py-4 text-xs text-slate-400">
+                              No open pull requests.
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </section>
 
                     <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                      <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2">
-                        <GitBranch className="w-4 h-4 text-slate-400" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0]">GitHub Actions Workflows</h3>
+                      <div
+                        className={`px-4 py-2.5 flex items-center justify-between gap-3 ${
+                          workflowsExpanded ? 'border-b border-slate-800' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={toggleWorkflowsExpanded}
+                          aria-expanded={workflowsExpanded}
+                          className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                        >
+                          {workflowsExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                          <GitBranch className="w-4 h-4 text-slate-400 shrink-0" />
+                          <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                            GitHub Actions Workflows
+                          </h3>
+                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                            ({state.github.workflowRuns.length})
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="hidden sm:inline text-xs font-mono text-slate-500">
+                            {state.github.owner}/{state.github.repo}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={dispatchingCi}
+                            onClick={() => void handleDispatchCiWorkflow()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            <span>{dispatchingCi ? 'Running...' : 'Run CI'}</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="divide-y divide-slate-800/80">
-                        {state.github.workflowRuns.length > 0 ? (
-                          state.github.workflowRuns.map((run) => (
-                            <a
-                              key={run.id}
-                              href={run.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs"
-                            >
-                              <span className="text-slate-200 truncate">{run.name}</span>
-                              <span className="font-mono text-slate-400 shrink-0">
-                                {run.conclusion || run.status}
-                              </span>
-                            </a>
-                          ))
-                        ) : (
-                          <p className="px-4 py-4 text-xs text-slate-400">No workflow runs returned.</p>
-                        )}
-                      </div>
+                      {workflowsExpanded && (
+                        <div className="divide-y divide-slate-800/80">
+                          {state.github.workflowRuns.length > 0 ? (
+                            state.github.workflowRuns.map((run) => (
+                              <a
+                                key={run.id}
+                                href={run.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs ${
+                                  animatingRunIds.has(run.id) ? 'mc-row-enter' : ''
+                                }`}
+                              >
+                                <span className="text-slate-200 truncate">{run.name}</span>
+                                <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                                  {run.conclusion || run.status}
+                                </span>
+                              </a>
+                            ))
+                          ) : (
+                            <p className="px-4 py-4 text-xs text-slate-400">
+                              No workflow runs returned.
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </section>
                   </div>
                 </div>

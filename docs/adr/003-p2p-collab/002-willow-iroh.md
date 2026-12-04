@@ -6,7 +6,7 @@ decision-makers: owner (adamosophy@gmail.com, eurasiansonline@gmail.com)
 
 # Use Willow25, Meadowcap, Iroh, and `did:peer` via `exosystems.net`
 
-![P2P WASM & exosystems.net Always-On Willow25 Sync Loop](../../guide/images/willow-exosystems-sync.jpg)
+![P2P WASM & exosystems.net Always-On Willow25 Sync Constellation](../../guide/images/willow-exosystems-sync.svg)
 
 ## Context and Problem Statement
 

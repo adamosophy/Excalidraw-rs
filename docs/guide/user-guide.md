@@ -6,11 +6,11 @@ Welcome to **Mission Control** for **Excalidraw-rs**. This workspace lets you di
 
 ## 1. How the Software Factory & Decentralized Sync Connect
 
-![Auto-Upgrading Unpinned Software Factory Loop](images/factory-auto-upgrade.jpg)
+![Auto-Upgrading Software Factory Protected Strata](images/factory-auto-upgrade.svg)
 
-![P2P WASM & exosystems.net Always-On Willow25 Sync Loop](images/willow-exosystems-sync.jpg)
+![P2P WASM & exosystems.net Always-On Willow25 Sync Constellation](images/willow-exosystems-sync.svg)
 
-![Collaborative Operational Memory Loop](images/collab-memory-loop.jpg)
+![Collaborative Operational Memory Double-Loop Cycle](images/collab-memory-loop.svg)
 
 ![Excalidraw-rs Software Factory Pipeline](images/software-factory-pipeline.svg)
 

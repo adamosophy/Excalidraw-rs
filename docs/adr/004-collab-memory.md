@@ -6,7 +6,7 @@ decision-makers: owner (adamosophy@gmail.com)
 
 # Embed LadybugDB for Live Collaborative Operational Memory and Contextual Guidance
 
-![Collaborative Operational Memory Loop](../guide/images/collab-memory-loop.jpg)
+![Collaborative Operational Memory Double-Loop Cycle](../guide/images/collab-memory-loop.svg)
 
 ## Context and Problem Statement
 

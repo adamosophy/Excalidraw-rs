@@ -24,8 +24,14 @@ import type {
   McpServerActivity,
   McpServerStatus,
   MemoryActivityPayload,
+  MemoryCrateNode,
+  MemoryDepEdge,
+  MemoryDocSummary,
   MemoryGraphPayload,
+  MemoryGovernsEdge,
   MemoryHealth,
+  MemoryLesson,
+  MemoryUpstreamMap,
   ModuleCoverageItem,
   MonitorStatus,
   RepoDocItem,
@@ -176,56 +182,178 @@ function getArchonRuntimePaths(): ArchonRuntimePaths {
   };
 }
 
-const BASE_WORKSPACE_CRATES: Array<Omit<CrateSummary, 'status'>> = [
+const BASE_WORKSPACE_CRATES: Array<
+  Omit<CrateSummary, 'status'> & { layer: string; browserFree: boolean }
+> = [
   {
     name: 'excalidraw-math',
     path: 'crates/excalidraw-math',
+    layer: 'pure',
+    browserFree: true,
     purpose: 'Phantom-typed 2D geometry, bounding boxes, coordinate spaces (pure Rust)',
   },
   {
     name: 'excalidraw-model',
     path: 'crates/excalidraw-model',
+    layer: 'pure',
+    browserFree: true,
     purpose: 'Scene elements, typed IDs, undo/redo snapshots, .excalidraw schema (pure Rust)',
   },
   {
     name: 'excalidraw-rough',
     path: 'crates/excalidraw-rough',
+    layer: 'pure',
+    browserFree: true,
     purpose: 'Deterministic RoughJS-parity procedural geometry seeded by Element.seed',
   },
   {
     name: 'excalidraw-engine',
     path: 'crates/excalidraw-engine',
+    layer: 'core',
+    browserFree: true,
     purpose: 'Tool state machine, pointer interaction, spatial hit-testing, bindings',
   },
   {
     name: 'excalidraw-sync',
     path: 'crates/excalidraw-sync',
+    layer: 'collab',
+    browserFree: false,
     purpose: 'Loro CRDT + Willow25 delta sync, peer presence, wasm32/relay adapters',
   },
   {
     name: 'excalidraw-memory',
     path: 'crates/excalidraw-memory',
+    layer: 'collab',
+    browserFree: false,
     purpose: 'LadybugDB collaborative operational memory, contextual proposals, latecomer orientation',
   },
   {
     name: 'excalidraw-pinner',
     path: 'crates/excalidraw-pinner',
+    layer: 'native',
+    browserFree: true,
     purpose: 'Native iroh-willow pinner daemon with embedded LadybugDB (lbug)',
   },
   {
     name: 'excalidraw-render',
     path: 'crates/excalidraw-render',
+    layer: 'web',
+    browserFree: false,
     purpose: 'Browser Canvas2D stroke/fill renderer over web-sys',
   },
   {
     name: 'excalidraw-io',
     path: 'crates/excalidraw-io',
+    layer: 'web',
+    browserFree: false,
     purpose: 'JSON, SVG, PNG export and IndexedDB/OPFS browser persistence',
   },
   {
     name: 'excalidraw-app',
     path: 'crates/excalidraw-app',
+    layer: 'web',
+    browserFree: false,
     purpose: 'Static Leptos CSR WASM application shell, inspector, and keyboard shortcuts',
+  },
+];
+
+const BASE_CRATE_DEPS: MemoryDepEdge[] = [
+  { from: 'excalidraw-model', to: 'excalidraw-math' },
+  { from: 'excalidraw-rough', to: 'excalidraw-math' },
+  { from: 'excalidraw-rough', to: 'excalidraw-model' },
+  { from: 'excalidraw-engine', to: 'excalidraw-math' },
+  { from: 'excalidraw-engine', to: 'excalidraw-model' },
+  { from: 'excalidraw-sync', to: 'excalidraw-model' },
+  { from: 'excalidraw-memory', to: 'excalidraw-model' },
+  { from: 'excalidraw-memory', to: 'excalidraw-sync' },
+  { from: 'excalidraw-pinner', to: 'excalidraw-sync' },
+  { from: 'excalidraw-pinner', to: 'excalidraw-memory' },
+  { from: 'excalidraw-render', to: 'excalidraw-math' },
+  { from: 'excalidraw-render', to: 'excalidraw-model' },
+  { from: 'excalidraw-render', to: 'excalidraw-rough' },
+  { from: 'excalidraw-io', to: 'excalidraw-model' },
+  { from: 'excalidraw-app', to: 'excalidraw-engine' },
+  { from: 'excalidraw-app', to: 'excalidraw-render' },
+  { from: 'excalidraw-app', to: 'excalidraw-io' },
+  { from: 'excalidraw-app', to: 'excalidraw-sync' },
+  { from: 'excalidraw-app', to: 'excalidraw-memory' },
+];
+
+const BASE_UPSTREAM_MAPPINGS: MemoryUpstreamMap[] = [
+  {
+    crate: 'excalidraw-math',
+    upstream: 'packages/math',
+    summary: '2D vector, segment, ellipse, and bounding-box geometry',
+  },
+  {
+    crate: 'excalidraw-model',
+    upstream: 'packages/element',
+    summary: 'Scene element schemas, groups, frames, and scene mutations',
+  },
+  {
+    crate: 'excalidraw-rough',
+    upstream: 'packages/excalidraw/renderer/renderElement.ts',
+    summary: 'Deterministic RoughJS generator caching and stroke paths',
+  },
+  {
+    crate: 'excalidraw-engine',
+    upstream: 'packages/excalidraw/components/App.tsx',
+    summary: 'Pointer tool state machines, selection, and arrow binding',
+  },
+  {
+    crate: 'excalidraw-render',
+    upstream: 'packages/excalidraw/renderer',
+    summary: 'Interactive Canvas2D static and interactive canvas rendering',
+  },
+  {
+    crate: 'excalidraw-io',
+    upstream: 'packages/excalidraw/data',
+    summary: 'Scene JSON, PNG, and SVG serialization and export',
+  },
+];
+
+const BASE_SEED_LESSONS: Array<Omit<MemoryLesson, 'createdAt'>> = [
+  {
+    id: 'opencode-v2-required',
+    category: 'tooling',
+    summary:
+      'Auto-upgrade to the latest OpenCode v2.x+ release (anomalyco/opencode tarball with SHA256 verification) and reject v1.x installers.',
+    status: 'verified',
+  },
+  {
+    id: 'opencode-v2-mcp-streamable-http',
+    category: 'mcp',
+    summary:
+      'OpenCode v2.x+ uses mcp.servers.<name> with disabled:false and Streamable HTTP POST on /mcp; expose both /mcp and /sse.',
+    status: 'verified',
+  },
+  {
+    id: 'codebase-memory-portable-glibc',
+    category: 'mcp',
+    summary:
+      'Install codebase-memory-mcp-linux-amd64-portable.tar.gz because this Debian host uses glibc 2.36.',
+    status: 'verified',
+  },
+  {
+    id: 'ladybug-fts-before-write',
+    category: 'ladybugdb',
+    summary:
+      'Run INSTALL fts; LOAD fts; on every connection before writing to any table carrying an FTS index.',
+    status: 'verified',
+  },
+  {
+    id: 'archon-default-assistant-key',
+    category: 'archon',
+    summary:
+      'Use defaultAssistant: opencode and verified opencode/* or opencode-go/* tier models in Archon config.yaml.',
+    status: 'verified',
+  },
+  {
+    id: 'no-pkill-f-in-container',
+    category: 'runtime',
+    summary:
+      'Never invoke pkill -f inside the workspace container; manage daemons exclusively via explicit PIDs or ports.',
+    status: 'verified',
   },
 ];
 
@@ -306,12 +434,60 @@ let decisionProc: ChildProcess | null = null;
 let decisionStarting: Promise<void> | null = null;
 let archonWebProc: ChildProcess | null = null;
 let archonWebStarting: Promise<void> | null = null;
+let cbmKeepaliveProc: ChildProcess | null = null;
 let shuttingDown = false;
 
 let lastUpstreamCheckAt: string | null = null;
 let lastMemorySyncAt: string | null = null;
 let monitorHealingAction: string | null = null;
 let lastAutoRehydrateAt = 0;
+
+function cleanOrphanedCbmStageFiles(): void {
+  try {
+    const cbmDir = path.dirname(CBM_ACTIVITY_DB);
+    if (!fs.existsSync(cbmDir)) return;
+    const now = Date.now();
+    for (const entry of fs.readdirSync(cbmDir)) {
+      if (!entry.includes('.stage.')) continue;
+      const full = path.join(cbmDir, entry);
+      try {
+        const st = fs.statSync(full);
+        if (st.size === 0 && now - st.mtimeMs > 15_000) {
+          fs.unlinkSync(full);
+        }
+      } catch {
+        // ignore race
+      }
+    }
+  } catch {
+    // ignore non-fatal cleanup error
+  }
+}
+
+function ensureCodebaseMemoryKeepalive(): void {
+  if (shuttingDown) return;
+  if (cbmKeepaliveProc && !cbmKeepaliveProc.killed && cbmKeepaliveProc.exitCode === null) return;
+  if (!fs.existsSync('/usr/local/bin/codebase-memory-mcp')) return;
+
+  try {
+    const child = spawn('/usr/local/bin/codebase-memory-mcp', [], {
+      cwd: RUNTIME_DIR,
+      env: loadFactoryEnv(),
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    cbmKeepaliveProc = child;
+    child.on('exit', () => {
+      if (cbmKeepaliveProc === child) cbmKeepaliveProc = null;
+      if (!shuttingDown) {
+        setTimeout(() => {
+          ensureCodebaseMemoryKeepalive();
+        }, 4000);
+      }
+    });
+  } catch {
+    // non-fatal; retry on monitor tick
+  }
+}
 
 async function triggerLadybugSync(): Promise<{ ok: boolean; statusCode: number; stats?: Record<string, unknown> }> {
   try {
@@ -394,9 +570,10 @@ async function ensureLadybugMemoryServer(): Promise<void> {
       }
     });
 
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 60; i += 1) {
+      if (child.exitCode !== null) break;
       if (await isLadybugHealthy()) {
-        if (fs.existsSync('/usr/local/bin/opencode')) {
+        if (!rehydratePromise && fs.existsSync('/usr/local/bin/opencode')) {
           void execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
             env: loadFactoryEnv(),
             timeout: 8000,
@@ -488,9 +665,10 @@ async function ensureDecisionServer(): Promise<void> {
       }
     });
 
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 80; i += 1) {
+      if (child.exitCode !== null) break;
       if (await isDecisionHealthy()) {
-        if (fs.existsSync('/usr/local/bin/opencode')) {
+        if (!rehydratePromise && fs.existsSync('/usr/local/bin/opencode')) {
           void execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
             env: loadFactoryEnv(),
             timeout: 8000,
@@ -1199,6 +1377,18 @@ function syncRepoFromApplet(): void {
   for (const relDir of REPO_SYNC_DIRS) {
     copyRepoTreeSync(path.join(srcRoot, relDir), path.join(dstRoot, relDir));
   }
+  const staleJpgs = [
+    'docs/guide/images/willow-exosystems-sync.jpg',
+    'docs/guide/images/collab-memory-loop.jpg',
+    'docs/guide/images/factory-auto-upgrade.jpg',
+  ];
+  for (const relJpg of staleJpgs) {
+    const srcJpg = path.join(srcRoot, relJpg);
+    const dstJpg = path.join(dstRoot, relJpg);
+    if (!fs.existsSync(srcJpg) && fs.existsSync(dstJpg)) {
+      fs.rmSync(dstJpg, { force: true });
+    }
+  }
 }
 
 function readPendingCommitMessage(): string {
@@ -1598,25 +1788,115 @@ async function probeCodebaseMemory(force = false): Promise<MemoryHealth['codebas
   if (!fs.existsSync('/usr/local/bin/codebase-memory-mcp')) {
     return { ok: false, projects: [], error: 'Binary missing' };
   }
-  try {
-    const { stdout } = await execFileAsync(
-      '/usr/local/bin/codebase-memory-mcp',
-      ['cli', 'list_projects'],
-      { cwd: RUNTIME_DIR, env: loadFactoryEnv(), timeout: 8000 },
-    );
-    const data: MemoryHealth['codebaseMemory'] = {
-      ok: true,
-      projects: parseCbmProjects(stdout),
-    };
-    cachedCbm = { fetchedAt: Date.now(), data };
-    return data;
-  } catch (err) {
-    return {
-      ok: false,
-      projects: [],
-      error: err instanceof Error ? err.message : 'codebase-memory-mcp unavailable',
-    };
+  cleanOrphanedCbmStageFiles();
+  const cbmDir = path.dirname(CBM_ACTIVITY_DB);
+  const dbFiles = fs.existsSync(cbmDir)
+    ? fs
+        .readdirSync(cbmDir)
+        .filter(
+          (name) =>
+            name.endsWith('.db') &&
+            !name.startsWith('_') &&
+            name !== 'activity.db' &&
+            !name.includes('.stage.'),
+        )
+        .map((name) => path.join(cbmDir, name))
+    : [];
+
+  if (dbFiles.length > 0) {
+    const pyScript = `
+import json, sqlite3, sys
+projects = []
+for db_path in sys.argv[1:]:
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        for name, root_path in con.execute("SELECT name, root_path FROM projects").fetchall():
+            if not name or name.endswith("::missed"):
+                continue
+            label = root_path or name
+            if label and label not in projects:
+                projects.append(label)
+    except Exception:
+        pass
+print(json.dumps(projects))
+`;
+    try {
+      const { stdout } = await execFileAsync('python3', ['-c', pyScript, ...dbFiles], {
+        timeout: 2500,
+      });
+      const projects = JSON.parse(stdout || '[]') as string[];
+      if (projects.length > 0) {
+        const data: MemoryHealth['codebaseMemory'] = { ok: true, projects };
+        cachedCbm = { fetchedAt: Date.now(), data };
+        return data;
+      }
+    } catch {
+      // fall through to daemon check
+    }
   }
+
+  return {
+    ok: Boolean(cbmKeepaliveProc && cbmKeepaliveProc.exitCode === null),
+    projects: cachedCbm?.data.projects ?? [],
+    error: 'Indexing repositories into codebase-memory',
+  };
+}
+
+function buildLocalFallbackGraphPayload(mainCiGreen: boolean): MemoryGraphPayload {
+  const crates: MemoryCrateNode[] = BASE_WORKSPACE_CRATES.map((c) => {
+    const status = resolveCrateStatus(c.name, mainCiGreen);
+    return {
+      name: c.name,
+      path: c.path,
+      layer: c.layer,
+      browserFree: c.browserFree,
+      responsibility: c.purpose,
+      implemented: status !== 'planned',
+      status,
+    };
+  });
+
+  const repoDocs = listRepoDocuments();
+  const docs: MemoryDocSummary[] = [];
+  const governs: MemoryGovernsEdge[] = [];
+  for (const doc of repoDocs) {
+    const fullPath = resolveDocFile(doc.path);
+    const content = fullPath ? readFileSafe(fullPath, 32000) : '';
+    docs.push({
+      path: doc.path,
+      kind: doc.kind,
+      title: doc.title,
+      status: 'active',
+      excerpt: content.replace(/\s+/g, ' ').trim().slice(0, 220),
+    });
+    const lowered = content.toLowerCase();
+    for (const crate of BASE_WORKSPACE_CRATES) {
+      if (lowered.includes(crate.name)) {
+        governs.push({
+          doc: doc.path,
+          title: doc.title,
+          kind: doc.kind,
+          crate: crate.name,
+        });
+      }
+    }
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const lessons: MemoryLesson[] = BASE_SEED_LESSONS.map((l) => ({
+    ...l,
+    createdAt: today,
+  }));
+
+  return {
+    ok: true,
+    crates,
+    dependsOn: BASE_CRATE_DEPS,
+    mapsFrom: BASE_UPSTREAM_MAPPINGS,
+    governs,
+    docs,
+    lessons,
+  };
 }
 
 function dirHasRustSource(dirPath: string): boolean {
@@ -1763,13 +2043,15 @@ async function triggerCodebaseMemoryReindex(): Promise<boolean> {
   if (!fs.existsSync('/usr/local/bin/codebase-memory-mcp') || !fs.existsSync(path.join(REPO_DIR, '.git'))) {
     return false;
   }
+  ensureCodebaseMemoryKeepalive();
   try {
     await execFileAsync(
       '/usr/local/bin/codebase-memory-mcp',
       ['cli', 'index_repository', '--repo_path', REPO_DIR],
-      { env: loadFactoryEnv(), timeout: 25000 },
+      { env: loadFactoryEnv(), timeout: 90000 },
     );
     cachedCbm = null;
+    cachedCbmRepoStats = null;
     return true;
   } catch {
     return false;
@@ -2099,7 +2381,7 @@ async function buildMemoryActivityPayload(
   decisionState?: DecisionModelState,
   mainCiGreen = false,
 ): Promise<MemoryActivityPayload> {
-  const [lbAct, cbmEvents, decAct, codebaseStats, perCrateAst, graphData] = await Promise.all([
+  const [lbAct, cbmEvents, decAct, codebaseStats, perCrateAst, liveGraphData] = await Promise.all([
     fetchLadybugActivity(),
     readCodebaseMemoryActivity(),
     fetchDecisionActivity(),
@@ -2109,6 +2391,7 @@ async function buildMemoryActivityPayload(
       .then(async (r) => (r.ok ? ((await r.json()) as MemoryGraphPayload) : null))
       .catch(() => null),
   ]);
+  const graphData = liveGraphData || buildLocalFallbackGraphPayload(mainCiGreen);
 
   const lbStatus = mcpServers.find((s) => s.name === 'ladybug-memory')?.status || (ladybugOk ? 'connected' : 'offline');
   const cbmStatus = mcpServers.find((s) => s.name === 'codebase-memory')?.status || (indexedRepos.length > 0 ? 'connected' : 'pending');
@@ -2162,11 +2445,11 @@ async function buildMemoryActivityPayload(
     .slice(0, 30);
 
   const governsCountByCrate = new Map<string, number>();
-  for (const g of graphData?.governs || []) {
+  for (const g of graphData.governs || []) {
     governsCountByCrate.set(g.crate, (governsCountByCrate.get(g.crate) || 0) + 1);
   }
   const upstreamCountByCrate = new Map<string, number>();
-  for (const m of graphData?.mapsFrom || []) {
+  for (const m of graphData.mapsFrom || []) {
     upstreamCountByCrate.set(m.crate, (upstreamCountByCrate.get(m.crate) || 0) + 1);
   }
 
@@ -2376,6 +2659,7 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/github/commit-draft',
   '/api/github/commit',
   '/api/github/push',
+  '/api/github/workflow-run',
   '/api/rehydrate',
   '/api/tools/upgrade',
 ]);
@@ -2683,6 +2967,7 @@ function startBackgroundMonitor(): void {
             });
           }
         }
+        ensureCodebaseMemoryKeepalive();
         if (!(await isLadybugHealthy())) {
           monitorHealingAction = 'Restarting LadybugDB memory service';
           await ensureLadybugMemoryServer();
@@ -2753,6 +3038,8 @@ function resolveEditableDocTarget(rawPath: string): { rel: string; appletTarget:
 
 async function startServer() {
   syncFactorySeedFiles();
+  cleanOrphanedCbmStageFiles();
+  ensureCodebaseMemoryKeepalive();
   void ensureLadybugMemoryServer();
   void ensureDecisionServer();
   void ensureArchonWebServer();
@@ -2762,6 +3049,9 @@ async function startServer() {
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     process.on(sig, () => {
       shuttingDown = true;
+      if (cbmKeepaliveProc && cbmKeepaliveProc.exitCode === null) {
+        cbmKeepaliveProc.kill('SIGTERM');
+      }
       if (ladybugProc && ladybugProc.exitCode === null) {
         ladybugProc.kill('SIGTERM');
       }
@@ -2908,38 +3198,31 @@ async function startServer() {
   });
 
   app.get('/api/memory/graph', async (_req, res) => {
+    const ghData = await readGitHubSnapshot(false).catch(() => ghCache);
+    const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
     try {
-      const [r, ghData] = await Promise.all([
-        fetch(LADYBUG_GRAPH_URL, { signal: AbortSignal.timeout(2500) }),
-        readGitHubSnapshot(false),
-      ]);
-      if (!r.ok) {
-        res.status(502).json({ ok: false, error: `LadybugDB graph HTTP ${r.status}` });
+      const r = await fetch(LADYBUG_GRAPH_URL, { signal: AbortSignal.timeout(2500) });
+      if (r.ok) {
+        const data = (await r.json()) as MemoryGraphPayload;
+        const crates = (data.crates || []).map((c) => {
+          const status = resolveCrateStatus(c.name, mainCiGreen);
+          return {
+            ...c,
+            implemented: status !== 'planned',
+            status,
+          };
+        });
+        res.json({ ...data, crates });
         return;
       }
-      const data = (await r.json()) as MemoryGraphPayload;
-      const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
-      const crates = (data.crates || []).map((c) => {
-        const status = resolveCrateStatus(c.name, mainCiGreen);
-        return {
-          ...c,
-          implemented: status !== 'planned',
-          status,
-        };
-      });
-      res.json({ ...data, crates });
-    } catch (err) {
-      res.status(503).json({
-        ok: false,
-        crates: [],
-        dependsOn: [],
-        mapsFrom: [],
-        governs: [],
-        docs: [],
-        lessons: [],
-        error: err instanceof Error ? err.message : 'LadybugDB graph unavailable',
-      });
+    } catch {
+      // Fall through to instant deterministic local graph while LadybugDB boots
     }
+    const fallback = buildLocalFallbackGraphPayload(mainCiGreen);
+    res.json({
+      ...fallback,
+      error: 'LadybugDB warming — showing local architecture & document index',
+    });
   });
 
   app.get('/api/documents/file', (req, res) => {
@@ -3239,6 +3522,33 @@ async function startServer() {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Git push failed',
+      });
+    }
+  });
+
+  app.post('/api/github/workflow-run', async (_req, res) => {
+    const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
+    if (!ghBin) {
+      res.status(503).json({ ok: false, error: 'GitHub CLI is still initializing' });
+      return;
+    }
+    const env = loadFactoryEnv();
+    const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
+    try {
+      await execFileAsync(
+        ghBin,
+        ['workflow', 'run', 'ci.yml', '--repo', repoSlug, '--ref', 'main'],
+        { env, timeout: 12000 },
+      );
+      ghCache.fetchedAt = 0;
+      await new Promise((r) => setTimeout(r, 1200));
+      await readGitHubSnapshot(true);
+      void broadcastLiveSnapshot();
+      res.json({ ok: true, message: 'Dispatched CI workflow on main.' });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to trigger CI workflow',
       });
     }
   });
