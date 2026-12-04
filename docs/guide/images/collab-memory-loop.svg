@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="Continuous Collaborative Operational Memory Double-Loop Cycle">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img" aria-label="Causal Collaborative Operational Memory Architecture: Loro CRDT stream ingested into embedded LadybugDB driving drawing proposals, latecomer orientation, and OPFS/Willow25 checkpoints">
   <defs>
     <filter id="memGlowGold" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feGaussianBlur stdDeviation="5.5" result="blur" />
       <feMerge>
         <feMergeNode in="blur" />
         <feMergeNode in="SourceGraphic" />
@@ -25,77 +25,115 @@
     </marker>
   </defs>
 
-  <!-- Figure-8 / Infinity Loop Orbital Rings (transparent outer background) -->
-  <ellipse cx="320" cy="260" rx="260" ry="188" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="7 6" />
-  <ellipse cx="800" cy="260" rx="260" ry="188" fill="none" stroke="#fbbf24" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="7 6" />
-
-  <!-- Top Loop Arrow: Live Canvas Gestures -> Loro CRDT -> LadybugDB Core -->
-  <path d="M 270 112 C 380 86, 486 128, 520 185" fill="none" stroke="#38bdf8" stroke-width="2.6" filter="url(#memGlowCyan)" marker-end="url(#mArrCyan)" />
-  <g transform="translate(335, 76)">
-    <rect width="170" height="24" rx="12" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-width="1.1" />
-    <text x="85" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#bae6fd">1. Deterministic Ingest</text>
+  <!-- CLOSED FEEDBACK LOOP OVER TOP: Accepted Proposal -> New Loro CRDT Event -->
+  <path d="M 1032 122 C 1032 48, 158 48, 158 126" fill="none" stroke="#34d399" stroke-width="2.4" filter="url(#memGlowCyan)" marker-end="url(#mArrEmerald)" />
+  <g transform="translate(405, 16)">
+    <rect width="380" height="28" rx="14" fill="#061714" fill-opacity="0.95" stroke="#34d399" stroke-width="1.3" />
+    <text x="190" y="18" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#6ee7b7">Accepted Proposal -&gt; Appends New Loro CRDT Event</text>
   </g>
 
-  <!-- Left Return Arrow: In-Context Proposals -> Active Drawing Brush -->
-  <path d="M 480 315 C 405 385, 290 385, 210 326" fill="none" stroke="#34d399" stroke-width="2.6" filter="url(#memGlowCyan)" marker-end="url(#mArrEmerald)" />
-  <g transform="translate(245, 366)">
-    <rect width="206" height="24" rx="12" fill="#061714" fill-opacity="0.94" stroke="#34d399" stroke-width="1.1" />
-    <text x="103" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#6ee7b7">2. In-Context Drawing Proposals</text>
+  <!-- STAGE 1 LEFT CARD: Multi-Writer Canvas & Loro CRDT Stream (x=28..288, y=132..362) -->
+  <g transform="translate(28, 132)">
+    <rect width="260" height="230" rx="18" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-width="2" />
+    <rect x="16" y="16" width="228" height="26" rx="8" fill="#0f243d" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
+    <circle cx="30" cy="29" r="4.5" fill="#38bdf8" />
+    <text x="42" y="33" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#7dd3fc">MULTI-WRITER SOURCE</text>
+    <text x="16" y="64" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" fill="#e2e8f0">Active Canvas &amp; Sync</text>
+    <text x="16" y="83" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">LoroDoc CRDT + Willow25</text>
+    <line x1="16" y1="98" x2="244" y2="98" stroke="#1e293b" stroke-width="1" />
+    <text x="16" y="120" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Live shapes, frames &amp; links</text>
+    <text x="16" y="142" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Anchored peer comments</text>
+    <text x="16" y="164" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Conflict-free peer merges</text>
+    <rect x="16" y="186" width="228" height="26" rx="8" fill="#0b1d33" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
+    <text x="130" y="203" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#bae6fd">Emits Ordered SceneDelta</text>
   </g>
 
-  <!-- Right Top Arc: Core -> Active Context Orientation -->
-  <path d="M 630 198 C 685 122, 795 96, 875 130" fill="none" stroke="#fbbf24" stroke-width="2.5" filter="url(#memGlowCyan)" marker-end="url(#mArrGold)" />
-  <g transform="translate(658, 92)">
-    <rect width="184" height="24" rx="12" fill="#181207" fill-opacity="0.94" stroke="#fbbf24" stroke-width="1.1" />
-    <text x="92" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">3. Latecomer Orientation</text>
+  <!-- STAGE 1 CONNECTOR: Active Canvas -> Embedded LadybugDB Core (x=288..478) -->
+  <path d="M 292 247 L 472 247" fill="none" stroke="#38bdf8" stroke-width="2.6" filter="url(#memGlowCyan)" marker-end="url(#mArrCyan)" />
+  <g transform="translate(295, 198)">
+    <rect width="176" height="26" rx="13" fill="#09111e" fill-opacity="0.95" stroke="#38bdf8" stroke-width="1.2" />
+    <text x="88" y="17" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#bae6fd">1. Deterministic Ingest</text>
+  </g>
+  <g transform="translate(295, 264)">
+    <rect width="176" height="42" rx="10" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
+    <text x="88" y="17" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">Single-writer pipeline</text>
+    <text x="88" y="33" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">crates/excalidraw-memory</text>
   </g>
 
-  <!-- Right Bottom Arc: Latecomer Questions/Threads -> Core -->
-  <path d="M 885 335 C 795 390, 695 382, 628 320" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#mArrCyan)" />
-  <g transform="translate(675, 366)">
-    <rect width="192" height="24" rx="12" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-width="1.1" />
-    <text x="96" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#bae6fd">4. Resolved Threads &amp; Links</text>
+  <!-- CENTRAL CORE HEXAGON: Embedded LadybugDB Knowledge Graph (cx=594, cy=247, r=116 -> x=478..710, y=131..363) -->
+  <g transform="translate(594, 247)">
+    <polygon points="0,-116 116,-58 116,58 0,116 -116,58 -116,-58" fill="#0d1424" fill-opacity="0.96" stroke="#fbbf24" stroke-width="2.6" filter="url(#memGlowGold)" />
+    <polygon points="0,-100 100,-50 100,50 0,100 -100,50 -100,-50" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.2" />
+    <text x="0" y="-42" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#fde68a">EMBEDDED GRAPH CORE</text>
+    <text x="0" y="-16" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#ffffff">LadybugDB</text>
+    <text x="0" y="7" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">@ladybugdb/wasm-core</text>
+    <text x="0" y="26" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">+ Native lbug (Pinner)</text>
+    <text x="0" y="45" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Cypher · BM25 · Vector</text>
+    <text x="0" y="66" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#fde68a">MIT · Rust Core</text>
   </g>
 
-  <!-- LEFT ORBIT CARD: Live Canvas & Loro Interaction Stream -->
-  <g transform="translate(36, 174)">
-    <rect width="268" height="162" rx="20" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-width="2" />
-    <text x="20" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="15.5" font-weight="700" fill="#e2e8f0">Active Canvas &amp; Sync</text>
-    <text x="20" y="53" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">excalidraw-engine + LoroDoc</text>
-    <line x1="20" y1="68" x2="248" y2="68" stroke="#1e293b" stroke-width="1" />
-    <text x="20" y="90" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Shapes, frames &amp; bindings</text>
-    <text x="20" y="110" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Anchored peer comments</text>
-    <text x="20" y="130" font-family="ui-monospace, monospace" font-size="11" fill="#6ee7b7">• Accepts suggested next nodes</text>
+  <!-- BIFURCATION OUTFLOWS FROM LADYBUGDB TO CONSUMERS (x=710..892) -->
+  <!-- Upper Branch: Next-Node Drawing Proposals -->
+  <path d="M 714 212 C 770 212, 825 182, 886 182" fill="none" stroke="#34d399" stroke-width="2.5" filter="url(#memGlowCyan)" marker-end="url(#mArrEmerald)" />
+  <g transform="translate(714, 134)">
+    <rect width="172" height="26" rx="13" fill="#061714" fill-opacity="0.95" stroke="#34d399" stroke-width="1.2" />
+    <text x="86" y="17" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">2. Drawing Proposals</text>
   </g>
 
-  <!-- CENTER NEXUS HEXAGON: Embedded LadybugDB Knowledge Core -->
-  <g transform="translate(560, 255)">
-    <polygon points="0,-102 92,-51 92,51 0,102 -92,51 -92,-51" fill="#0d1424" fill-opacity="0.95" stroke="#fbbf24" stroke-width="2.6" filter="url(#memGlowGold)" />
-    <polygon points="0,-86 77,-43 77,43 0,86 -77,43 -77,-43" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.2" />
-    <text x="0" y="-34" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#fde68a">EMBEDDED GRAPH</text>
-    <text x="0" y="-10" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="700" fill="#ffffff">LadybugDB</text>
-    <text x="0" y="11" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">@ladybugdb/wasm-core</text>
-    <text x="0" y="29" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">+ Native lbug (Pinner)</text>
-    <text x="0" y="50" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">MIT · Rust Cypher Engine</text>
+  <!-- Lower Branch: Latecomer Orientation Brief -->
+  <path d="M 714 282 C 770 282, 825 316, 886 316" fill="none" stroke="#fbbf24" stroke-width="2.5" filter="url(#memGlowCyan)" marker-end="url(#mArrGold)" />
+  <g transform="translate(714, 326)">
+    <rect width="172" height="26" rx="13" fill="#181207" fill-opacity="0.95" stroke="#fbbf24" stroke-width="1.2" />
+    <text x="86" y="17" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#fde68a">3. Orientation Brief</text>
   </g>
 
-  <!-- RIGHT ORBIT CARD: Latecomer Orientation & Context Brief -->
-  <g transform="translate(816, 174)">
-    <rect width="268" height="162" rx="20" fill="#09111e" fill-opacity="0.92" stroke="#fbbf24" stroke-width="2" />
-    <text x="20" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="15.5" font-weight="700" fill="#fef3c7">Latecomer Orientation</text>
-    <text x="20" y="53" font-family="ui-monospace, monospace" font-size="11" fill="#fbbf24">Zero manual diff reading</text>
-    <line x1="20" y1="68" x2="248" y2="68" stroke="#1e293b" stroke-width="1" />
-    <text x="20" y="90" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Active architectural focus</text>
-    <text x="20" y="110" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">• Settled decisions &amp; threads</text>
-    <text x="20" y="130" font-family="ui-monospace, monospace" font-size="11" fill="#fde68a">• Open questions highlighted</text>
+  <!-- TOP RIGHT CARD: Active Collaborator Proposals (x=892..1172, y=122..238) -->
+  <g transform="translate(892, 122)">
+    <rect width="280" height="116" rx="16" fill="#09111e" fill-opacity="0.94" stroke="#34d399" stroke-width="2" />
+    <text x="18" y="30" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#6ee7b7">Next-Node Proposals</text>
+    <text x="18" y="49" font-family="ui-monospace, monospace" font-size="10.5" fill="#34d399">Active Collaborator · Local Worker</text>
+    <line x1="18" y1="62" x2="262" y2="62" stroke="#1e293b" stroke-width="1" />
+    <text x="18" y="81" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Scores in-context continuations</text>
+    <text x="18" y="99" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Zero central server round-trip</text>
   </g>
 
-  <!-- BOTTOM BRIDGE BAR: Willow25 /memory/ Checkpoint Persistence -->
-  <path d="M 560 357 L 560 440" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#mArrCyan)" marker-start="url(#mArrCyan)" />
-  <g transform="translate(260, 446)">
-    <rect width="600" height="86" rx="16" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1.6" />
-    <text x="300" y="28" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">Willow25 /memory/ Checkpoint Sync via exosystems.net</text>
-    <text x="300" y="49" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">Browser OPFS Persistence + Always-On Pinner Checkpoints</text>
-    <text x="300" y="68" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Room memory graph stays synchronized across reloads, container resets &amp; peer joins</text>
+  <!-- BOTTOM RIGHT CARD: Joining Peer Latecomer Orientation (x=892..1172, y=260..376) -->
+  <g transform="translate(892, 260)">
+    <rect width="280" height="116" rx="16" fill="#09111e" fill-opacity="0.94" stroke="#fbbf24" stroke-width="2" />
+    <text x="18" y="30" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#fef3c7">Latecomer Orientation</text>
+    <text x="18" y="49" font-family="ui-monospace, monospace" font-size="10.5" fill="#fbbf24">Joining Peer · Zero Diff Reading</text>
+    <line x1="18" y1="62" x2="262" y2="62" stroke="#1e293b" stroke-width="1" />
+    <text x="18" y="81" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">• Active architectural focus map</text>
+    <text x="18" y="99" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">• Settled decisions &amp; open questions</text>
+  </g>
+
+  <!-- FOUNDATION SYNC CONNECTIONS WITH HIGH-CONTRAST BADGES -->
+  <!-- Left: Loro + Willow25 <-> Foundation -->
+  <path d="M 158 368 L 158 462" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5 4" marker-start="url(#mArrCyan)" marker-end="url(#mArrCyan)" />
+  <g transform="translate(172, 403)">
+    <rect width="128" height="24" rx="12" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1" />
+    <text x="64" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#bae6fd">CRDT Event Log</text>
+  </g>
+
+  <!-- Center: LadybugDB <-> Foundation -->
+  <path d="M 594 369 L 594 462" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4" marker-start="url(#mArrGold)" marker-end="url(#mArrGold)" />
+  <g transform="translate(608, 403)">
+    <rect width="160" height="24" rx="12" fill="#181207" fill-opacity="0.94" stroke="#fbbf24" stroke-opacity="0.65" stroke-width="1" />
+    <text x="80" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">/memory/ Checkpoints</text>
+  </g>
+
+  <!-- Right: Foundation -> Latecomer Instant Hydrate -->
+  <path d="M 1032 462 L 1032 382" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#mArrGold)" />
+  <g transform="translate(892, 403)">
+    <rect width="128" height="24" rx="12" fill="#181207" fill-opacity="0.94" stroke="#fbbf24" stroke-opacity="0.65" stroke-width="1" />
+    <text x="64" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">Instant Hydrate</text>
+  </g>
+
+  <!-- FOUNDATION BAR: Browser OPFS & Willow25 /memory/ Checkpoints via exosystems.net (y=468..580) -->
+  <g transform="translate(80, 468)">
+    <rect width="1040" height="112" rx="16" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-width="1.8" />
+    <text x="520" y="30" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#e2e8f0">Durable Persistence Floor · Browser OPFS &amp; Willow25 Checkpoints via exosystems.net</text>
+    <text x="520" y="54" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" fill="#7dd3fc">Browser OPFS / IndexedDB Local Store + Always-On Pinner Checkpoints (/loro/ &amp; /memory/)</text>
+    <text x="520" y="78" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">Room knowledge graph &amp; active threads survive tab closes, container wipes, and multi-session switches</text>
   </g>
 </svg>

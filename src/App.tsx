@@ -2020,7 +2020,7 @@ export default function App() {
                         type="button"
                         onClick={togglePushesExpanded}
                         aria-expanded={pushesExpanded}
-                        className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                        className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
                       >
                         {pushesExpanded ? (
                           <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -2028,14 +2028,14 @@ export default function App() {
                           <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                         )}
                         <Upload className="w-4 h-4 text-slate-400 shrink-0" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                        <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
                           Recent Pushes
                         </h3>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
                           ({state.github.pushes?.length ?? 0})
                         </span>
                         {(state.github.aheadCount ?? 0) > 0 && (
-                          <span className="text-[11px] font-mono text-blue-300 tabular-nums truncate">
+                          <span className="text-[11px] font-mono text-blue-300 tabular-nums shrink-0">
                             · {state.github.aheadCount} ahead
                           </span>
                         )}
@@ -2107,7 +2107,7 @@ export default function App() {
                         type="button"
                         onClick={toggleCommitsExpanded}
                         aria-expanded={commitsExpanded}
-                        className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                        className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
                       >
                         {commitsExpanded ? (
                           <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -2115,14 +2115,14 @@ export default function App() {
                           <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                         )}
                         <GitCommit className="w-4 h-4 text-slate-400 shrink-0" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                        <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
                           Recent Commits
                         </h3>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
                           ({state.github.commits.length})
                         </span>
                         {(state.github.uncommittedCount ?? 0) > 0 && (
-                          <span className="text-[11px] font-mono text-amber-300 tabular-nums truncate">
+                          <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
                             · {state.github.uncommittedCount} uncommitted
                           </span>
                         )}
@@ -2258,7 +2258,7 @@ export default function App() {
                           type="button"
                           onClick={togglePullsExpanded}
                           aria-expanded={pullsExpanded}
-                          className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                          className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
                         >
                           {pullsExpanded ? (
                             <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -2266,17 +2266,14 @@ export default function App() {
                             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                           )}
                           <GitPullRequest className="w-4 h-4 text-slate-400 shrink-0" />
-                          <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                          <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
                             Open Pull Requests
                           </h3>
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
                             ({state.github.pulls.length})
                           </span>
                         </button>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="hidden sm:inline text-xs font-mono text-slate-500">
-                            {state.github.owner}/{state.github.repo}
-                          </span>
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
                             disabled={refreshingPulls}
@@ -2331,7 +2328,7 @@ export default function App() {
                           type="button"
                           onClick={toggleWorkflowsExpanded}
                           aria-expanded={workflowsExpanded}
-                          className="flex items-center gap-2 min-w-0 text-left hover:text-slate-100 transition-colors"
+                          className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
                         >
                           {workflowsExpanded ? (
                             <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -2339,17 +2336,14 @@ export default function App() {
                             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                           )}
                           <GitBranch className="w-4 h-4 text-slate-400 shrink-0" />
-                          <h3 className="text-sm font-semibold text-[#e5e9f0] whitespace-nowrap">
+                          <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
                             GitHub Actions Workflows
                           </h3>
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
                             ({state.github.workflowRuns.length})
                           </span>
                         </button>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="hidden sm:inline text-xs font-mono text-slate-500">
-                            {state.github.owner}/{state.github.repo}
-                          </span>
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
                             disabled={dispatchingCi}

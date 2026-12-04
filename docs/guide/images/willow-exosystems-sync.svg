@@ -1,23 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="P2P Browser WASM and exosystems.net Willow25 Hub-and-Spoke Sync Constellation">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 600" width="1160" height="600" role="img" aria-label="P2P Browser WASM and exosystems.net Willow25 Hub-and-Spoke Sync Constellation">
   <defs>
     <filter id="glowCyan" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="4" result="blur" />
+      <feGaussianBlur stdDeviation="3.5" result="blur" />
       <feMerge>
         <feMergeNode in="blur" />
         <feMergeNode in="SourceGraphic" />
       </feMerge>
     </filter>
     <filter id="glowGold" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feGaussianBlur stdDeviation="5.5" result="blur" />
       <feMerge>
         <feMergeNode in="blur" />
         <feMergeNode in="SourceGraphic" />
       </feMerge>
     </filter>
     <radialGradient id="hubCoreGrad" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#1e293b" stop-opacity="0.96" />
-      <stop offset="70%" stop-color="#0b1324" stop-opacity="0.94" />
-      <stop offset="100%" stop-color="#1c1917" stop-opacity="0.95" />
+      <stop offset="0%" stop-color="#1e293b" stop-opacity="0.97" />
+      <stop offset="72%" stop-color="#0b1324" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#1c1917" stop-opacity="0.96" />
     </radialGradient>
     <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5 Z" fill="#38bdf8" />
@@ -30,94 +30,97 @@
     </marker>
   </defs>
 
-  <!-- Outer dashed constellation orbit (transparent canvas) -->
-  <ellipse cx="560" cy="300" rx="445" ry="205" fill="none" stroke="#38bdf8" stroke-opacity="0.24" stroke-width="1.5" stroke-dasharray="6 8" />
+  <!-- Subtle outer mesh orbit (transparent canvas) -->
+  <ellipse cx="580" cy="310" rx="495" ry="222" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="6 8" />
 
-  <!-- Top Apex Node: GitHub Pages Static WASM Distribution -->
-  <g transform="translate(385, 16)">
-    <rect width="350" height="64" rx="14" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-width="1.6" />
+  <!-- Top Apex Node: GitHub Pages Static WASM Distribution (x=370..790, y=14..78) -->
+  <g transform="translate(370, 14)">
+    <rect width="420" height="64" rx="14" fill="#09111e" fill-opacity="0.93" stroke="#38bdf8" stroke-width="1.7" />
     <circle cx="34" cy="32" r="16" fill="#0f2942" stroke="#38bdf8" stroke-width="1.4" />
     <circle cx="34" cy="32" r="7" fill="none" stroke="#7dd3fc" stroke-width="1.5" />
     <ellipse cx="34" cy="32" rx="3" ry="7" fill="none" stroke="#7dd3fc" stroke-width="1.2" />
     <line x1="27" y1="32" x2="41" y2="32" stroke="#7dd3fc" stroke-width="1.2" />
     <text x="64" y="28" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">GitHub Pages Static WASM Bundle</text>
-    <text x="64" y="47" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">Public VITE_EXCALIDRAW_* endpoints · Zero private keys</text>
+    <text x="64" y="47" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">Public VITE_EXCALIDRAW_* bootstrap · Zero secrets</text>
   </g>
 
-  <!-- Dashed static WASM load spokes down to Peer A and Peer B -->
-  <path d="M 420 80 Q 305 110 230 164" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="5 5" marker-end="url(#arrowCyan)" />
-  <path d="M 700 80 Q 815 110 890 164" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="5 5" marker-end="url(#arrowCyan)" />
+  <!-- Dashed static WASM load spokes down to Peer A & Peer B -->
+  <path d="M 416 78 Q 290 104 190 166" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="5 5" marker-end="url(#arrowCyan)" />
+  <path d="M 744 78 Q 870 104 970 166" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="5 5" marker-end="url(#arrowCyan)" />
 
   <!-- Direct P2P WebRTC Arc across Browser Peer A & Peer B -->
-  <path d="M 335 205 Q 560 124 785 205" fill="none" stroke="#34d399" stroke-width="2.4" filter="url(#glowCyan)" marker-start="url(#arrowEmerald)" marker-end="url(#arrowEmerald)" />
-  <g transform="translate(425, 134)">
-    <rect width="270" height="28" rx="14" fill="#061714" fill-opacity="0.94" stroke="#34d399" stroke-width="1.3" />
-    <text x="135" y="18" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#6ee7b7">Direct WebRTC DataChannel · Loro + Willow25</text>
+  <path d="M 358 214 Q 580 154 802 214" fill="none" stroke="#34d399" stroke-width="2.4" filter="url(#glowCyan)" marker-start="url(#arrowEmerald)" marker-end="url(#arrowEmerald)" />
+  <g transform="translate(390, 122)">
+    <rect width="380" height="28" rx="14" fill="#061714" fill-opacity="0.95" stroke="#34d399" stroke-width="1.3" />
+    <text x="190" y="18" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#6ee7b7">Direct WebRTC DataChannel · Loro + Willow25</text>
   </g>
 
-  <!-- Diagonal WSS Relay + Sync Spokes from Peer A/B to Center Hub -->
-  <path d="M 328 272 L 456 306" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
-  <path d="M 792 272 L 664 306" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
-
-  <!-- Left Spoke Pill -->
-  <g transform="translate(328, 294)">
-    <rect width="122" height="22" rx="11" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1" />
-    <text x="61" y="15" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#bae6fd">TLS :443 WSS Relay</text>
-  </g>
-  <!-- Right Spoke Pill -->
-  <g transform="translate(670, 294)">
-    <rect width="122" height="22" rx="11" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1" />
-    <text x="61" y="15" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#bae6fd">Range Sync · Relay</text>
-  </g>
-
-  <!-- Browser Peer A (Left Spoke Node) -->
-  <g transform="translate(44, 166)">
-    <rect width="292" height="156" rx="18" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-width="2" />
-    <rect x="14" y="14" width="264" height="30" rx="8" fill="#0f243d" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
+  <!-- Browser Collaborator A (x=30..350, y=170..328) -->
+  <g transform="translate(30, 170)">
+    <rect width="320" height="158" rx="18" fill="#09111e" fill-opacity="0.93" stroke="#38bdf8" stroke-width="2" />
+    <rect x="14" y="14" width="292" height="30" rx="8" fill="#0f243d" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
     <circle cx="30" cy="29" r="5" fill="#34d399" />
     <text x="44" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">Browser Collaborator A</text>
     <text x="16" y="64" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">did:peer:2/4 (IndexedDB Keypair)</text>
     <text x="16" y="83" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">Isolated SubspaceId_A · LoroDoc</text>
-    <line x1="16" y1="96" x2="276" y2="96" stroke="#1e293b" stroke-width="1" />
-    <text x="16" y="114" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Meadowcap Cap: Editor / Steward</text>
-    <text x="16" y="132" font-family="ui-monospace, monospace" font-size="10.5" fill="#6ee7b7">WASM-safe async channels + OPFS</text>
+    <line x1="16" y1="97" x2="304" y2="97" stroke="#1e293b" stroke-width="1" />
+    <text x="16" y="116" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Meadowcap Cap: Editor / Steward</text>
+    <text x="16" y="135" font-family="ui-monospace, monospace" font-size="10.5" fill="#6ee7b7">WASM-safe async channels + OPFS</text>
   </g>
 
-  <!-- Browser Peer B (Right Spoke Node) -->
-  <g transform="translate(784, 166)">
-    <rect width="292" height="156" rx="18" fill="#09111e" fill-opacity="0.92" stroke="#38bdf8" stroke-width="2" />
-    <rect x="14" y="14" width="264" height="30" rx="8" fill="#0f243d" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
+  <!-- Browser Collaborator B (x=810..1130, y=170..328) -->
+  <g transform="translate(810, 170)">
+    <rect width="320" height="158" rx="18" fill="#09111e" fill-opacity="0.93" stroke="#38bdf8" stroke-width="2" />
+    <rect x="14" y="14" width="292" height="30" rx="8" fill="#0f243d" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1" />
     <circle cx="30" cy="29" r="5" fill="#34d399" />
     <text x="44" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">Browser Collaborator B</text>
     <text x="16" y="64" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">did:peer:2/4 (Local Keypair)</text>
     <text x="16" y="83" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">Isolated SubspaceId_B · LoroDoc</text>
-    <line x1="16" y1="96" x2="276" y2="96" stroke="#1e293b" stroke-width="1" />
-    <text x="16" y="114" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Meadowcap Cap: Reviewer / Editor</text>
-    <text x="16" y="132" font-family="ui-monospace, monospace" font-size="10.5" fill="#6ee7b7">Zero shared write conflicts</text>
+    <line x1="16" y1="97" x2="304" y2="97" stroke="#1e293b" stroke-width="1" />
+    <text x="16" y="116" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Meadowcap Cap: Reviewer / Editor</text>
+    <text x="16" y="135" font-family="ui-monospace, monospace" font-size="10.5" fill="#6ee7b7">Zero shared write conflicts</text>
   </g>
 
-  <!-- CENTRAL HUB: exosystems.net Always-On Willow25 + Iroh Instance -->
-  <g transform="translate(560, 315)">
-    <circle r="112" fill="url(#hubCoreGrad)" stroke="#fbbf24" stroke-width="2.6" filter="url(#glowGold)" />
-    <circle r="98" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4 4" />
-    <rect x="-56" y="-76" width="112" height="22" rx="11" fill="#422006" stroke="#fbbf24" stroke-width="1.1" />
-    <text x="0" y="-61" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#fde68a">ALWAYS-ON HUB</text>
-    <text x="0" y="-30" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="700" fill="#fef3c7">exosystems.net</text>
-    <text x="0" y="-10" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">iroh + willow25 Store</text>
-    <line x1="-68" y1="4" x2="68" y2="4" stroke="#334155" stroke-width="1" />
-    <text x="0" y="24" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">did:peer:2/4 + WSS :443</text>
-    <text x="0" y="42" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">Shared NamespaceId</text>
-    <text x="0" y="60" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">CORS · Key-Protected Pinning</text>
+  <!-- Unobstructed WSS Relay + 3D Range Sync Links from Bottom of Peer A/B to Side Ports of Hub -->
+  <path d="M 190 334 C 190 398, 345 398, 470 364" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
+  <path d="M 970 334 C 970 398, 815 398, 690 364" fill="none" stroke="#38bdf8" stroke-width="2.2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
+
+  <!-- Clear Non-Overlapping Spoke Labels seated below the curved links -->
+  <g transform="translate(185, 404)">
+    <rect width="236" height="26" rx="13" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.1" />
+    <text x="118" y="17" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#bae6fd">TLS :443 WSS Relay · Iroh</text>
+  </g>
+  <g transform="translate(739, 404)">
+    <rect width="236" height="26" rx="13" fill="#09111e" fill-opacity="0.94" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.1" />
+    <text x="118" y="17" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#bae6fd">Willow25 3D Range Sync</text>
+  </g>
+
+  <!-- CENTRAL HUB: exosystems.net Always-On Willow25 + Iroh Instance (cx=580, cy=344, r=106 -> y=238..450) -->
+  <g transform="translate(580, 344)">
+    <circle r="106" fill="url(#hubCoreGrad)" stroke="#fbbf24" stroke-width="2.6" filter="url(#glowGold)" />
+    <circle r="92" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4 4" />
+    <rect x="-60" y="-73" width="120" height="22" rx="11" fill="#422006" stroke="#fbbf24" stroke-width="1.1" />
+    <text x="0" y="-58" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#fde68a">ALWAYS-ON HUB</text>
+    <text x="0" y="-28" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="700" fill="#fef3c7">exosystems.net</text>
+    <text x="0" y="-8" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#7dd3fc">iroh + willow25 Store</text>
+    <line x1="-66" y1="6" x2="66" y2="6" stroke="#334155" stroke-width="1" />
+    <text x="0" y="25" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">did:peer:2/4 + WSS :443</text>
+    <text x="0" y="43" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">Shared NamespaceId</text>
+    <text x="0" y="61" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">CORS · Key-Protected Pin</text>
   </g>
 
   <!-- Bottom Spoke from Hub to Native Community Pinners -->
-  <path d="M 560 427 L 560 458" fill="none" stroke="#fbbf24" stroke-width="2.2" marker-start="url(#arrowGold)" marker-end="url(#arrowGold)" />
+  <path d="M 580 456 L 580 498" fill="none" stroke="#fbbf24" stroke-width="2.2" marker-start="url(#arrowGold)" marker-end="url(#arrowGold)" />
+  <g transform="translate(596, 464)">
+    <rect width="144" height="24" rx="12" fill="#181207" fill-opacity="0.94" stroke="#f59e0b" stroke-opacity="0.7" stroke-width="1" />
+    <text x="72" y="16" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#fde68a">Native QUIC UDP</text>
+  </g>
 
-  <!-- Bottom Anchor Strip: Community excalidraw-pinner Nodes -->
-  <g transform="translate(275, 462)">
-    <rect width="570" height="82" rx="16" fill="#09111e" fill-opacity="0.92" stroke="#f59e0b" stroke-width="1.8" />
-    <text x="285" y="28" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#fde68a">Self-Hostable Community Pinners (crates/excalidraw-pinner)</text>
-    <text x="285" y="48" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">Native Iroh QUIC UDP + Willow25 Replication + Embedded LadybugDB (lbug)</text>
-    <text x="285" y="67" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Survives closed browser tabs &amp; ephemeral container resets · Async latecomer catch-up</text>
+  <!-- Bottom Anchor Strip: Community excalidraw-pinner Nodes (y=504..586) -->
+  <g transform="translate(260, 504)">
+    <rect width="640" height="82" rx="16" fill="#09111e" fill-opacity="0.93" stroke="#f59e0b" stroke-width="1.8" />
+    <text x="320" y="27" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#fde68a">Self-Hostable Community Pinners (crates/excalidraw-pinner)</text>
+    <text x="320" y="48" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">Native Iroh QUIC + Willow25 Replication + Embedded LadybugDB (lbug)</text>
+    <text x="320" y="67" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Survives closed browser tabs &amp; ephemeral resets · Async latecomer catch-up</text>
   </g>
 </svg>
