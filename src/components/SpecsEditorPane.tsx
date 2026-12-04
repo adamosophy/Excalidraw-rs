@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,
   Edit3,
@@ -14,10 +14,12 @@ import { MarkdownViewer } from './MarkdownViewer';
 
 type DocViewMode = 'rendered' | 'raw' | 'edit';
 const SPECS_LIST_COLLAPSED_KEY = 'mc.specs.listCollapsed';
-const SPECS_LIST_WIDTH_PCT_KEY = 'mc.specs.listWidthPct';
-const DEFAULT_LIST_WIDTH_PCT = 30;
-const MIN_LIST_WIDTH_PCT = 18;
-const MAX_LIST_WIDTH_PCT = 55;
+const SPECS_LIST_WIDTH_PX_KEY = 'mc.specs.listWidthPx';
+const DEFAULT_LIST_WIDTH_PX = 310;
+const MIN_LIST_WIDTH_PX = 210;
+const MIN_EDITOR_WIDTH_PX = 340;
+const SIDE_BY_SIDE_MIN_CONTAINER_PX = 680;
+const SPLITTER_WIDTH_PX = 12;
 
 interface SpecsEditorPaneProps {
   documents: RepoDocItem[];
@@ -40,17 +42,20 @@ export function SpecsEditorPane({
       return false;
     }
   });
-  const [listWidthPct, setListWidthPct] = useState<number>(() => {
+  const [listWidthPx, setListWidthPx] = useState<number>(() => {
     try {
-      const saved = Number(window.localStorage.getItem(SPECS_LIST_WIDTH_PCT_KEY));
-      if (Number.isFinite(saved) && saved >= MIN_LIST_WIDTH_PCT && saved <= MAX_LIST_WIDTH_PCT) {
-        return saved;
+      const saved = Number(window.localStorage.getItem(SPECS_LIST_WIDTH_PX_KEY));
+      if (Number.isFinite(saved) && saved >= MIN_LIST_WIDTH_PX) {
+        return Math.round(saved);
       }
     } catch {
       // ignore storage restrictions
     }
-    return DEFAULT_LIST_WIDTH_PCT;
+    return DEFAULT_LIST_WIDTH_PX;
   });
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024,
+  );
   const [resizingSplit, setResizingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [docContent, setDocContent] = useState('');
@@ -74,6 +79,23 @@ export function SpecsEditorPane({
     });
   };
 
+  useLayoutEffect(() => {
+    const el = splitContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setContainerWidth(next);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
   useEffect(() => {
     if (!resizingSplit) return;
     const prevCursor = document.body.style.cursor;
@@ -84,12 +106,10 @@ export function SpecsEditorPane({
       if (!container) return;
       const rect = container.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
-      const minPct = Math.max(MIN_LIST_WIDTH_PCT, (200 / rect.width) * 100);
-      const maxPct = Math.min(MAX_LIST_WIDTH_PCT, ((rect.width - 320) / rect.width) * 100);
-      const upper = Math.max(minPct, maxPct);
-      const clamped = Math.round(Math.min(upper, Math.max(minPct, rawPct)) * 10) / 10;
-      setListWidthPct(clamped);
+      const rawPx = e.clientX - rect.left - SPLITTER_WIDTH_PX / 2;
+      const maxPx = Math.max(MIN_LIST_WIDTH_PX, rect.width - MIN_EDITOR_WIDTH_PX - SPLITTER_WIDTH_PX);
+      const clamped = Math.round(Math.min(maxPx, Math.max(MIN_LIST_WIDTH_PX, rawPx)));
+      setListWidthPx(clamped);
     };
 
     const handleUp = () => {
@@ -110,11 +130,11 @@ export function SpecsEditorPane({
   useEffect(() => {
     if (resizingSplit) return;
     try {
-      window.localStorage.setItem(SPECS_LIST_WIDTH_PCT_KEY, String(listWidthPct));
+      window.localStorage.setItem(SPECS_LIST_WIDTH_PX_KEY, String(Math.round(listWidthPx)));
     } catch {
       // ignore storage restrictions
     }
-  }, [listWidthPct, resizingSplit]);
+  }, [listWidthPx, resizingSplit]);
 
   const isDirty = mode === 'edit' && draftContent !== docContent;
 
@@ -197,19 +217,26 @@ export function SpecsEditorPane({
     }
   };
 
-  const splitStyle = {
-    '--specs-list-pct': `${listWidthPct}%`,
-  } as CSSProperties;
+  const isSideBySide = containerWidth >= SIDE_BY_SIDE_MIN_CONTAINER_PX;
+  const maxRenderListPx = Math.max(
+    MIN_LIST_WIDTH_PX,
+    containerWidth - MIN_EDITOR_WIDTH_PX - SPLITTER_WIDTH_PX,
+  );
+  const renderedListWidthPx = Math.min(maxRenderListPx, Math.max(MIN_LIST_WIDTH_PX, listWidthPx));
 
   return (
     <div
       ref={splitContainerRef}
-      style={splitStyle}
-      className="flex-1 min-h-0 h-full flex flex-col lg:flex-row gap-3 lg:gap-0"
+      className={`flex-1 min-h-0 h-full flex ${isSideBySide ? 'flex-row gap-0' : 'flex-col gap-3'}`}
     >
       {/* Document List */}
       {!listCollapsed && (
-        <section className="w-full lg:w-[var(--specs-list-pct)] lg:shrink-0 max-h-64 lg:max-h-none rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden flex flex-col min-h-0">
+        <section
+          style={isSideBySide ? { width: `${renderedListWidthPx}px` } : undefined}
+          className={`${
+            isSideBySide ? 'shrink-0 h-full' : 'w-full max-h-64'
+          } rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden flex flex-col min-h-0`}
+        >
           <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
             <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
               Specs, ADRs &amp; Session Log
@@ -241,17 +268,17 @@ export function SpecsEditorPane({
         </section>
       )}
 
-      {/* Desktop Shared-Width Drag Splitter */}
-      {!listCollapsed && (
+      {/* Side-by-Side Fixed List Width Drag Splitter */}
+      {!listCollapsed && isSideBySide && (
         <div
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Resize document list and editor width"
-          aria-valuemin={MIN_LIST_WIDTH_PCT}
-          aria-valuemax={MAX_LIST_WIDTH_PCT}
-          aria-valuenow={Math.round(listWidthPct)}
-          title="Drag to resize shared width between document list and editor"
+          aria-label="Resize document list width"
+          aria-valuemin={MIN_LIST_WIDTH_PX}
+          aria-valuemax={Math.round(maxRenderListPx)}
+          aria-valuenow={Math.round(renderedListWidthPx)}
+          title="Drag to resize file list width"
           onPointerDown={(e) => {
             e.preventDefault();
             setResizingSplit(true);
@@ -259,13 +286,13 @@ export function SpecsEditorPane({
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft') {
               e.preventDefault();
-              setListWidthPct((p) => Math.max(MIN_LIST_WIDTH_PCT, Math.round((p - 2) * 10) / 10));
+              setListWidthPx((p) => Math.max(MIN_LIST_WIDTH_PX, p - 16));
             } else if (e.key === 'ArrowRight') {
               e.preventDefault();
-              setListWidthPct((p) => Math.min(MAX_LIST_WIDTH_PCT, Math.round((p + 2) * 10) / 10));
+              setListWidthPx((p) => Math.min(maxRenderListPx, p + 16));
             }
           }}
-          className={`hidden lg:flex group relative w-3 shrink-0 cursor-col-resize select-none touch-none items-center justify-center rounded transition-colors ${
+          className={`flex group relative w-3 shrink-0 cursor-col-resize select-none touch-none items-center justify-center rounded transition-colors ${
             resizingSplit ? 'bg-blue-500/15' : 'hover:bg-blue-500/10'
           }`}
         >

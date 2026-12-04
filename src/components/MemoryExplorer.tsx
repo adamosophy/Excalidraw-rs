@@ -373,12 +373,12 @@ export function MemoryExplorer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3"
       role="dialog"
       aria-modal="true"
       aria-label="Project Memory Explorer"
     >
-      <div className="w-full max-w-[96vw] h-[88vh] max-h-[92vh] rounded-xl border border-slate-800 bg-slate-900 flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full h-full rounded-xl border border-slate-800 bg-slate-900 flex flex-col overflow-hidden shadow-2xl">
         {/* Modal Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-4 bg-slate-950/70">
           <div>
