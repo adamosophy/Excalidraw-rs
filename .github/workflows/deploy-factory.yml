@@ -1,0 +1,200 @@
+name: Deploy Factory Host
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_rehydrate:
+        description: "Re-run sequential --low-ram runtime hydration on the remote host"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: deploy-factory-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Factory Gateway & Daemons
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment SSH secrets
+        id: secrets_check
+        env:
+          HAS_HOST: ${{ secrets.EXOSYSTEMS_SSH_HOST != '' }}
+          HAS_USER: ${{ secrets.EXOSYSTEMS_SSH_USER != '' }}
+          HAS_KEY: ${{ secrets.EXOSYSTEMS_SSH_KEY != '' }}
+        run: |
+          if [ "$HAS_HOST" = "true" ] && [ "$HAS_USER" = "true" ] && [ "$HAS_KEY" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping remote deployment: configure EXOSYSTEMS_SSH_HOST, EXOSYSTEMS_SSH_USER, and EXOSYSTEMS_SSH_KEY repository secrets to enable automated SSH delivery."
+          fi
+
+      - name: Checkout repository
+        if: steps.secrets_check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Determine whether runtime hydration is required
+        if: steps.secrets_check.outputs.ready == 'true'
+        id: changes
+        run: |
+          if [ "${{ inputs.force_rehydrate }}" = "true" ]; then
+            echo "rehydrate=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD~1 HEAD -- scripts/factory/ .env.example | grep -q .; then
+            echo "rehydrate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rehydrate=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup SSH agent
+        if: steps.secrets_check.outputs.ready == 'true'
+        uses: webfactory/ssh-agent@v0.9.1
+        with:
+          ssh-private-key: ${{ secrets.EXOSYSTEMS_SSH_KEY }}
+
+      - name: Prepare known_hosts
+        if: steps.secrets_check.outputs.ready == 'true'
+        env:
+          SSH_HOST: ${{ secrets.EXOSYSTEMS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.EXOSYSTEMS_SSH_PORT || '22' }}
+          KNOWN_HOSTS: ${{ secrets.EXOSYSTEMS_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Sync & update remote Factory host over SSH
+        if: steps.secrets_check.outputs.ready == 'true'
+        env:
+          SSH_HOST: ${{ secrets.EXOSYSTEMS_SSH_HOST }}
+          SSH_USER: ${{ secrets.EXOSYSTEMS_SSH_USER }}
+          SSH_PORT: ${{ secrets.EXOSYSTEMS_SSH_PORT || '22' }}
+          FACTORY_DOMAIN: ${{ secrets.EXOSYSTEMS_FACTORY_DOMAIN || 'factory.exosystems.net' }}
+          RUN_REHYDRATE: ${{ steps.changes.outputs.rehydrate }}
+          GITHUB_PAT_SECRET: ${{ secrets.GITHUB_PAT }}
+          OPENCODE_KEY_SECRET: ${{ secrets.OPENCODE_API_KEY }}
+          GEMINI_KEY_SECRET: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" \
+            "sudo -n env \
+              FACTORY_DOMAIN=$(printf '%q' "$FACTORY_DOMAIN") \
+              RUN_REHYDRATE=$(printf '%q' "$RUN_REHYDRATE") \
+              GITHUB_PAT_IN=$(printf '%q' "$GITHUB_PAT_SECRET") \
+              OPENCODE_KEY_IN=$(printf '%q' "$OPENCODE_KEY_SECRET") \
+              GEMINI_KEY_IN=$(printf '%q' "$GEMINI_KEY_SECRET") \
+              bash -s" << 'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          BASE_DIR="/opt/excalidraw-factory"
+          APP_DIR="$BASE_DIR/app"
+          RUNTIME_DIR="$BASE_DIR/runtime"
+          ENV_FILE="/etc/excalidraw-factory/env"
+          REPO_URL="https://github.com/${{ github.repository }}.git"
+
+          if [ ! -f /etc/systemd/system/excalidraw-factory-gateway.service ] || [ ! -d "$APP_DIR/.git" ]; then
+            TMP_BOOTSTRAP=$(mktemp -d)
+            trap 'rm -rf "$TMP_BOOTSTRAP"' EXIT
+            git clone --depth 25 "$REPO_URL" "$TMP_BOOTSTRAP/repo"
+            export GITHUB_PAT="${GITHUB_PAT_IN:-}"
+            export OPENCODE_API_KEY="${OPENCODE_KEY_IN:-}"
+            export GEMINI_API_KEY="${GEMINI_KEY_IN:-}"
+            bash "$TMP_BOOTSTRAP/repo/scripts/factory/setup-exosystems-host.sh" --domain="$FACTORY_DOMAIN"
+            exit 0
+          fi
+
+          git -C "$APP_DIR" fetch --depth 25 origin main
+          git -C "$APP_DIR" reset --hard origin/main
+
+          # Sync runtime scripts without triggering full downloads
+          mkdir -p "$RUNTIME_DIR/bin" "$RUNTIME_DIR/opencode-config"
+          cp -f "$APP_DIR/scripts/factory/ladybug_memory_mcp.py" "$RUNTIME_DIR/bin/"
+          cp -f "$APP_DIR/scripts/factory/decision_mcp.py" "$RUNTIME_DIR/bin/"
+          cp -f "$APP_DIR/scripts/factory/sync_ladybug_memory.py" "$RUNTIME_DIR/bin/"
+          cp -f "$APP_DIR/scripts/factory/record_tool_inventory.py" "$RUNTIME_DIR/bin/"
+          cp -f "$APP_DIR/scripts/factory/archon-config.yaml" "$RUNTIME_DIR/archon-home/config.yaml" 2>/dev/null || true
+
+          # Update API secrets cleanly in /etc/excalidraw-factory/env while preserving FACTORY_REMOTE_TOKEN
+          python3 - "$ENV_FILE" << 'PY'
+          import os, pathlib, shlex, sys
+          env_path = pathlib.Path(sys.argv[1])
+          if not env_path.exists():
+              sys.exit(0)
+          updates = {}
+          gh = os.environ.get("GITHUB_PAT_IN", "").strip()
+          oc = os.environ.get("OPENCODE_KEY_IN", "").strip()
+          gm = os.environ.get("GEMINI_KEY_IN", "").strip()
+          if gh:
+              updates["GITHUB_PAT"] = gh
+              updates["GITHUB_TOKEN"] = gh
+              updates["GH_TOKEN"] = gh
+          if oc:
+              updates["OPENCODE_API_KEY"] = oc
+          if gm:
+              updates["GEMINI_API_KEY"] = gm
+          if not updates:
+              sys.exit(0)
+          lines = env_path.read_text(encoding="utf-8").splitlines()
+          seen = set()
+          out = []
+          for line in lines:
+              k = line.split("=", 1)[0].strip() if "=" in line else ""
+              if k in updates:
+                  out.append(f"{k}={shlex.quote(updates[k])}")
+                  seen.add(k)
+              else:
+                  out.append(line)
+          for k, v in updates.items():
+              if k not in seen:
+                  out.append(f"{k}={shlex.quote(v)}")
+          env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+          os.chmod(env_path, 0o600)
+          PY
+
+          if [ ! -d "$BASE_DIR/gateway-deps/node_modules/express" ]; then
+            (cd "$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express --production >/dev/null)
+          fi
+          ln -sfn "$BASE_DIR/gateway-deps/node_modules" "$APP_DIR/node_modules"
+
+          if [ "${RUN_REHYDRATE:-false}" = "true" ]; then
+            set -a
+            # shellcheck disable=SC1090
+            . "$ENV_FILE"
+            set +a
+            chmod +x "$APP_DIR/scripts/factory/rehydrate.sh"
+            bash "$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
+            systemctl restart \
+              excalidraw-factory-cbm.service \
+              excalidraw-factory-ladybug.service \
+              excalidraw-factory-decision.service \
+              excalidraw-factory-archon.service \
+              excalidraw-factory-gateway.service
+          else
+            systemctl restart excalidraw-factory-gateway.service
+          fi
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3080/api/gateway/health >/dev/null 2>&1; then
+              echo "Factory gateway healthy on 127.0.0.1:3080."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Gateway health check failed after deploy" >&2
+          exit 1
+          REMOTE_SCRIPT

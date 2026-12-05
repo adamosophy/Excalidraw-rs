@@ -21,6 +21,9 @@ export interface DecisionModelState {
   license: string;
   backend: string;
   warmMs?: number | null;
+  sessionLoaded?: boolean;
+  lazyLoad?: boolean;
+  idleUnloadSec?: number;
   error?: string | null;
 }
 
@@ -386,4 +389,7 @@ export interface WorkspaceState {
   pagesStatus?: GitHubPagesStatus;
   activityHeatmap?: DailyActivityCell[];
   toolInventory?: ToolInventorySummary;
+  hostMode?: 'remote' | 'local' | 'standby';
+  remoteHost?: string | null;
+  remoteConnected?: boolean;
 }

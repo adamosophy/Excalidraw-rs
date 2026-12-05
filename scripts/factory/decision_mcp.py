@@ -6,6 +6,7 @@ import argparse
 from collections import deque
 import contextlib
 import datetime
+import gc
 import json
 import logging
 import math
@@ -28,12 +29,18 @@ from starlette.routing import Mount, Route
 from tokenizers import Tokenizer
 import uvicorn
 
+CACHE_DIR = Path(os.environ.get("FACTORY_CACHE_DIR", "/root/.factory-cache"))
 MODEL_DIR = Path(
     os.environ.get(
         "DECISION_MODEL_DIR",
-        "/root/.factory-cache/decision-model/julia-1-onnx",
+        str(CACHE_DIR / "decision-model/julia-1-onnx"),
     )
 )
+PID_FILE = Path(os.environ.get("DECISION_PID_FILE", "/tmp/decision-mcp.pid"))
+LOW_RAM = os.environ.get("FACTORY_LOW_RAM", "0") == "1"
+LAZY_LOAD = os.environ.get("DECISION_LAZY_LOAD", "1" if LOW_RAM else "0") == "1"
+IDLE_UNLOAD_SEC = max(0, int(os.environ.get("DECISION_IDLE_UNLOAD_SEC", "300" if LOW_RAM else "0")))
+
 MODEL_ID = "local/julia-1-onnx"
 UPSTREAM_REPO = "SupersonicLabs/Julia-1-ONNX"
 TYPES = {"choice": 0, "score": 1, "noul": 2}
@@ -52,6 +59,7 @@ _mask_id = 4
 _mask_token = "<mask>"
 _last_error: str | None = None
 _warm_ms: int | None = None
+_last_used_mono = 0.0
 
 _activity_lock = threading.Lock()
 _activity_log: deque[dict] = deque(maxlen=40)
@@ -105,8 +113,9 @@ def _model_files_ready() -> bool:
 
 
 def _get_engine() -> tuple[ort.InferenceSession, Tokenizer]:
-    global _session, _tokenizer, _cls_id, _sep_id, _mask_id, _mask_token, _last_error, _warm_ms
+    global _session, _tokenizer, _cls_id, _sep_id, _mask_id, _mask_token, _last_error, _warm_ms, _last_used_mono
     with _engine_lock:
+        _last_used_mono = time.monotonic()
         if _session is not None and _tokenizer is not None:
             return _session, _tokenizer
         if not _model_files_ready():
@@ -129,8 +138,11 @@ def _get_engine() -> tuple[ort.InferenceSession, Tokenizer]:
             _mask_token = mask_tok
 
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = min(4, max(1, os.cpu_count() or 2))
+            opts.intra_op_num_threads = 1 if LOW_RAM else min(4, max(1, os.cpu_count() or 2))
             opts.inter_op_num_threads = 1
+            if LOW_RAM:
+                opts.enable_cpu_mem_arena = False
+                opts.enable_mem_pattern = False
             sess = ort.InferenceSession(
                 str(MODEL_DIR / "model.onnx"),
                 sess_options=opts,
@@ -140,11 +152,24 @@ def _get_engine() -> tuple[ort.InferenceSession, Tokenizer]:
             _session = sess
             _last_error = None
             _warm_ms = int(round((time.monotonic() - t0) * 1000))
-            logger.info("Loaded %s in %dms", MODEL_ID, _warm_ms)
+            _last_used_mono = time.monotonic()
+            logger.info("Loaded %s in %dms (low_ram=%s)", MODEL_ID, _warm_ms, LOW_RAM)
             return _session, _tokenizer
         except Exception as exc:
             _last_error = str(exc)
             raise
+
+
+def _unload_idle_loop() -> None:
+    global _session, _tokenizer
+    while IDLE_UNLOAD_SEC > 0:
+        time.sleep(min(30, max(5, IDLE_UNLOAD_SEC // 4)))
+        with _engine_lock:
+            if _session is not None and _last_used_mono > 0 and (time.monotonic() - _last_used_mono) >= IDLE_UNLOAD_SEC:
+                _session = None
+                _tokenizer = None
+                gc.collect()
+                logger.info("Unloaded %s after %ds idle to reclaim RAM", MODEL_ID, IDLE_UNLOAD_SEC)
 
 
 def _encode_text(tok: Tokenizer, text: str) -> list[int]:
@@ -253,6 +278,9 @@ def run_decisions(rows: list[dict[str, Any]], strict: bool = False) -> list[dict
         },
     )[0]
     dur_ms = int(round((time.monotonic() - t0) * 1000))
+    with _engine_lock:
+        global _last_used_mono
+        _last_used_mono = time.monotonic()
 
     results: list[dict[str, Any]] = []
     for i, item in enumerate(items):
@@ -429,17 +457,21 @@ else:
 
 def _health_payload() -> dict[str, Any]:
     files_ok = _model_files_ready()
-    ready = _session is not None and _tokenizer is not None
-    if files_ok and not ready and _last_error is None:
+    session_loaded = _session is not None and _tokenizer is not None
+    if files_ok and not session_loaded and not LAZY_LOAD and _last_error is None:
         try:
             _get_engine()
-            ready = True
+            session_loaded = True
         except Exception:
-            ready = False
+            session_loaded = False
+    ready = (files_ok and _last_error is None) if LAZY_LOAD else session_loaded
     return {
         "ok": True,
         "ready": ready,
         "filesPresent": files_ok,
+        "sessionLoaded": session_loaded,
+        "lazyLoad": LAZY_LOAD,
+        "idleUnloadSec": IDLE_UNLOAD_SEC,
         "model": MODEL_ID,
         "upstream": UPSTREAM_REPO,
         "params": "144.3M",
@@ -514,13 +546,22 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=3178)
     args = parser.parse_args()
 
-    Path("/tmp/decision-mcp.pid").write_text(str(os.getpid()), encoding="utf-8")
-    if _model_files_ready():
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    if IDLE_UNLOAD_SEC > 0:
+        threading.Thread(target=_unload_idle_loop, daemon=True).start()
+    if _model_files_ready() and not LAZY_LOAD:
         try:
             _get_engine()
         except Exception as exc:
             logger.warning("Deferred decision model warmup: %s", exc)
-    logger.info("Decision MCP server ready (/mcp + /sse + /decide) on %s:%s", args.host, args.port)
+    logger.info(
+        "Decision MCP server ready (/mcp + /sse + /decide, lazy=%s, idle_unload=%ss) on %s:%s",
+        LAZY_LOAD,
+        IDLE_UNLOAD_SEC,
+        args.host,
+        args.port,
+    )
     uvicorn.run(build_starlette_app(), host=args.host, port=args.port, log_level="warning")
 
 

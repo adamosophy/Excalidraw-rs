@@ -1,21 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-exec 9>/tmp/factory-rehydrate.lock
+exec 9>"${FACTORY_REHYDRATE_LOCK:-/tmp/factory-rehydrate.lock}"
 flock 9
 
 UPGRADE_FORCE=0
+LOW_RAM="${FACTORY_LOW_RAM:-0}"
 for arg in "$@"; do
   case "$arg" in
     --upgrade) UPGRADE_FORCE=1 ;;
+    --low-ram) LOW_RAM=1 ;;
   esac
 done
 [ "${FACTORY_UPGRADE:-0}" = "1" ] && UPGRADE_FORCE=1
+export FACTORY_LOW_RAM="$LOW_RAM"
 
-# Keep ALL mutable runtime checkouts and configs outside /app/applet so AI Studio snapshots never collide.
-RUNTIME_DIR="/root/.factory-runtime"
-SEED_DIR="/app/applet/scripts/factory"
-CACHE_DIR="/root/.factory-cache"
+if [ "$LOW_RAM" = "1" ]; then
+  export UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-2}"
+  export BUN_CONFIG_MAX_HTTP_REQUESTS="${BUN_CONFIG_MAX_HTTP_REQUESTS:-4}"
+  export RANGE_WORKERS="${RANGE_WORKERS:-4}"
+else
+  export RANGE_WORKERS="${RANGE_WORKERS:-12}"
+fi
+
+# Keep ALL mutable runtime checkouts and configs outside workspace snapshots.
+FACTORY_HOME="${FACTORY_HOME:-/root}"
+RUNTIME_DIR="${FACTORY_RUNTIME_DIR:-/root/.factory-runtime}"
+APPLET_ROOT="${APPLET_ROOT:-/app/applet}"
+SEED_DIR="${FACTORY_SEED_DIR:-$APPLET_ROOT/scripts/factory}"
+CACHE_DIR="${FACTORY_CACHE_DIR:-/root/.factory-cache}"
+ENV_FILE="${FACTORY_REMOTE_ENV_FILE:-$FACTORY_HOME/.factory-env}"
+CBM_CACHE_DIR="${XDG_CACHE_HOME:-$FACTORY_HOME/.cache}/codebase-memory-mcp"
+UPGRADED_FLAG_FILE="${FACTORY_UPGRADED_FLAG:-/tmp/factory-upgraded.flag}"
 UPGRADE_STAMP_FILE="$CACHE_DIR/last-upgrade-check.ts"
 UPGRADE_TTL_SEC=21600
 
@@ -33,7 +49,7 @@ mark_upgraded() {
   printf "1\n" > "$WORK_STATUS_DIR/upgraded.$1"
 }
 
-rm -rf /app/applet/.factory-runtime
+rm -rf "$APPLET_ROOT/.factory-runtime"
 
 mkdir -p \
   "$RUNTIME_DIR/bin" \
@@ -46,7 +62,7 @@ mkdir -p \
   "$CACHE_DIR/decision-model/julia-1-onnx"
 chmod 700 "$RUNTIME_DIR/private" || true
 
-# Sync persistent factory scripts/configs into /root/.factory-runtime
+# Sync persistent factory scripts/configs into RUNTIME_DIR
 if [ -d "$SEED_DIR" ]; then
   for script_name in ladybug_memory_mcp.py sync_ladybug_memory.py decision_mcp.py record_tool_inventory.py; do
     if [ -f "$SEED_DIR/$script_name" ]; then
@@ -58,23 +74,24 @@ if [ -d "$SEED_DIR" ]; then
   [ -f "$RUNTIME_DIR/archon-home/config.yaml" ] || cp -f "$SEED_DIR/archon-config.yaml" "$RUNTIME_DIR/archon-home/config.yaml"
 fi
 
-[ -x /usr/local/bin/python ] || ln -sf /usr/bin/python3 /usr/local/bin/python
+[ -x /usr/local/bin/python ] || ln -sf /usr/bin/python3 /usr/local/bin/python || true
 
-[ -L /root/.cache/codebase-memory-mcp ] && rm -f /root/.cache/codebase-memory-mcp
-mkdir -p /root/.config /root/.cache/factory /root/.cache/codebase-memory-mcp
+[ -L "$CBM_CACHE_DIR" ] && rm -f "$CBM_CACHE_DIR"
+mkdir -p "$FACTORY_HOME/.config" "$FACTORY_HOME/.cache/factory" "$CBM_CACHE_DIR"
 # Remove stale 0-byte staging files left behind by interrupted container resets
-find /root/.cache/codebase-memory-mcp -maxdepth 1 -name '*.stage.*' -size 0 -delete >/dev/null 2>&1 || true
+find "$CBM_CACHE_DIR" -maxdepth 1 -name '*.stage.*' -size 0 -delete >/dev/null 2>&1 || true
 
-[ -d /root/.archon ] && [ ! -L /root/.archon ] && rm -rf /root/.archon
-[ -d /root/.config/opencode ] && [ ! -L /root/.config/opencode ] && rm -rf /root/.config/opencode
-[ -d /root/private ] && [ ! -L /root/private ] && rm -rf /root/private
-ln -sfn "$RUNTIME_DIR/archon-home" /root/.archon
-ln -sfn "$RUNTIME_DIR/opencode-config" /root/.config/opencode
-ln -sfn "$RUNTIME_DIR/private" /root/private
-ln -sfn "$CACHE_DIR/archon" /root/.cache/factory/archon
+[ -d "$FACTORY_HOME/.archon" ] && [ ! -L "$FACTORY_HOME/.archon" ] && rm -rf "$FACTORY_HOME/.archon"
+[ -d "$FACTORY_HOME/.config/opencode" ] && [ ! -L "$FACTORY_HOME/.config/opencode" ] && rm -rf "$FACTORY_HOME/.config/opencode"
+[ -d "$FACTORY_HOME/private" ] && [ ! -L "$FACTORY_HOME/private" ] && rm -rf "$FACTORY_HOME/private"
+ln -sfn "$RUNTIME_DIR/archon-home" "$FACTORY_HOME/.archon"
+ln -sfn "$RUNTIME_DIR/opencode-config" "$FACTORY_HOME/.config/opencode"
+ln -sfn "$RUNTIME_DIR/private" "$FACTORY_HOME/private"
+ln -sfn "$CACHE_DIR/archon" "$FACTORY_HOME/.cache/factory/archon"
 
-# Refresh ephemeral mode-0600 environment file in /root (never inside /app/applet)
-python3 - <<'PY'
+# Refresh mode-0600 environment file outside applet snapshot (skip overwrite if externally managed systemd env)
+if [ -z "${FACTORY_REMOTE_ENV_FILE:-}" ] || [ ! -s "$ENV_FILE" ]; then
+  FACTORY_ENV_OUT="$ENV_FILE" python3 - <<'PY'
 import glob, os, pathlib, shlex
 vals = {}
 for k in ("GEMINI_API_KEY", "GITHUB_PAT", "OPENCODE_API_KEY"):
@@ -102,14 +119,18 @@ if "GITHUB_PAT" in vals:
     lines.append('export GITHUB_TOKEN="$GITHUB_PAT"')
     lines.append('export GH_TOKEN="$GITHUB_PAT"')
 lines.append("export USER=root")
-env_file = pathlib.Path("/root/.factory-env")
+env_file = pathlib.Path(os.environ["FACTORY_ENV_OUT"])
+env_file.parent.mkdir(parents=True, exist_ok=True)
 env_file.write_text("\n".join(lines) + "\n")
 os.chmod(env_file, 0o600)
 PY
+fi
 
-if [ -f /root/.factory-env ]; then
-  # shellcheck disable=SC1091
-  . /root/.factory-env
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
 fi
 
 CHECK_UPDATES=0
@@ -371,9 +392,9 @@ fi
     if [ -n "$(git -C "$RUNTIME_DIR/Excalidraw-rs" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
       git -C "$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
     fi
-    if [ -f "/app/applet/docs/session.md" ]; then
+    if [ -f "$APPLET_ROOT/docs/session.md" ]; then
       mkdir -p "$RUNTIME_DIR/Excalidraw-rs/docs"
-      cp -f "/app/applet/docs/session.md" "$RUNTIME_DIR/Excalidraw-rs/docs/session.md"
+      cp -f "$APPLET_ROOT/docs/session.md" "$RUNTIME_DIR/Excalidraw-rs/docs/session.md"
     fi
     git -C "$RUNTIME_DIR/Excalidraw-rs" config user.name "adamosophy" || true
     git -C "$RUNTIME_DIR/Excalidraw-rs" config user.email "eurasiansonline@gmail.com" || true
@@ -388,9 +409,10 @@ fi
 JSON
     fi
   fi
-  ln -sfn "$RUNTIME_DIR/Excalidraw-rs" /root/Excalidraw-rs
+  ln -sfn "$RUNTIME_DIR/Excalidraw-rs" "$FACTORY_HOME/Excalidraw-rs"
 ) &
 PID_REPO=$!
+[ "$LOW_RAM" = "1" ] && { wait "$PID_REPO" || true; }
 
 (
   if [ -x "$UV_BIN" ]; then
@@ -411,16 +433,18 @@ PID_LBVENV=$!
 
 wait "$PID_REPO" "$PID_LBVENV" || true
 
-# Synchronize LadybugDB + index Excalidraw-rs immediately before heavy Phase 2 downloads
+# Synchronize LadybugDB + index Excalidraw-rs immediately before Phase 2
 if [ -x "$CACHE_DIR/ladybug-venv/bin/python" ] && [ -f "$RUNTIME_DIR/bin/sync_ladybug_memory.py" ]; then
   if [ ! -f "$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" ] || [ -f "$WORK_STATUS_DIR/upgraded.ladybug mcp-sdk" ]; then
-    "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" >/dev/null 2>&1 || true
+    APPLET_ROOT="$APPLET_ROOT" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" LADYBUG_DB_PATH="$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" \
+      "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" >/dev/null 2>&1 || true
   fi
 fi
 
 if [ -x /usr/local/bin/codebase-memory-mcp ] && [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
-  if [ ! -s "/root/.cache/codebase-memory-mcp/root-.factory-runtime-Excalidraw-rs.db" ] || [ -f "$WORK_STATUS_DIR/upgraded.codebase-memory-mcp" ]; then
-    /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path "$RUNTIME_DIR/Excalidraw-rs" >/dev/null 2>&1 || true
+  if [ -z "$(find "$CBM_CACHE_DIR" -maxdepth 1 -name '*Excalidraw-rs*.db' -size +0c 2>/dev/null || true)" ] || [ -f "$WORK_STATUS_DIR/upgraded.codebase-memory-mcp" ]; then
+    HOME="$FACTORY_HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$FACTORY_HOME/.cache}" \
+      /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path "$RUNTIME_DIR/Excalidraw-rs" >/dev/null 2>&1 || true
   fi
 fi
 
@@ -469,6 +493,7 @@ fi
   [ -x "$CACHE_DIR/bin/opencode" ] && ln -sf "$CACHE_DIR/bin/opencode" /usr/local/bin/opencode
 ) &
 PID_OC=$!
+[ "$LOW_RAM" = "1" ] && { wait "$PID_OC" || true; }
 
 # 2b. Archon Orchestrator + Web UI
 (
@@ -526,22 +551,25 @@ PY
   fi
 ) &
 PID_ARCHON=$!
+[ "$LOW_RAM" = "1" ] && { wait "$PID_ARCHON" || true; }
 
 # 2c. Upstream Excalidraw shallow checkout + full AST index
 (
   if [ ! -d "$CACHE_DIR/excalidraw-upstream/.git" ]; then
     git clone --depth 1 --filter=blob:none https://github.com/excalidraw/excalidraw.git "$CACHE_DIR/excalidraw-upstream" >/dev/null 2>&1 || true
   fi
-  [ -d "$CACHE_DIR/excalidraw-upstream" ] && ln -sfn "$CACHE_DIR/excalidraw-upstream" /root/excalidraw-upstream
-  if [ -x /usr/local/bin/codebase-memory-mcp ] && [ -d "/root/excalidraw-upstream/.git" ]; then
-    if [ ! -s "/root/.cache/codebase-memory-mcp/root-.factory-cache-excalidraw-upstream.db" ] || [ -f "$WORK_STATUS_DIR/upgraded.codebase-memory-mcp" ]; then
-      /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path /root/excalidraw-upstream >/dev/null 2>&1 || true
+  [ -d "$CACHE_DIR/excalidraw-upstream" ] && ln -sfn "$CACHE_DIR/excalidraw-upstream" "$FACTORY_HOME/excalidraw-upstream"
+  if [ -x /usr/local/bin/codebase-memory-mcp ] && [ -d "$FACTORY_HOME/excalidraw-upstream/.git" ]; then
+    if [ -z "$(find "$CBM_CACHE_DIR" -maxdepth 1 -name '*excalidraw-upstream*.db' -size +0c 2>/dev/null || true)" ] || [ -f "$WORK_STATUS_DIR/upgraded.codebase-memory-mcp" ]; then
+      HOME="$FACTORY_HOME" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$FACTORY_HOME/.cache}" \
+        /usr/local/bin/codebase-memory-mcp cli index_repository --repo_path "$FACTORY_HOME/excalidraw-upstream" >/dev/null 2>&1 || true
     fi
   fi
 ) &
 PID_UPSTREAM=$!
+[ "$LOW_RAM" = "1" ] && { wait "$PID_UPSTREAM" || true; }
 
-# 2d. Decision Model Python runtime + 12-connection parallel HTTP Range downloader for Julia-1-ONNX
+# 2d. Decision Model Python runtime + parallel HTTP Range downloader for Julia-1-ONNX
 (
   DECISION_MODEL_DIR="$CACHE_DIR/decision-model/julia-1-onnx"
   mkdir -p "$DECISION_MODEL_DIR"
@@ -577,6 +605,7 @@ dest_dir = pathlib.Path(sys.argv[1])
 files = ["tokenizer.json", "tokenizer_config.json", "model.onnx", "model.onnx.data"]
 base_url = "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/resolve/main"
 ua = {"User-Agent": "Excalidraw-rs-Factory/2.0"}
+range_workers = max(1, min(16, int(os.environ.get("RANGE_WORKERS", "12"))))
 
 def resolve_head(url):
     req = urllib.request.Request(url, headers=ua, method="HEAD")
@@ -614,7 +643,7 @@ def fetch_file(fname):
     url = f"{base_url}/{fname}"
     final_url, size, accepts = resolve_head(url)
     if size >= 4 * 1024 * 1024 and accepts:
-        workers = 12
+        workers = range_workers
         chunk = (size + workers - 1) // workers
         with open(tmp, "wb") as fh:
             fh.truncate(size)
@@ -664,13 +693,14 @@ for flag in "$WORK_STATUS_DIR"/upgraded.*; do
 done
 
 if [ -x "$RUNTIME_DIR/bin/record_tool_inventory.py" ]; then
-  APPLET_ROOT="/app/applet" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" FACTORY_CACHE_DIR="$CACHE_DIR" \
+  APPLET_ROOT="$APPLET_ROOT" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" FACTORY_CACHE_DIR="$CACHE_DIR" \
     python3 "$RUNTIME_DIR/bin/record_tool_inventory.py" >/dev/null 2>&1 || true
 fi
 
 if [ -x "$CACHE_DIR/ladybug-venv/bin/python" ] && [ -f "$RUNTIME_DIR/bin/sync_ladybug_memory.py" ]; then
   if [ ! -f "$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" ] || [ -n "$UPGRADED_COMPONENTS" ]; then
-    "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" >/dev/null 2>&1 || true
+    APPLET_ROOT="$APPLET_ROOT" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" LADYBUG_DB_PATH="$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" \
+      "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" >/dev/null 2>&1 || true
   fi
 fi
 
@@ -678,5 +708,5 @@ if [ "$CHECK_UPDATES" = "1" ]; then
   printf "%s\n" "$NOW_EPOCH" > "$UPGRADE_STAMP_FILE"
 fi
 if [ -n "$UPGRADED_COMPONENTS" ]; then
-  printf "%s\n" "$UPGRADED_COMPONENTS" > /tmp/factory-upgraded.flag
+  printf "%s\n" "$UPGRADED_COMPONENTS" > "$UPGRADED_FLAG_FILE"
 fi

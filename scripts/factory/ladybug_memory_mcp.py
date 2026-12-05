@@ -28,8 +28,11 @@ import uvicorn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_ladybug_memory as sync_mod
 
-DB_DIR = Path("/root/.factory-cache/ladybug-memory")
-DB_PATH = DB_DIR / "excalidraw-rs.lbug"
+CACHE_DIR = Path(os.environ.get("FACTORY_CACHE_DIR", "/root/.factory-cache"))
+DB_PATH = Path(os.environ.get("LADYBUG_DB_PATH", str(CACHE_DIR / "ladybug-memory/excalidraw-rs.lbug")))
+DB_DIR = DB_PATH.parent
+PID_FILE = Path(os.environ.get("LADYBUG_PID_FILE", "/tmp/ladybug-mcp.pid"))
+WATCH_INTERVAL_SEC = max(2.0, float(os.environ.get("LADYBUG_WATCH_INTERVAL_SEC", "15" if os.environ.get("FACTORY_LOW_RAM") == "1" else "4")))
 
 logging.basicConfig(level=logging.INFO, format="[ladybug] %(levelname)s - %(message)s")
 logger = logging.getLogger("ladybug_memory_mcp")
@@ -527,7 +530,7 @@ def run_sync_now(trigger: str = "http:/sync") -> dict:
 def _doc_watch_loop() -> None:
     last_fp = _watched_fingerprint()
     while True:
-        time.sleep(4.0)
+        time.sleep(WATCH_INTERVAL_SEC)
         try:
             cur_fp = _watched_fingerprint()
             if cur_fp != last_fp:
@@ -593,7 +596,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=3177)
     args = parser.parse_args()
 
-    Path("/tmp/ladybug-mcp.pid").write_text(str(os.getpid()), encoding="utf-8")
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     _get_conn()
     watcher = threading.Thread(target=_doc_watch_loop, daemon=True)
     watcher.start()

@@ -1,11 +1,12 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createServer as createViteServer } from 'vite';
 import type {
   ArchonTiers,
   BootstrapStatus,
@@ -47,15 +48,27 @@ import type {
 const execFileAsync = promisify(execFile);
 
 const PORT = 3000;
-const ARCHON_WEB_PORT = 3090;
+const ARCHON_WEB_PORT = Number(process.env.ARCHON_WEB_PORT || 3090);
 const GITHUB_OWNER = 'adamosophy';
 const GITHUB_REPO = 'Excalidraw-rs';
 
-// Keep ALL runtime checkouts, DBs, and mutable configs outside /app/applet
-const RUNTIME_DIR = '/root/.factory-runtime';
-const REPO_DIR = path.join(RUNTIME_DIR, 'Excalidraw-rs');
-const CACHE_DIR = '/root/.factory-cache';
-const SEED_DIR = path.resolve(import.meta.dirname, 'scripts/factory');
+const IS_GATEWAY_MODE = process.env.FACTORY_GATEWAY_MODE === '1';
+const IS_SYSTEMD_MANAGED = process.env.FACTORY_SYSTEMD_MANAGED === '1';
+const IS_LOW_RAM = process.env.FACTORY_LOW_RAM === '1';
+const LISTEN_HOST = IS_GATEWAY_MODE ? (process.env.FACTORY_GATEWAY_HOST || '127.0.0.1') : '0.0.0.0';
+const LISTEN_PORT = IS_GATEWAY_MODE ? Number(process.env.FACTORY_GATEWAY_PORT || 3080) : PORT;
+const BASE_PREFIX = (() => {
+  const raw = (process.env.FACTORY_BASE_PREFIX || '').trim();
+  if (!raw || raw === '/') return '';
+  return '/' + raw.replace(/^\/+|\/+$/g, '');
+})();
+
+// Parameterized runtime checkouts, DBs, and mutable configs (supports both AI Studio container and /opt/excalidraw-factory VPS)
+const FACTORY_HOME = process.env.FACTORY_HOME || os.homedir() || '/root';
+const RUNTIME_DIR = process.env.FACTORY_RUNTIME_DIR || '/root/.factory-runtime';
+const REPO_DIR = process.env.EXCALIDRAW_RS_ROOT || path.join(RUNTIME_DIR, 'Excalidraw-rs');
+const CACHE_DIR = process.env.FACTORY_CACHE_DIR || '/root/.factory-cache';
+const SEED_DIR = process.env.FACTORY_SEED_DIR || path.resolve(import.meta.dirname, 'scripts/factory');
 const UPSTREAM_DIR = path.join(CACHE_DIR, 'excalidraw-upstream');
 const ARCHON_CACHE_DIR = path.join(CACHE_DIR, 'archon');
 const ARCHON_CURRENT_JSON = path.join(ARCHON_CACHE_DIR, 'current.json');
@@ -65,7 +78,11 @@ const SEED_ARCHON_CONFIG = path.join(SEED_DIR, 'archon-config.yaml');
 const REHYDRATE_SCRIPT = path.join(RUNTIME_DIR, 'rehydrate.sh');
 const REHYDRATE_LOG = path.join(CACHE_DIR, 'rehydrate.log');
 const ARCHON_WEB_LOG = path.join(CACHE_DIR, 'archon-web.log');
-const FACTORY_ENV = path.join(os.homedir(), '.factory-env');
+const FACTORY_ENV =
+  process.env.FACTORY_REMOTE_ENV_FILE ||
+  (fs.existsSync('/etc/excalidraw-factory/env')
+    ? '/etc/excalidraw-factory/env'
+    : path.join(FACTORY_HOME, '.factory-env'));
 const LADYBUG_HOST = '127.0.0.1';
 const LADYBUG_PORT = 3177;
 const LADYBUG_BASE_URL = `http://${LADYBUG_HOST}:${LADYBUG_PORT}`;
@@ -73,7 +90,7 @@ const LADYBUG_HEALTH_URL = `${LADYBUG_BASE_URL}/health`;
 const LADYBUG_ACTIVITY_URL = `${LADYBUG_BASE_URL}/activity`;
 const LADYBUG_GRAPH_URL = `${LADYBUG_BASE_URL}/graph`;
 const LADYBUG_SYNC_URL = `${LADYBUG_BASE_URL}/sync`;
-const LADYBUG_PID_FILE = '/tmp/ladybug-mcp.pid';
+const LADYBUG_PID_FILE = process.env.LADYBUG_PID_FILE || '/tmp/ladybug-mcp.pid';
 const LADYBUG_VENV_PY = path.join(CACHE_DIR, 'ladybug-venv/bin/python');
 const LADYBUG_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/ladybug_memory_mcp.py');
 const LADYBUG_LOG_FILE = path.join(CACHE_DIR, 'ladybug-memory/mcp-sse.log');
@@ -87,19 +104,18 @@ const DECISION_VENV_PY = path.join(CACHE_DIR, 'decision-venv/bin/python');
 const DECISION_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/decision_mcp.py');
 const DECISION_MODEL_DIR = path.join(CACHE_DIR, 'decision-model/julia-1-onnx');
 const DECISION_LOG_FILE = path.join(CACHE_DIR, 'decision-model/mcp-sse.log');
-const CBM_ACTIVITY_DB = path.join(os.homedir(), '.cache/codebase-memory-mcp/activity.db');
-const CBM_REPO_DB = path.join(
-  os.homedir(),
-  '.cache/codebase-memory-mcp/root-.factory-runtime-Excalidraw-rs.db',
+const CBM_CACHE_DIR = path.join(
+  process.env.XDG_CACHE_HOME || path.join(FACTORY_HOME, '.cache'),
+  'codebase-memory-mcp',
 );
-const CBM_UPSTREAM_DB = path.join(
-  os.homedir(),
-  '.cache/codebase-memory-mcp/root-.factory-cache-excalidraw-upstream.db',
-);
+const mangleCbmDb = (dirPath: string) => `${dirPath.replace(/^\/+/, '').replace(/\//g, '-')}.db`;
+const CBM_ACTIVITY_DB = path.join(CBM_CACHE_DIR, 'activity.db');
+const CBM_REPO_DB = path.join(CBM_CACHE_DIR, mangleCbmDb(REPO_DIR));
+const CBM_UPSTREAM_DB = path.join(CBM_CACHE_DIR, mangleCbmDb(UPSTREAM_DIR));
 const ACTIVITY_HISTORY_FILE = path.join(CACHE_DIR, 'activity-history.json');
 const PENDING_COMMIT_FILE = path.join(CACHE_DIR, 'pending-commit-message.txt');
 const LOCAL_PUSHES_FILE = path.join(CACHE_DIR, 'recent-pushes.json');
-const UPGRADED_FLAG_FILE = '/tmp/factory-upgraded.flag';
+const UPGRADED_FLAG_FILE = process.env.FACTORY_UPGRADED_FLAG || '/tmp/factory-upgraded.flag';
 
 interface ArchonRuntimePaths {
   tag: string;
@@ -408,7 +424,7 @@ function loadFactoryEnv(): NodeJS.ProcessEnv {
     if (fs.existsSync(FACTORY_ENV)) {
       const content = fs.readFileSync(FACTORY_ENV, 'utf-8');
       for (const line of content.split('\n')) {
-        const match = line.match(/^\s*export\s+([A-Za-z0-9_]+)=(.+)\s*$/);
+        const match = line.match(/^\s*(?:export\s+)?([A-Za-z0-9_]+)=(.+)\s*$/);
         if (!match) continue;
         const key = match[1];
         let val = match[2].trim();
@@ -421,7 +437,7 @@ function loadFactoryEnv(): NodeJS.ProcessEnv {
         if (val === '$GITHUB_PAT' && env.GITHUB_PAT) {
           val = env.GITHUB_PAT;
         }
-        env[key] = val;
+        if (!env[key]) env[key] = val;
       }
     }
   } catch {
@@ -430,6 +446,71 @@ function loadFactoryEnv(): NodeJS.ProcessEnv {
   if (!env.GH_TOKEN && env.GITHUB_PAT) env.GH_TOKEN = env.GITHUB_PAT;
   if (!env.GITHUB_TOKEN && env.GITHUB_PAT) env.GITHUB_TOKEN = env.GITHUB_PAT;
   return env;
+}
+
+interface RemoteGatewayConfig {
+  origin: string;
+  basePath: string;
+  token: string;
+  host: string;
+}
+
+function parseRemoteGatewayConfig(): RemoteGatewayConfig | null {
+  if (IS_GATEWAY_MODE) return null;
+  const env = loadFactoryEnv();
+  const rawUrl = (env.FACTORY_REMOTE_URL || '').trim();
+  const token = (env.FACTORY_REMOTE_TOKEN || '').trim();
+  if (!rawUrl || !token) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    const hostLower = parsed.hostname.toLowerCase();
+    if (
+      hostLower === 'metadata.google.internal' ||
+      hostLower.startsWith('169.254.') ||
+      hostLower.startsWith('fe80:') ||
+      hostLower === '0.0.0.0'
+    ) {
+      return null;
+    }
+    const basePath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+    return {
+      origin: parsed.origin,
+      basePath,
+      token,
+      host: parsed.host,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const REMOTE_CONFIG = parseRemoteGatewayConfig();
+
+function resolveRemoteUrl(reqUrl: string): string {
+  if (!REMOTE_CONFIG) return '';
+  const cleanUrl = reqUrl.startsWith('/') ? reqUrl : `/${reqUrl}`;
+  return `${REMOTE_CONFIG.origin}${REMOTE_CONFIG.basePath}${cleanUrl}`;
+}
+
+function timingSafeTokenMatch(expected: string, actual: string): boolean {
+  if (!expected || !actual) return false;
+  const a = crypto.createHash('sha256').update(expected).digest();
+  const b = crypto.createHash('sha256').update(actual).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function hasLocalRuntimeCached(): boolean {
+  const hasOc = Boolean(resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]));
+  const hasLb = fs.existsSync(LADYBUG_VENV_PY);
+  const archonPaths = getArchonRuntimePaths();
+  const hasArchon = Boolean(archonPaths.webDist && fs.existsSync(path.join(archonPaths.webDist, 'index.html')));
+  return hasOc && hasLb && hasArchon;
+}
+
+function isStandbyClientMode(): boolean {
+  return !REMOTE_CONFIG && !IS_GATEWAY_MODE && !IS_SYSTEMD_MANAGED && !hasLocalRuntimeCached() && !rehydratePromise;
 }
 
 let ladybugProc: ChildProcess | null = null;
@@ -469,12 +550,13 @@ function cleanOrphanedCbmStageFiles(): void {
 }
 
 function ensureCodebaseMemoryKeepalive(): void {
-  if (shuttingDown) return;
+  if (shuttingDown || IS_SYSTEMD_MANAGED || REMOTE_CONFIG || isStandbyClientMode()) return;
   if (cbmKeepaliveProc && !cbmKeepaliveProc.killed && cbmKeepaliveProc.exitCode === null) return;
-  if (!fs.existsSync('/usr/local/bin/codebase-memory-mcp')) return;
+  const cbmBin = resolveBin(['/usr/local/bin/codebase-memory-mcp', path.join(CACHE_DIR, 'bin/codebase-memory-mcp')]);
+  if (!cbmBin) return;
 
   try {
-    const child = spawn('/usr/local/bin/codebase-memory-mcp', [], {
+    const child = spawn(cbmBin, [], {
       cwd: RUNTIME_DIR,
       env: loadFactoryEnv(),
       stdio: ['pipe', 'ignore', 'ignore'],
@@ -482,7 +564,7 @@ function ensureCodebaseMemoryKeepalive(): void {
     cbmKeepaliveProc = child;
     child.on('exit', () => {
       if (cbmKeepaliveProc === child) cbmKeepaliveProc = null;
-      if (!shuttingDown) {
+      if (!shuttingDown && !IS_SYSTEMD_MANAGED && !REMOTE_CONFIG && !isStandbyClientMode()) {
         setTimeout(() => {
           ensureCodebaseMemoryKeepalive();
         }, 4000);
@@ -518,7 +600,7 @@ async function isLadybugHealthy(): Promise<boolean> {
 }
 
 async function ensureLadybugMemoryServer(): Promise<void> {
-  if (shuttingDown) return;
+  if (shuttingDown || IS_SYSTEMD_MANAGED || REMOTE_CONFIG || isStandbyClientMode()) return;
   if (ladybugProc && !ladybugProc.killed && ladybugProc.exitCode === null) return;
   if (ladybugStarting) return ladybugStarting;
 
@@ -608,6 +690,7 @@ async function fetchDecisionHealth(): Promise<DecisionModelState> {
     fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx')) &&
     fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx.data')) &&
     fs.existsSync(path.join(DECISION_MODEL_DIR, 'tokenizer.json'));
+  const standby = isStandbyClientMode();
   const fallback: DecisionModelState = {
     ok: false,
     ready: false,
@@ -617,8 +700,13 @@ async function fetchDecisionHealth(): Promise<DecisionModelState> {
     params: '144.3M',
     license: 'Apache-2.0',
     backend: 'onnxruntime-cpu',
-    error: filesPresent ? 'Starting decision server' : 'Downloading Julia-1-ONNX weights',
+    error: standby
+      ? 'Paused in Thin Standby Mode'
+      : filesPresent
+        ? 'Starting decision server'
+        : 'Downloading Julia-1-ONNX weights',
   };
+  if (standby) return fallback;
   try {
     const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(1200) });
     if (!res.ok) return { ...fallback, error: `HTTP ${res.status}` };
@@ -629,7 +717,7 @@ async function fetchDecisionHealth(): Promise<DecisionModelState> {
 }
 
 async function ensureDecisionServer(): Promise<void> {
-  if (shuttingDown) return;
+  if (shuttingDown || IS_SYSTEMD_MANAGED || REMOTE_CONFIG || isStandbyClientMode()) return;
   if (decisionProc && !decisionProc.killed && decisionProc.exitCode === null) return;
   if (decisionStarting) return decisionStarting;
 
@@ -733,7 +821,7 @@ async function ensureArchonCodebaseRegistered(): Promise<void> {
 }
 
 async function ensureArchonWebServer(): Promise<void> {
-  if (shuttingDown) return;
+  if (shuttingDown || IS_SYSTEMD_MANAGED || REMOTE_CONFIG || isStandbyClientMode()) return;
   if (archonWebProc && !archonWebProc.killed && archonWebProc.exitCode === null) {
     void ensureArchonCodebaseRegistered();
     return;
@@ -746,8 +834,9 @@ async function ensureArchonWebServer(): Promise<void> {
       return;
     }
     const archonPaths = getArchonRuntimePaths();
+    const bunBin = resolveBin(['/usr/local/bin/bun', path.join(FACTORY_HOME, '.bun/bin/bun')]);
     if (
-      !fs.existsSync('/usr/local/bin/bun') ||
+      !bunBin ||
       !archonPaths.checkoutDir ||
       !fs.existsSync(path.join(archonPaths.checkoutDir, 'packages/cli/src/cli.ts')) ||
       !fs.existsSync(path.join(archonPaths.webDist, 'index.html'))
@@ -759,9 +848,10 @@ async function ensureArchonWebServer(): Promise<void> {
     const logFd = fs.openSync(ARCHON_WEB_LOG, 'a');
     const env = loadFactoryEnv();
     env.PORT = String(ARCHON_WEB_PORT);
+    env.HOME = FACTORY_HOME;
     env.ARCHON_HOME = path.join(RUNTIME_DIR, 'archon-home');
     const child = spawn(
-      '/usr/local/bin/bun',
+      bunBin,
       [
         path.join(archonPaths.checkoutDir, 'packages/cli/src/cli.ts'),
         'serve',
@@ -779,7 +869,7 @@ async function ensureArchonWebServer(): Promise<void> {
 
     child.on('exit', (code) => {
       if (archonWebProc === child) archonWebProc = null;
-      if (!shuttingDown && code !== 0) {
+      if (!shuttingDown && !IS_SYSTEMD_MANAGED && !REMOTE_CONFIG && !isStandbyClientMode() && code !== 0) {
         setTimeout(() => {
           void ensureArchonWebServer();
         }, 4000);
@@ -865,8 +955,8 @@ async function needsRuntimeHydration(): Promise<boolean> {
   return (
     !hasOpenCodeV2 ||
     !hasCbm ||
-    !fs.existsSync('/root/.archon') ||
-    !fs.existsSync('/root/.config/opencode') ||
+    !fs.existsSync(path.join(FACTORY_HOME, '.archon')) ||
+    !fs.existsSync(path.join(FACTORY_HOME, '.config/opencode')) ||
     !fs.existsSync(path.join(REPO_DIR, '.git')) ||
     !fs.existsSync(path.join(REPO_DIR, '.factory/consumer.json')) ||
     !hasMission ||
@@ -892,7 +982,7 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
   } catch {
     return;
   }
-  if (!upgraded) return;
+  if (!upgraded || IS_SYSTEMD_MANAGED) return;
   console.log(`Factory upgraded components (${upgraded}); recycling daemons cleanly...`);
 
   const killChild = (proc: ChildProcess | null): void => {
@@ -952,6 +1042,7 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
 }
 
 function triggerRehydrate(force = false, upgrade = false): Promise<void> {
+  if (REMOTE_CONFIG) return Promise.resolve();
   if (rehydratePromise) return rehydratePromise;
   syncFactorySeedFiles();
 
@@ -970,12 +1061,23 @@ function triggerRehydrate(force = false, upgrade = false): Promise<void> {
     rehydrateError = '';
     fs.mkdirSync(path.dirname(REHYDRATE_LOG), { recursive: true });
 
-    const args = upgrade ? [REHYDRATE_SCRIPT, '--upgrade'] : [REHYDRATE_SCRIPT];
+    const args = [REHYDRATE_SCRIPT];
+    if (upgrade) args.push('--upgrade');
+    if (IS_LOW_RAM) args.push('--low-ram');
     await new Promise<void>((resolve, reject) => {
       const logFd = fs.openSync(REHYDRATE_LOG, 'w');
       const child = spawn('bash', args, {
-        cwd: '/app/applet',
-        env: loadFactoryEnv(),
+        cwd: import.meta.dirname,
+        env: {
+          ...loadFactoryEnv(),
+          APPLET_ROOT: import.meta.dirname,
+          FACTORY_HOME,
+          FACTORY_RUNTIME_DIR: RUNTIME_DIR,
+          FACTORY_CACHE_DIR: CACHE_DIR,
+          EXCALIDRAW_RS_ROOT: REPO_DIR,
+          FACTORY_SEED_DIR: SEED_DIR,
+          ...(IS_LOW_RAM ? { FACTORY_LOW_RAM: '1' } : {}),
+        },
         stdio: ['ignore', logFd, logFd],
       });
       fs.closeSync(logFd);
@@ -1082,12 +1184,18 @@ function updateArchonTierInText(
 function syncOpenCodeWhitelist(freeModels: string[]): void {
   if (freeModels.length === 0) return;
   try {
+    const normalizedWhitelist = freeModels
+      .map((id) => (id.startsWith('opencode/') ? id.slice('opencode/'.length) : id))
+      .filter(Boolean);
+    const cbmBin =
+      resolveBin(['/usr/local/bin/codebase-memory-mcp', path.join(CACHE_DIR, 'bin/codebase-memory-mcp')]) ||
+      '/usr/local/bin/codebase-memory-mcp';
     const configObj = {
       $schema: 'https://opencode.ai/config.json',
       enabled_providers: ['opencode'],
       provider: {
         opencode: {
-          whitelist: freeModels,
+          whitelist: normalizedWhitelist,
         },
       },
       mcp: {
@@ -1099,7 +1207,7 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
           },
           'codebase-memory': {
             type: 'local',
-            command: ['/usr/local/bin/codebase-memory-mcp'],
+            command: [cbmBin],
             disabled: false,
           },
           'decision-model': {
@@ -1115,6 +1223,13 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
     const prev = fs.existsSync(OPENCODE_CONFIG) ? fs.readFileSync(OPENCODE_CONFIG, 'utf-8') : '';
     if (prev !== serialized) {
       fs.writeFileSync(OPENCODE_CONFIG, serialized, 'utf-8');
+      const ocBin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
+      if (ocBin) {
+        void execFileAsync(ocBin, ['service', 'restart'], {
+          env: loadFactoryEnv(),
+          timeout: 8000,
+        }).catch(() => undefined);
+      }
     }
   } catch (err) {
     console.error('Failed to sync opencode.jsonc whitelist:', err);
@@ -1393,6 +1508,60 @@ function syncRepoFromApplet(): void {
       fs.rmSync(dstJpg, { force: true });
     }
   }
+}
+
+function withGitAuthEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const token = (baseEnv.GITHUB_PAT || baseEnv.GH_TOKEN || baseEnv.GITHUB_TOKEN || '').trim();
+  const nextEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  if (!token) return nextEnv;
+  const askpassPath = path.join(RUNTIME_DIR, 'private', 'git-askpass.sh');
+  try {
+    fs.mkdirSync(path.dirname(askpassPath), { recursive: true, mode: 0o700 });
+    const script =
+      '#!/bin/sh\ncase "$1" in\n  *Username*|*username*) printf "%s\\n" "x-access-token" ;;\n  *) printf "%s\\n" "${GIT_ASKPASS_TOKEN:-}" ;;\nesac\n';
+    if (!fs.existsSync(askpassPath) || fs.readFileSync(askpassPath, 'utf-8') !== script) {
+      fs.writeFileSync(askpassPath, script, { mode: 0o700 });
+    }
+    fs.chmodSync(askpassPath, 0o700);
+    nextEnv.GIT_ASKPASS = askpassPath;
+    nextEnv.GIT_ASKPASS_TOKEN = token;
+  } catch {
+    // Non-fatal fallback
+  }
+  return nextEnv;
+}
+
+let lightweightClonePromise: Promise<{ ok: boolean; error?: string }> | null = null;
+
+async function ensureLightweightRepoCheckout(): Promise<{ ok: boolean; error?: string }> {
+  if (fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    return { ok: true };
+  }
+  if (lightweightClonePromise) return lightweightClonePromise;
+  lightweightClonePromise = (async () => {
+    try {
+      const env = withGitAuthEnv(loadFactoryEnv());
+      const repoUrl = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}.git`;
+      fs.mkdirSync(path.dirname(REPO_DIR), { recursive: true });
+      await execFileAsync(
+        'git',
+        ['clone', '--depth', '25', '--branch', 'main', repoUrl, REPO_DIR],
+        { env, timeout: 45000 },
+      );
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Lightweight git clone failed',
+      };
+    } finally {
+      lightweightClonePromise = null;
+    }
+  })();
+  return lightweightClonePromise;
 }
 
 function readPendingCommitMessage(): string {
@@ -1727,10 +1896,11 @@ function buildUntrackedFileDiff(relPath: string): {
 }
 
 async function readPendingGitChanges(): Promise<PendingChangesPayload> {
-  if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
-    return { ok: false, branch: 'main', files: [], totalAdditions: 0, totalDeletions: 0, error: 'Repository clone is still initializing' };
+  const ready = await ensureLightweightRepoCheckout();
+  if (!ready.ok) {
+    return { ok: false, branch: 'main', files: [], totalAdditions: 0, totalDeletions: 0, error: ready.error || 'Repository clone unavailable' };
   }
-  const env = loadFactoryEnv();
+  const env = withGitAuthEnv(loadFactoryEnv());
   syncRepoFromApplet();
 
   const [branchRes, statusRes, diffRes] = await Promise.all([
@@ -1838,22 +2008,173 @@ let ghCache: CachedGitHubState = {
   },
 };
 
+async function fetchGitHubRestJson<T>(apiPath: string, token?: string): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Excalidraw-rs-MissionControl/2.0',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`https://api.github.com/${apiPath.replace(/^\/+/, '')}`, {
+    headers,
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) {
+    throw new Error(`GitHub REST HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
 async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
   if (!force && Date.now() - ghCache.fetchedAt < 30_000) {
     return ghCache;
   }
   const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
+  const env = loadFactoryEnv();
+  const token = env.GITHUB_PAT || env.GH_TOKEN || '';
+  const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
+
   if (!ghBin) {
-    ghCache = {
-      ...ghCache,
-      fetchedAt: Date.now(),
-      error: 'GitHub CLI not installed yet.',
-    };
+    try {
+      const [rawCommits, rawEvents, rawPrs, rawRunsObj, repoMeta] = await Promise.all([
+        fetchGitHubRestJson<
+          Array<{
+            sha?: string;
+            html_url?: string;
+            commit?: { message?: string; author?: { name?: string; date?: string } };
+            author?: { login?: string };
+          }>
+        >(`repos/${repoSlug}/commits?per_page=100`, token),
+        fetchGitHubRestJson<
+          Array<{
+            id?: string;
+            type?: string;
+            actor?: { login?: string };
+            created_at?: string;
+            payload?: {
+              ref?: string;
+              head?: string;
+              before?: string;
+              size?: number;
+              commits?: Array<{ sha?: string; message?: string }>;
+            };
+          }>
+        >(`repos/${repoSlug}/events?per_page=30`, token).catch(() => []),
+        fetchGitHubRestJson<
+          Array<{
+            number: number;
+            title: string;
+            state: string;
+            user?: { login?: string };
+            updated_at: string;
+            html_url: string;
+          }>
+        >(`repos/${repoSlug}/pulls?state=open&per_page=15`, token),
+        fetchGitHubRestJson<{
+          workflow_runs?: Array<{
+            id: number;
+            name?: string;
+            display_title?: string;
+            status: string;
+            conclusion: string | null;
+            head_branch?: string;
+            updated_at?: string;
+            html_url: string;
+          }>;
+        }>(`repos/${repoSlug}/actions/runs?per_page=15`, token).catch(() => ({ workflow_runs: [] })),
+        fetchGitHubRestJson<{ private?: boolean; visibility?: string; has_pages?: boolean }>(
+          `repos/${repoSlug}`,
+          token,
+        ).catch(() => ({}) as { private?: boolean; visibility?: string; has_pages?: boolean }),
+      ]);
+
+      const commits: GitHubCommit[] = rawCommits.map((c) => ({
+        sha: (c.sha ?? '').slice(0, 7),
+        message: (c.commit?.message ?? '').split('\n')[0] || '',
+        author: c.author?.login || c.commit?.author?.name || 'unknown',
+        date: c.commit?.author?.date || '',
+        url: c.html_url || `https://github.com/${repoSlug}/commit/${c.sha ?? ''}`,
+      }));
+
+      const commitByShortSha = new Map<string, GitHubCommit>();
+      for (const c of commits) commitByShortSha.set(c.sha, c);
+
+      const remotePushes: GitHubPushEvent[] = rawEvents
+        .filter((ev) => ev.type === 'PushEvent')
+        .map((ev) => {
+          const ref = ev.payload?.ref || 'refs/heads/main';
+          const branch = ref.replace(/^refs\/heads\//, '');
+          const headFull = ev.payload?.head || '';
+          const headSha = headFull.slice(0, 7);
+          const beforeSha = (ev.payload?.before || '').slice(0, 7);
+          const payloadCommits = ev.payload?.commits || [];
+          const latestMsg =
+            payloadCommits[payloadCommits.length - 1]?.message?.split('\n')[0] ||
+            commitByShortSha.get(headSha)?.message ||
+            `Push to ${branch}`;
+          return {
+            id: String(ev.id || headSha || ev.created_at || ''),
+            pusher: ev.actor?.login || GITHUB_OWNER,
+            ref,
+            branch,
+            headSha,
+            beforeSha,
+            commitCount: ev.payload?.size ?? (payloadCommits.length || 1),
+            message: latestMsg,
+            timestamp: ev.created_at || new Date().toISOString(),
+            url: `https://github.com/${repoSlug}/commit/${headFull}`,
+          };
+        });
+
+      const pulls: GitHubPull[] = rawPrs.map((p) => ({
+        number: p.number,
+        title: p.title,
+        state: p.state,
+        author: p.user?.login || 'unknown',
+        updatedAt: p.updated_at,
+        url: p.html_url,
+      }));
+
+      const workflowRuns: GitHubWorkflowRun[] = (rawRunsObj.workflow_runs || []).map((r) => ({
+        id: r.id,
+        name: r.name || r.display_title || 'Workflow',
+        status: r.status,
+        conclusion: r.conclusion ?? null,
+        branch: r.head_branch || 'main',
+        updatedAt: r.updated_at || '',
+        url: r.html_url,
+      }));
+
+      const pagesEnabled = Boolean(repoMeta.has_pages);
+      const visibility = repoMeta.visibility || (repoMeta.private ? 'private' : 'public');
+      const pagesUrl = `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`;
+      const pagesStatus: GitHubPagesStatus = {
+        enabled: pagesEnabled,
+        visibility,
+        url: pagesUrl,
+        message: pagesEnabled
+          ? 'Live GitHub Pages deployment active'
+          : repoMeta.private
+            ? 'GitHub Pages is not enabled for this private repository on a free GitHub plan. Switch repository visibility to public or upgrade the GitHub plan, then re-run Pages deployment.'
+            : 'GitHub Pages is not enabled in repository Settings -> Pages yet.',
+      };
+
+      ghCache = {
+        fetchedAt: Date.now(),
+        commits,
+        pushes: remotePushes.slice(0, 15),
+        pulls,
+        workflowRuns,
+        pagesStatus,
+      };
+    } catch (err) {
+      ghCache = {
+        ...ghCache,
+        fetchedAt: Date.now(),
+        error: err instanceof Error ? err.message : 'GitHub REST query failed',
+      };
+    }
     return ghCache;
   }
-
-  const env = loadFactoryEnv();
-  const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
   try {
     const [commitsRes, eventsRes, prsRes, runsRes, repoMetaRes] = await Promise.all([
       execFileAsync(
@@ -2873,22 +3194,32 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     status: resolveCrateStatus(c.name, mainCiGreen),
   }));
   const crateStatusCounts = countCrateStatuses(crates.map((c) => c.status));
+  const hostMode: WorkspaceState['hostMode'] = REMOTE_CONFIG
+    ? 'remote'
+    : hasLocalRuntimeCached()
+      ? 'local'
+      : 'standby';
+
   const healingAction =
     monitorHealingAction ||
-    (rehydrateStatus === 'running'
-      ? rehydratePhase
-      : !webReady
-        ? 'Starting Archon console in background'
-        : null);
+    (hostMode === 'standby'
+      ? null
+      : rehydrateStatus === 'running'
+        ? rehydratePhase
+        : !webReady
+          ? 'Starting Archon console in background'
+          : null);
 
   const computedBootstrapStatus: BootstrapStatus['status'] =
     rehydrateStatus === 'running'
       ? 'running'
       : rehydrateStatus === 'error'
         ? 'error'
-        : needsMore
+        : hostMode === 'standby'
           ? 'idle'
-          : 'ready';
+          : needsMore
+            ? 'idle'
+            : 'ready';
 
   const monitor: MonitorStatus = {
     autoSyncEnabled: true,
@@ -2907,22 +3238,27 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     upstreamDirExists,
     repoBranch,
     repoHeadSha,
+    hostMode,
+    remoteHost: REMOTE_CONFIG?.host ?? null,
+    remoteConnected: REMOTE_CONFIG ? true : undefined,
     bootstrap: {
       status: computedBootstrapStatus,
       phase:
         computedBootstrapStatus === 'running'
           ? rehydratePhase
-          : needsMore
-            ? 'Pending self-heal'
-            : 'Runtime ready',
+          : hostMode === 'standby'
+            ? 'Thin standby (remote unset)'
+            : needsMore
+              ? 'Pending self-heal'
+              : 'Runtime ready',
       logTail:
         rehydrateError
           ? [...readLogTail(REHYDRATE_LOG, 25), `Error: ${rehydrateError}`]
           : readLogTail(REHYDRATE_LOG, 25),
       binaries: {
         opencode: resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]),
-        codebaseMemory: resolveBin(['/usr/local/bin/codebase-memory-mcp']),
-        gh: resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']),
+        codebaseMemory: resolveBin(['/usr/local/bin/codebase-memory-mcp', path.join(CACHE_DIR, 'bin/codebase-memory-mcp')]),
+        gh: resolveBin(['/usr/local/bin/gh', '/usr/bin/gh', path.join(CACHE_DIR, 'bin/gh')]),
         uv: resolveBin(['/usr/local/bin/uv', path.join(CACHE_DIR, 'bin/uv')]),
         jq: resolveBin(['/usr/local/bin/jq', path.join(CACHE_DIR, 'bin/jq')]),
       },
@@ -2970,6 +3306,7 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
 
 const MISSION_CONTROL_API_PATHS = new Set([
   '/api/health',
+  '/api/gateway/health',
   '/api/state',
   '/api/events',
   '/api/memory/health',
@@ -3025,6 +3362,10 @@ const ARCHON_FULLWIDTH_STYLE =
   '<style id="mc-archon-fullwidth">.max-w-\\[680px\\],.max-w-\\[820px\\],.max-w-\\[940px\\],.max-w-\\[1000px\\],.max-w-\\[1100px\\],.container{max-width:none!important;width:100%!important;}</style>';
 
 function rewriteArchonHtmlForNestedFrame(html: string): string {
+  // Idempotent guard so gateway + remote client never double-inject shims or styles.
+  if (html.includes('id="mc-archon-fullwidth"')) {
+    return html;
+  }
   // Strip crossorigin on same-origin /assets/* tags regardless of attribute order so AI Studio preview auth cookies are sent.
   let rewritten = html.replace(
     /<(script|link)\b([^>]*)>/gi,
@@ -3141,6 +3482,224 @@ function proxyToArchon(req: express.Request, res: express.Response, targetPath: 
 type SseClient = { res: express.Response; id: number };
 let sseSeq = 0;
 const sseClients = new Set<SseClient>();
+let lastRemoteSnapshot: { state: WorkspaceState; memoryHealth?: MemoryHealth } | null = null;
+let remoteSseConnected = false;
+
+function decorateRemoteState(state: WorkspaceState): WorkspaceState {
+  if (!REMOTE_CONFIG) return state;
+  return {
+    ...state,
+    hostMode: 'remote',
+    remoteHost: REMOTE_CONFIG.host,
+    remoteConnected: remoteSseConnected,
+  };
+}
+
+function forwardRawToRemote(req: express.Request, res: express.Response, targetPath: string, rewriteHtml = false): void {
+  if (!REMOTE_CONFIG) {
+    res.status(503).send('Remote factory not configured');
+    return;
+  }
+  const dest = new URL(resolveRemoteUrl(targetPath));
+  const transport = dest.protocol === 'https:' ? https : http;
+  const headers: http.OutgoingHttpHeaders = {};
+  for (const [key, val] of Object.entries(req.headers)) {
+    const lower = key.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'host' || lower === 'authorization') continue;
+    if ((req.method === 'GET' || req.method === 'HEAD') && lower === 'content-length') continue;
+    if (val !== undefined) headers[key] = val;
+  }
+  headers.host = dest.host;
+  headers.authorization = `Bearer ${REMOTE_CONFIG.token}`;
+
+  const isAuthGetSession = req.path === '/api/auth/get-session' && req.method === 'GET';
+  const proxyReq = transport.request(
+    {
+      hostname: dest.hostname,
+      port: dest.port || (dest.protocol === 'https:' ? 443 : 80),
+      path: `${dest.pathname}${dest.search}`,
+      method: req.method,
+      headers,
+    },
+    (proxyRes) => {
+      const contentType = String(proxyRes.headers['content-type'] || '');
+      if (isAuthGetSession && contentType.includes('text/html')) {
+        proxyRes.resume();
+        res.status(200).json(null);
+        return;
+      }
+      if (rewriteHtml && contentType.includes('text/html')) {
+        const chunks: Buffer[] = [];
+        proxyRes.on('data', (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+        });
+        proxyRes.on('end', () => {
+          if (res.headersSent) return;
+          const rawHtml = Buffer.concat(chunks).toString('utf-8');
+          const rewritten = rewriteArchonHtmlForNestedFrame(rawHtml);
+          res.status(proxyRes.statusCode || 200);
+          for (const [key, val] of Object.entries(proxyRes.headers)) {
+            const lower = key.toLowerCase();
+            if (
+              val !== undefined &&
+              lower !== 'transfer-encoding' &&
+              lower !== 'content-length' &&
+              lower !== 'x-frame-options'
+            ) {
+              res.setHeader(key, val);
+            }
+          }
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(rewritten);
+        });
+        return;
+      }
+      res.status(proxyRes.statusCode || 502);
+      for (const [key, val] of Object.entries(proxyRes.headers)) {
+        const lower = key.toLowerCase();
+        if (val !== undefined && lower !== 'transfer-encoding' && lower !== 'x-frame-options') {
+          res.setHeader(key, val);
+        }
+      }
+      if (contentType.includes('text/event-stream')) {
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+      }
+      res.flushHeaders?.();
+      proxyRes.pipe(res);
+    },
+  );
+
+  res.on('close', () => {
+    if (!res.writableFinished && !proxyReq.destroyed) {
+      proxyReq.destroy();
+    }
+  });
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({
+        ok: false,
+        error: `Remote gateway unreachable (${REMOTE_CONFIG.host}): ${err.message}`,
+      });
+    }
+  });
+
+  if (req.readable && req.method !== 'GET' && req.method !== 'HEAD') {
+    req.pipe(proxyReq);
+  } else {
+    proxyReq.end();
+  }
+}
+
+async function fetchRemoteJson<T>(apiPath: string, init?: RequestInit): Promise<{ status: number; data: T }> {
+  if (!REMOTE_CONFIG) throw new Error('Remote gateway not configured');
+  const headers = new Headers(init?.headers || {});
+  headers.set('Authorization', `Bearer ${REMOTE_CONFIG.token}`);
+  if (init?.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const res = await fetch(resolveRemoteUrl(apiPath), {
+    ...init,
+    headers,
+    signal: init?.signal || AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  const data = (text ? JSON.parse(text) : {}) as T;
+  return { status: res.status, data };
+}
+
+function startRemoteSseRelay(): void {
+  if (!REMOTE_CONFIG) return;
+  let retryDelayMs = 1500;
+
+  const connect = () => {
+    if (shuttingDown || !REMOTE_CONFIG) return;
+    const url = new URL(resolveRemoteUrl('/api/events'));
+    const transport = url.protocol === 'https:' ? https : http;
+    const req = transport.request(
+      {
+        hostname: url.hostname,
+        port: url.port || (url.protocol === 'https:' ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${REMOTE_CONFIG.token}`,
+          Accept: 'text/event-stream',
+        },
+      },
+      (upstreamRes) => {
+        if (upstreamRes.statusCode !== 200) {
+          remoteSseConnected = false;
+          upstreamRes.resume();
+          setTimeout(connect, retryDelayMs);
+          retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.5));
+          return;
+        }
+        remoteSseConnected = true;
+        retryDelayMs = 1500;
+        let buffer = '';
+        upstreamRes.setEncoding('utf-8');
+        upstreamRes.on('data', (chunk: string) => {
+          buffer += chunk;
+          let idx = buffer.indexOf('\n\n');
+          while (idx !== -1) {
+            const rawBlock = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            idx = buffer.indexOf('\n\n');
+            if (!rawBlock.trim() || rawBlock.startsWith(':')) continue;
+            let eventName = 'message';
+            const dataLines: string[] = [];
+            for (const line of rawBlock.split('\n')) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+            }
+            if (eventName === 'snapshot' && dataLines.length > 0) {
+              try {
+                const parsed = JSON.parse(dataLines.join('\n')) as {
+                  state?: WorkspaceState;
+                  memoryHealth?: MemoryHealth;
+                };
+                if (parsed.state) {
+                  const snapshot = {
+                    state: decorateRemoteState(parsed.state),
+                    memoryHealth: parsed.memoryHealth,
+                  };
+                  lastRemoteSnapshot = snapshot;
+                  const payload = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
+                  for (const client of sseClients) {
+                    if (!client.res.writableEnded) {
+                      client.res.write(payload);
+                    }
+                  }
+                }
+              } catch {
+                // ignore malformed SSE frame
+              }
+            }
+          }
+        });
+        upstreamRes.on('end', () => {
+          remoteSseConnected = false;
+          if (!shuttingDown) setTimeout(connect, retryDelayMs);
+        });
+        upstreamRes.on('error', () => {
+          remoteSseConnected = false;
+          if (!shuttingDown) setTimeout(connect, retryDelayMs);
+        });
+      },
+    );
+    req.on('error', () => {
+      remoteSseConnected = false;
+      if (!shuttingDown) {
+        setTimeout(connect, retryDelayMs);
+        retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.5));
+      }
+    });
+    req.end();
+  };
+
+  connect();
+}
 
 async function readMemoryHealthPayload(): Promise<MemoryHealth> {
   if (!rehydratePromise) {
@@ -3215,7 +3774,10 @@ async function broadcastLiveSnapshot(): Promise<void> {
 }
 
 async function syncGitReposInBackground(): Promise<void> {
-  if (shuttingDown) return;
+  if (shuttingDown || REMOTE_CONFIG) return;
+  if (!fs.existsSync(path.join(REPO_DIR, '.git')) && !fs.existsSync(path.join(UPSTREAM_DIR, '.git'))) {
+    return;
+  }
   lastUpstreamCheckAt = new Date().toISOString();
   let changed = false;
   const env = loadFactoryEnv();
@@ -3253,18 +3815,19 @@ async function syncGitReposInBackground(): Promise<void> {
     tryFastForwardRepo(UPSTREAM_DIR),
   ]);
 
-  if (repoMoved && fs.existsSync('/usr/local/bin/codebase-memory-mcp')) {
+  const cbmBin = resolveBin(['/usr/local/bin/codebase-memory-mcp', path.join(CACHE_DIR, 'bin/codebase-memory-mcp')]);
+  if (repoMoved && cbmBin) {
     changed = true;
     await execFileAsync(
-      '/usr/local/bin/codebase-memory-mcp',
+      cbmBin,
       ['cli', 'index_repository', '--repo_path', REPO_DIR],
       { env, timeout: 30000 },
     ).catch(() => undefined);
   }
-  if (upstreamMoved && fs.existsSync('/usr/local/bin/codebase-memory-mcp')) {
+  if (upstreamMoved && cbmBin) {
     changed = true;
     await execFileAsync(
-      '/usr/local/bin/codebase-memory-mcp',
+      cbmBin,
       ['cli', 'index_repository', '--repo_path', UPSTREAM_DIR],
       { env, timeout: 45000 },
     ).catch(() => undefined);
@@ -3276,42 +3839,54 @@ async function syncGitReposInBackground(): Promise<void> {
 }
 
 function startBackgroundMonitor(): void {
-  // Periodic self-healing + live snapshot push every 5s / deep refresh every 60s / git & upstream sync every 10m
+  if (REMOTE_CONFIG) {
+    startRemoteSseRelay();
+    return;
+  }
+
+  // Periodic self-healing + live snapshot push every 5s (disabled heavy auto-downloads in Thin Standby or systemd mode)
   let tick = 0;
   setInterval(() => {
     if (shuttingDown) return;
     tick += 1;
     void (async () => {
       try {
-        if (!rehydratePromise && Date.now() - lastAutoRehydrateAt > 120_000) {
-          if (await needsRuntimeHydration()) {
-            lastAutoRehydrateAt = Date.now();
-            monitorHealingAction = 'Self-healing runtime dependencies';
-            void triggerRehydrate(false).finally(() => {
-              monitorHealingAction = null;
-              void broadcastLiveSnapshot();
-            });
+        if (!IS_SYSTEMD_MANAGED) {
+          const canSelfHeal = IS_GATEWAY_MODE || hasLocalRuntimeCached();
+          if (canSelfHeal && !rehydratePromise && Date.now() - lastAutoRehydrateAt > 120_000) {
+            if (await needsRuntimeHydration()) {
+              lastAutoRehydrateAt = Date.now();
+              monitorHealingAction = 'Self-healing runtime dependencies';
+              void triggerRehydrate(false).finally(() => {
+                monitorHealingAction = null;
+                void broadcastLiveSnapshot();
+              });
+            }
           }
-        }
-        ensureCodebaseMemoryKeepalive();
-        if (!(await isLadybugHealthy())) {
-          monitorHealingAction = 'Restarting LadybugDB memory service';
-          await ensureLadybugMemoryServer();
-          monitorHealingAction = null;
-        }
-        if (!(await isDecisionHealthy())) {
-          monitorHealingAction = 'Starting local Julia-1 decision service';
-          await ensureDecisionServer();
-          monitorHealingAction = null;
-        }
-        if (!(await isArchonWebHealthy())) {
-          monitorHealingAction = 'Starting Archon console service';
-          await ensureArchonWebServer();
-          monitorHealingAction = null;
-        } else if (!archonCodebaseRegistered) {
+          if (canSelfHeal) {
+            ensureCodebaseMemoryKeepalive();
+            if (!(await isLadybugHealthy())) {
+              monitorHealingAction = 'Restarting LadybugDB memory service';
+              await ensureLadybugMemoryServer();
+              monitorHealingAction = null;
+            }
+            if (!(await isDecisionHealthy())) {
+              monitorHealingAction = 'Starting local Julia-1 decision service';
+              await ensureDecisionServer();
+              monitorHealingAction = null;
+            }
+            if (!(await isArchonWebHealthy())) {
+              monitorHealingAction = 'Starting Archon console service';
+              await ensureArchonWebServer();
+              monitorHealingAction = null;
+            } else if (!archonCodebaseRegistered) {
+              await ensureArchonCodebaseRegistered();
+            }
+          }
+        } else if (await isArchonWebHealthy() && !archonCodebaseRegistered) {
           await ensureArchonCodebaseRegistered();
         }
-        if (tick % 12 === 0) {
+        if (tick % 12 === 0 && (IS_GATEWAY_MODE || IS_SYSTEMD_MANAGED || hasLocalRuntimeCached())) {
           await Promise.all([
             readOpenCodeFreeModels(true),
             probeMcpServers(true),
@@ -3331,9 +3906,9 @@ function startBackgroundMonitor(): void {
     void syncGitReposInBackground();
   }, 600_000);
 
-  // Automatic unpinned upstream check & upgrade every 6 hours
+  // Automatic unpinned upstream check & upgrade every 6 hours (only when runtime is hosted/active)
   setInterval(() => {
-    if (!shuttingDown && !rehydratePromise) {
+    if (!shuttingDown && !rehydratePromise && (IS_GATEWAY_MODE || IS_SYSTEMD_MANAGED || hasLocalRuntimeCached())) {
       void triggerRehydrate(true, true);
     }
   }, 6 * 3600_000);
@@ -3363,13 +3938,17 @@ function resolveEditableDocTarget(rawPath: string): { rel: string; appletTarget:
 }
 
 async function startServer() {
-  syncFactorySeedFiles();
-  cleanOrphanedCbmStageFiles();
-  ensureCodebaseMemoryKeepalive();
-  void ensureLadybugMemoryServer();
-  void ensureDecisionServer();
-  void ensureArchonWebServer();
-  void triggerRehydrate(false);
+  if (!REMOTE_CONFIG) {
+    syncFactorySeedFiles();
+    cleanOrphanedCbmStageFiles();
+    if (!IS_SYSTEMD_MANAGED && (IS_GATEWAY_MODE || hasLocalRuntimeCached())) {
+      ensureCodebaseMemoryKeepalive();
+      void ensureLadybugMemoryServer();
+      void ensureDecisionServer();
+      void ensureArchonWebServer();
+      void triggerRehydrate(false);
+    }
+  }
   startBackgroundMonitor();
 
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
@@ -3393,33 +3972,112 @@ async function startServer() {
 
   const app = express();
 
-  // Reverse-proxy Archon Web UI (/archon-ui, Archon SPA routes, and Archon APIs/SSE)
+  if (IS_GATEWAY_MODE) {
+    if (BASE_PREFIX) {
+      app.use((req, _res, next) => {
+        if (req.url === BASE_PREFIX) {
+          req.url = '/';
+        } else if (req.url.startsWith(`${BASE_PREFIX}/`)) {
+          req.url = req.url.slice(BASE_PREFIX.length);
+        }
+        next();
+      });
+    }
+
+    app.use((req, res, next) => {
+      if (req.path === '/internal' || req.path.startsWith('/internal/')) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      if (req.path === '/api/gateway/health' && req.method === 'GET') {
+        next();
+        return;
+      }
+      const expectedToken = (loadFactoryEnv().FACTORY_REMOTE_TOKEN || '').trim();
+      if (!expectedToken) {
+        res.status(503).json({ error: 'Gateway auth token not configured (fail-closed).' });
+        return;
+      }
+      const authHeader = String(req.headers.authorization || '');
+      const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+      const presentedToken = bearerMatch?.[1]?.trim() || '';
+      if (!timingSafeTokenMatch(expectedToken, presentedToken)) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      next();
+    });
+
+    app.get('/api/gateway/health', async (_req, res) => {
+      const [ladybugOk, decisionOk, archonReady] = await Promise.all([
+        isLadybugHealthy(),
+        isDecisionHealthy(),
+        isArchonWebHealthy(),
+      ]);
+      res.json({
+        ok: true,
+        mode: 'gateway',
+        lowRam: IS_LOW_RAM,
+        systemdManaged: IS_SYSTEMD_MANAGED,
+        ladybugOk,
+        decisionOk,
+        archonReady,
+      });
+    });
+  }
+
+  // Reverse-proxy Archon Web UI (/archon-ui, Archon SPA routes, and Archon APIs/SSE) or forward remotely
   app.use((req, res, next) => {
     const reqPath = req.path || '/';
+    if (reqPath === '/internal' || reqPath.startsWith('/internal/')) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
     const referer = String(req.headers.referer || '');
     const fromArchonFrame = /\/(archon-ui|console|login|legacy|workflows|settings)(\/|$|\?)/.test(
       referer,
     );
 
     if (req.url === '/archon-ui' || req.url.startsWith('/archon-ui/')) {
-      const stripped = req.url.replace(/^\/archon-ui/, '') || '/';
-      proxyToArchon(req, res, stripped);
+      if (REMOTE_CONFIG) {
+        forwardRawToRemote(req, res, req.url, true);
+      } else {
+        const stripped = req.url.replace(/^\/archon-ui/, '') || '/';
+        proxyToArchon(req, res, stripped);
+      }
       return;
     }
 
     if (/^\/(console|login|legacy|workflows|settings)(\/|$)/.test(reqPath)) {
-      proxyToArchon(req, res, req.url);
+      if (REMOTE_CONFIG) {
+        forwardRawToRemote(req, res, req.url, true);
+      } else {
+        proxyToArchon(req, res, req.url);
+      }
       return;
     }
 
     if (reqPath.startsWith('/api/')) {
       if (!MISSION_CONTROL_API_PATHS.has(reqPath) || (fromArchonFrame && reqPath === '/api/health')) {
-        proxyToArchon(req, res, req.url);
+        if (REMOTE_CONFIG) {
+          forwardRawToRemote(req, res, req.url, false);
+        } else {
+          proxyToArchon(req, res, req.url);
+        }
         return;
       }
     }
 
-    if (
+    if (REMOTE_CONFIG) {
+      if (
+        (reqPath.startsWith('/assets/') || reqPath.startsWith('/favicon')) &&
+        (fromArchonFrame || !fs.existsSync(path.resolve(import.meta.dirname, 'dist', reqPath.replace(/^\/+/, ''))))
+      ) {
+        forwardRawToRemote(req, res, req.url, false);
+        return;
+      }
+    } else if (
       isArchonAssetPath(reqPath) ||
       (fromArchonFrame && (reqPath.startsWith('/assets/') || reqPath.startsWith('/favicon')))
     ) {
@@ -3433,7 +4091,7 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, mode: REMOTE_CONFIG ? 'remote' : IS_GATEWAY_MODE ? 'gateway' : 'client' });
   });
 
   app.get('/api/events', (req, res) => {
@@ -3447,13 +4105,35 @@ async function startServer() {
     const client: SseClient = { id: ++sseSeq, res };
     sseClients.add(client);
 
-    void Promise.all([buildWorkspaceState(false), readMemoryHealthPayload()])
-      .then(([state, memoryHealth]) => {
-        if (!res.writableEnded) {
-          res.write(`event: snapshot\ndata: ${JSON.stringify({ state, memoryHealth })}\n\n`);
-        }
-      })
-      .catch(() => undefined);
+    if (REMOTE_CONFIG) {
+      if (lastRemoteSnapshot) {
+        res.write(`event: snapshot\ndata: ${JSON.stringify(lastRemoteSnapshot)}\n\n`);
+      } else {
+        void Promise.all([
+          fetchRemoteJson<WorkspaceState>('/api/state'),
+          fetchRemoteJson<MemoryHealth>('/api/memory/health'),
+        ])
+          .then(([st, mh]) => {
+            if (!res.writableEnded && st.status < 400) {
+              const snapshot = {
+                state: decorateRemoteState(st.data),
+                memoryHealth: mh.status < 400 ? mh.data : undefined,
+              };
+              lastRemoteSnapshot = snapshot;
+              res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+            }
+          })
+          .catch(() => undefined);
+      }
+    } else {
+      void Promise.all([buildWorkspaceState(false), readMemoryHealthPayload()])
+        .then(([state, memoryHealth]) => {
+          if (!res.writableEnded) {
+            res.write(`event: snapshot\ndata: ${JSON.stringify({ state, memoryHealth })}\n\n`);
+          }
+        })
+        .catch(() => undefined);
+    }
 
     const keepAlive = setInterval(() => {
       if (!res.writableEnded) {
@@ -3468,6 +4148,18 @@ async function startServer() {
   });
 
   app.get('/api/state', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const suffix = req.query.refresh === '1' ? '?refresh=1' : '';
+        const { status, data } = await fetchRemoteJson<WorkspaceState>(`/api/state${suffix}`);
+        res.status(status).json(status < 400 ? decorateRemoteState(data) : data);
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Remote gateway /api/state failed',
+        });
+      }
+      return;
+    }
     try {
       const refresh = req.query.refresh === '1';
       const state = await buildWorkspaceState(refresh);
@@ -3480,10 +4172,34 @@ async function startServer() {
   });
 
   app.get('/api/memory/health', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<MemoryHealth>('/api/memory/health');
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/memory/health failed',
+        });
+      }
+      return;
+    }
     res.json(await readMemoryHealthPayload());
   });
 
   app.get('/api/memory/activity', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<MemoryActivityPayload>('/api/memory/activity');
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/memory/activity failed',
+        });
+      }
+      return;
+    }
     const [cbm, mcpServers, ladybugUp, decisionState, ghData] = await Promise.all([
       probeCodebaseMemory(false),
       probeMcpServers(false),
@@ -3502,10 +4218,37 @@ async function startServer() {
   });
 
   app.get('/api/decision/health', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<DecisionModelState>('/api/decision/health');
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote decision health unavailable',
+        });
+      }
+      return;
+    }
     res.json(await fetchDecisionHealth());
   });
 
   app.post('/api/decision/eval', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/decision/eval', {
+          method: 'POST',
+          body: JSON.stringify(req.body ?? {}),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote decision eval unavailable',
+        });
+      }
+      return;
+    }
     try {
       const upstreamRes = await fetch(DECISION_DECIDE_URL, {
         method: 'POST',
@@ -3524,6 +4267,18 @@ async function startServer() {
   });
 
   app.get('/api/memory/graph', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<MemoryGraphPayload>('/api/memory/graph');
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote memory graph unavailable',
+        });
+      }
+      return;
+    }
     const ghData = await readGitHubSnapshot(false).catch(() => ghCache);
     const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
     try {
@@ -3551,7 +4306,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/documents/file', (req, res) => {
+  app.get('/api/documents/file', async (req, res) => {
     const rel = typeof req.query.path === 'string' ? req.query.path.trim() : '';
     if (!rel) {
       res.status(400).json({ error: 'Missing path parameter' });
@@ -3561,11 +4316,22 @@ async function startServer() {
       rel === 'session.md' || rel === 'docs/session.md'
         ? resolveDocFile('docs/session.md') || resolveDocFile('session.md')
         : resolveDocFile(rel);
-    if (!target) {
-      res.status(404).json({ error: 'Document not found' });
+    if (target) {
+      res.json({ content: readFileSafe(target, 120000) });
       return;
     }
-    res.json({ content: readFileSafe(target, 120000) });
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<{ content?: string; error?: string }>(
+          `/api/documents/file?path=${encodeURIComponent(rel)}`,
+        );
+        res.status(status).json(data);
+        return;
+      } catch {
+        // fall through to 404
+      }
+    }
+    res.status(404).json({ error: 'Document not found' });
   });
 
   app.put('/api/documents/file', async (req, res) => {
@@ -3583,6 +4349,15 @@ async function startServer() {
     try {
       fs.mkdirSync(path.dirname(resolved.appletTarget), { recursive: true });
       fs.writeFileSync(resolved.appletTarget, content, 'utf-8');
+
+      if (REMOTE_CONFIG) {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/documents/file', {
+          method: 'PUT',
+          body: JSON.stringify({ path: resolved.rel, content }),
+        });
+        res.status(status).json(data);
+        return;
+      }
 
       if (fs.existsSync(path.join(REPO_DIR, '.git'))) {
         const repoBase = path.resolve(REPO_DIR);
@@ -3624,15 +4399,30 @@ async function startServer() {
       return;
     }
     const target = resolveDocFile(rel);
-    if (!target) {
-      res.status(404).json({ error: 'Asset not found' });
+    if (target) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(target);
       return;
     }
-    res.setHeader('Cache-Control', 'no-cache');
-    res.sendFile(target);
+    if (REMOTE_CONFIG) {
+      forwardRawToRemote(req, res, `/api/documents/asset?path=${encodeURIComponent(rel)}`, false);
+      return;
+    }
+    res.status(404).json({ error: 'Asset not found' });
   });
 
   app.post('/api/archon/models/refresh', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/archon/models/refresh', {
+          method: 'POST',
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Remote refresh failed' });
+      }
+      return;
+    }
     cachedModels = null;
     cachedFreeRegistry = null;
     cachedMcp = null;
@@ -3647,6 +4437,18 @@ async function startServer() {
   });
 
   app.post('/api/archon/config', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/archon/config', {
+          method: 'POST',
+          body: JSON.stringify(req.body ?? {}),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Remote config update failed' });
+      }
+      return;
+    }
     const { tier, model } = req.body as { tier?: string; model?: string };
     if (tier !== 'large' && tier !== 'medium' && tier !== 'small') {
       res.status(400).json({ error: 'Tier must be large, medium, or small' });
@@ -3682,6 +4484,22 @@ async function startServer() {
   });
 
   app.get('/api/github/changes', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<PendingChangesPayload>('/api/github/changes');
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          branch: 'main',
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+          error: err instanceof Error ? err.message : 'Remote changes unavailable',
+        });
+      }
+      return;
+    }
     try {
       const payload = await readPendingGitChanges();
       res.status(payload.ok ? 200 : 503).json(payload);
@@ -3697,12 +4515,25 @@ async function startServer() {
     }
   });
 
-  app.post('/api/github/commit-draft', (req, res) => {
+  app.post('/api/github/commit-draft', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/commit-draft', {
+          method: 'POST',
+          body: JSON.stringify(req.body ?? {}),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Remote commit-draft failed' });
+      }
+      return;
+    }
     const { message } = (req.body || {}) as { message?: string };
     if (typeof message !== 'string') {
       res.status(400).json({ error: 'Commit message string is required' });
       return;
     }
+    await ensureLightweightRepoCheckout();
     syncRepoFromApplet();
     const saved = writePendingCommitMessage(message);
     void broadcastLiveSnapshot();
@@ -3710,8 +4541,21 @@ async function startServer() {
   });
 
   app.post('/api/github/commit', async (req, res) => {
-    if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
-      res.status(503).json({ ok: false, error: 'Repository clone is still initializing' });
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/commit', {
+          method: 'POST',
+          body: JSON.stringify(req.body ?? {}),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote commit failed' });
+      }
+      return;
+    }
+    const ready = await ensureLightweightRepoCheckout();
+    if (!ready.ok) {
+      res.status(503).json({ ok: false, error: ready.error || 'Repository clone is still initializing' });
       return;
     }
     const bodyMsg = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
@@ -3721,7 +4565,7 @@ async function startServer() {
       return;
     }
 
-    const env = loadFactoryEnv();
+    const env = withGitAuthEnv(loadFactoryEnv());
     try {
       syncRepoFromApplet();
       await execFileAsync(
@@ -3790,11 +4634,23 @@ async function startServer() {
   });
 
   app.post('/api/github/push', async (_req, res) => {
-    if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
-      res.status(503).json({ ok: false, error: 'Repository clone is still initializing' });
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/push', {
+          method: 'POST',
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote push failed' });
+      }
       return;
     }
-    const env = loadFactoryEnv();
+    const ready = await ensureLightweightRepoCheckout();
+    if (!ready.ok) {
+      res.status(503).json({ ok: false, error: ready.error || 'Repository clone is still initializing' });
+      return;
+    }
+    const env = withGitAuthEnv(loadFactoryEnv());
     const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
     const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
     try {
@@ -3869,19 +4725,51 @@ async function startServer() {
   });
 
   app.post('/api/github/workflow-run', async (_req, res) => {
-    const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
-    if (!ghBin) {
-      res.status(503).json({ ok: false, error: 'GitHub CLI is still initializing' });
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/workflow-run', {
+          method: 'POST',
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote workflow dispatch failed' });
+      }
       return;
     }
+    const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
     const env = loadFactoryEnv();
     const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
     try {
-      await execFileAsync(
-        ghBin,
-        ['workflow', 'run', 'ci.yml', '--repo', repoSlug, '--ref', 'main'],
-        { env, timeout: 12000 },
-      );
+      if (ghBin) {
+        await execFileAsync(
+          ghBin,
+          ['workflow', 'run', 'ci.yml', '--repo', repoSlug, '--ref', 'main'],
+          { env, timeout: 12000 },
+        );
+      } else {
+        const token = env.GITHUB_PAT || env.GH_TOKEN || '';
+        if (!token) {
+          res.status(401).json({ ok: false, error: 'GITHUB_PAT is required to dispatch GitHub Actions workflows.' });
+          return;
+        }
+        const dispatchRes = await fetch(
+          `https://api.github.com/repos/${repoSlug}/actions/workflows/ci.yml/dispatches`,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              'User-Agent': 'Excalidraw-rs-MissionControl/2.0',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ ref: 'main' }),
+            signal: AbortSignal.timeout(12000),
+          },
+        );
+        if (!dispatchRes.ok) {
+          throw new Error(`GitHub dispatch failed (HTTP ${dispatchRes.status})`);
+        }
+      }
       ghCache.fetchedAt = 0;
       await new Promise((r) => setTimeout(r, 1200));
       await readGitHubSnapshot(true);
@@ -3895,23 +4783,46 @@ async function startServer() {
     }
   });
 
-  app.post('/api/rehydrate', (_req, res) => {
+  app.post('/api/rehydrate', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/rehydrate', { method: 'POST' });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote rehydrate failed' });
+      }
+      return;
+    }
     void triggerRehydrate(true, false);
     res.json({ ok: true, status: rehydrateStatus });
   });
 
-  app.post('/api/tools/upgrade', (_req, res) => {
+  app.post('/api/tools/upgrade', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/tools/upgrade', { method: 'POST' });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote upgrade failed' });
+      }
+      return;
+    }
     void triggerRehydrate(true, true);
     res.json({ ok: true, status: rehydrateStatus });
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  if (IS_GATEWAY_MODE) {
+    app.get('*', (_req, res) => {
+      res.status(404).json({ error: 'Gateway API endpoint not found' });
+    });
+  } else if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -3919,8 +4830,15 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Excalidraw-rs Software Factory UI listening on http://0.0.0.0:${PORT}`);
+  app.listen(LISTEN_PORT, LISTEN_HOST, () => {
+    const modeLabel = IS_GATEWAY_MODE
+      ? `Gateway (${LISTEN_HOST}:${LISTEN_PORT})`
+      : REMOTE_CONFIG
+        ? `Remote Thin Client -> ${REMOTE_CONFIG.host}`
+        : hasLocalRuntimeCached()
+          ? 'Local Runtime'
+          : 'Thin Standby Mode';
+    console.log(`Excalidraw-rs Software Factory UI [${modeLabel}] listening on http://${LISTEN_HOST}:${LISTEN_PORT}`);
   });
 }
 

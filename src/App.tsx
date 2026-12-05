@@ -1154,8 +1154,10 @@ export default function App() {
       )}
 
       {appSurface === 'archon-standalone' && (!standaloneArchonTabOpen || !state?.archon.webReady || !archonBurstReady) && (
-        <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-400">
-          Starting Archon Console automatically in the background...
+        <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-400 text-center">
+          {state?.hostMode === 'standby'
+            ? 'Archon Console is paused in Thin Standby Mode — configure FACTORY_REMOTE_URL and FACTORY_REMOTE_TOKEN to connect Exosystems.net, or run local hydration.'
+            : 'Starting Archon Console automatically in the background...'}
         </div>
       )}
 
@@ -1537,6 +1539,20 @@ export default function App() {
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400 tabular-nums">
+                        {state.hostMode === 'remote' && (
+                          <>
+                            <span className={state.remoteConnected ? 'text-emerald-400' : 'text-amber-400'}>
+                              Remote · {state.remoteHost || 'exosystems.net'}
+                            </span>
+                            <span className="text-slate-700">·</span>
+                          </>
+                        )}
+                        {state.hostMode === 'standby' && (
+                          <>
+                            <span className="text-blue-300">Thin Standby</span>
+                            <span className="text-slate-700">·</span>
+                          </>
+                        )}
                         <span>{state.archon.opencodeVersion}</span>
                         <span className="text-slate-700">·</span>
                         <span>
@@ -1773,6 +1789,26 @@ export default function App() {
                               </h3>
                               <div className="space-y-1.5 text-xs">
                                 <div className="flex items-center justify-between">
+                                  <span className="text-slate-400">Factory Host</span>
+                                  <span
+                                    className={`font-mono ${
+                                      state.hostMode === 'remote'
+                                        ? state.remoteConnected
+                                          ? 'text-emerald-400'
+                                          : 'text-amber-400'
+                                        : state.hostMode === 'standby'
+                                          ? 'text-blue-300'
+                                          : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {state.hostMode === 'remote'
+                                      ? `Remote (${state.remoteHost || 'exosystems.net'})`
+                                      : state.hostMode === 'standby'
+                                        ? 'Thin Standby'
+                                        : 'Local Container'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between">
                                   <span className="text-slate-400">GITHUB_PAT</span>
                                   <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
                                     {state.github.authenticated ? 'Present' : 'Not set in container env'}
@@ -1999,10 +2035,14 @@ export default function App() {
                             }`}
                           >
                             {state.archon.decision?.ready
-                              ? 'Ready'
+                              ? state.archon.decision?.lazyLoad && state.archon.decision?.sessionLoaded === false
+                                ? 'Ready (on-demand)'
+                                : 'Ready'
                               : state.archon.decision?.filesPresent
                                 ? 'Warming'
-                                : 'Downloading'}
+                                : state.hostMode === 'standby'
+                                  ? 'Standby'
+                                  : 'Downloading'}
                           </span>
                         </div>
                         <div className="w-full px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 truncate">
