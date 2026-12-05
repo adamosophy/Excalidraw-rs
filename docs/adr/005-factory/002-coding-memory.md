@@ -12,8 +12,8 @@ Autonomous OpenCode sessions running inside Archon need both structural reposito
 
 ## Decision Drivers
 
-* Index each loaded **ExoFactory** project (starting with `Excalidraw-rs` plus `excalidraw-upstream`) in strictly isolated per-project databases (`$FACTORY_CACHE_DIR/ladybug-memory/<project-id>.lbug` and scoped `codebase-memory-mcp` repository indexes) so knowledge graphs, lessons, and documents never mingle across projects.
-* Parameterize memory daemon database paths (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`) and isolate `CBM_CACHE_DIR` / `HOME` per tenant deployment boundary so systemd-managed low-RAM hosts avoid cross-project contamination and container-hardcoded `/root` paths.
+* Partition **ExoFactory** memory volumes by **both signed-in user (`tenant_id` via GitHub OAuth `github_id`) and selected project (`project_id`)**—targeting isolated paths such as `tenants/<tenant_id>/projects/<project_id>/memory.lbug` and scoped `CBM_CACHE_DIR` volumes (currently single-tenant `excalidraw-rs.lbug` in bootstrap)—so users flipping across multiple projects never share or collide memory DBs even on identically named repositories or forks.
+* Parameterize memory daemon database paths (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`) and route `(tenant_id, project_id)` handles on-demand with LRU idle unloading so systemd-managed `2 GB` hosts avoid keeping dormant user/project graphs pinned in RAM.
 * Provide OpenCode v2.x+ with Streamable HTTP (`/mcp`) and SSE (`/sse`) operational memory tools backed by unpinned Python `mcp` SDK and `ladybug` (`RLock` single-writer safety + `INSTALL fts; LOAD fts;` pre-write ordering).
 * Ensure edits saved in **Specs & Log** mirror into the active repository checkout (`$FACTORY_RUNTIME_DIR/Excalidraw-rs`) and trigger immediate updates in both LadybugDB and `codebase-memory-mcp`, even across remote Gateway boundaries.
 
