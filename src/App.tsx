@@ -1055,7 +1055,7 @@ export default function App() {
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
             }`}
           >
-            Excalidraw-rs Factory
+            ExoFactory
           </button>
 
           {standaloneArchonTabOpen && (
@@ -1178,13 +1178,52 @@ export default function App() {
                 className="shrink-0 bg-slate-900/60 flex flex-col overflow-hidden"
               >
                 <div ref={navSectionRef} className="px-4 pt-3 pb-2 space-y-3.5 shrink-0 overflow-y-auto min-h-0">
-                  <div className="px-2">
-                    <h1 className="font-display text-lg font-semibold tracking-tight text-[#e5e9f0]">
-                      Excalidraw-rs
-                    </h1>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Software Factory · Mission Control
-                    </p>
+                  <div className="px-2 space-y-2.5">
+                    <div>
+                      <h1 className="font-display text-lg font-semibold tracking-tight text-[#e5e9f0]">
+                        ExoFactory
+                      </h1>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Software Factory · Mission Control
+                      </p>
+                    </div>
+                    <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                      <label
+                        htmlFor="exofactory-project-select"
+                        className="block text-[10px] font-medium uppercase tracking-wider text-slate-500"
+                      >
+                        Project
+                      </label>
+                      <select
+                        id="exofactory-project-select"
+                        aria-label="Active Factory Project"
+                        value={state?.activeProject?.id || 'excalidraw-rs'}
+                        onChange={() => {}}
+                        className="w-full rounded-md border border-slate-800 bg-slate-950/90 px-2 py-1 text-xs font-medium text-[#e5e9f0] focus:border-blue-500 focus:outline-none"
+                      >
+                        {(state?.projects && state.projects.length > 0
+                          ? state.projects
+                          : [
+                              {
+                                id: 'excalidraw-rs',
+                                name: 'Excalidraw-rs',
+                                repoSlug: 'adamosophy/Excalidraw-rs',
+                                ladybugDb: 'excalidraw-rs.lbug',
+                              },
+                            ]
+                        ).map((proj) => (
+                          <option key={proj.id} value={proj.id}>
+                            {proj.name}
+                          </option>
+                        ))}
+                      </select>
+                      <p
+                        className="text-[10px] font-mono text-slate-500 truncate tabular-nums"
+                        title={`Isolated LadybugDB: ${state?.activeProject?.ladybugDb || 'excalidraw-rs.lbug'}`}
+                      >
+                        DB: {state?.activeProject?.ladybugDb || 'excalidraw-rs.lbug'}
+                      </p>
+                    </div>
                   </div>
 
                   <nav className="space-y-0.5" aria-label="Workspace Sections">
@@ -1487,7 +1526,11 @@ export default function App() {
                     <PanelLeftClose className="w-4 h-4" />
                   )}
                 </button>
-                <span className="text-slate-400 whitespace-nowrap">Excalidraw-rs</span>
+                <span className="text-slate-500 whitespace-nowrap">ExoFactory</span>
+                <span className="text-slate-600">/</span>
+                <span className="text-slate-300 whitespace-nowrap">
+                  {state?.activeProject?.name || 'Excalidraw-rs'}
+                </span>
                 <span className="text-slate-600">/</span>
                 <span className="font-medium text-[#e5e9f0] whitespace-nowrap">{activeNav.label}</span>
                 {state?.repoBranch && (
@@ -1535,7 +1578,7 @@ export default function App() {
                           <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                         )}
                         <span className="text-sm font-semibold text-[#e5e9f0]">
-                          Factory Runtime & Memory Status
+                          ExoFactory Runtime & Memory Status
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400 tabular-nums">
@@ -1598,7 +1641,9 @@ export default function App() {
 
                           <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5">
                             <div className="flex items-center justify-between text-xs text-slate-400">
-                              <span>Project Memory (LadybugDB)</span>
+                              <span>
+                                Project Memory ({state.activeProject?.ladybugDb || 'excalidraw-rs.lbug'})
+                              </span>
                               <button
                                 type="button"
                                 onClick={() => openMemoryExplorer('graph')}
@@ -1789,7 +1834,7 @@ export default function App() {
                               </h3>
                               <div className="space-y-1.5 text-xs">
                                 <div className="flex items-center justify-between">
-                                  <span className="text-slate-400">Factory Host</span>
+                                  <span className="text-slate-400">ExoFactory Host</span>
                                   <span
                                     className={`font-mono ${
                                       state.hostMode === 'remote'
@@ -1915,7 +1960,7 @@ export default function App() {
                     <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                          Excalidraw-rs Architecture Modules
+                          {state.activeProject?.name || 'Excalidraw-rs'} Architecture Modules
                         </h3>
                         <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
                           {crateCounts.verified} verified passing · {crateCounts.written} code written ·{' '}
@@ -2503,7 +2548,9 @@ export default function App() {
                 <div className={activeTab === 'preview' ? 'flex-1 min-h-0 flex flex-col gap-3' : 'hidden'}>
                   <div className="p-4 rounded-lg border border-slate-800 bg-slate-900/40 flex items-center justify-between gap-4 shrink-0">
                     <div>
-                      <h3 className="text-sm font-semibold text-[#e5e9f0]">Excalidraw-rs Deployed Build</h3>
+                      <h3 className="text-sm font-semibold text-[#e5e9f0]">
+                        {state.activeProject?.name || 'Excalidraw-rs'} Deployed Build
+                      </h3>
                       <p className="text-xs font-mono text-slate-400 mt-0.5">{state.pagesUrl}</p>
                     </div>
                     <a
@@ -2530,7 +2577,7 @@ export default function App() {
                     <div className="rounded-lg border border-slate-800 bg-white overflow-hidden flex-1 min-h-[28rem]">
                       <iframe
                         src={state.pagesUrl}
-                        title="Excalidraw-rs GitHub Pages App"
+                        title={`${state.activeProject?.name || 'Excalidraw-rs'} GitHub Pages App`}
                         className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
                       />
                     </div>

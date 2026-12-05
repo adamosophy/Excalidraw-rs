@@ -372,12 +372,22 @@ export interface GitHubPagesStatus {
   message?: string;
 }
 
+export interface ProjectMemoryProfile {
+  id: string;
+  name: string;
+  repoSlug: string;
+  ladybugDb: string;
+  cbmDbPath?: string;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;
   upstreamDirExists: boolean;
   repoBranch: string | null;
   repoHeadSha: string | null;
+  activeProject?: ProjectMemoryProfile;
+  projects?: ProjectMemoryProfile[];
   bootstrap: BootstrapStatus;
   monitor: MonitorStatus;
   archon: ArchonState;

@@ -1,0 +1,60 @@
+name: Deploy ExoFactory
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  trigger-exofactory-update:
+    name: trigger-exofactory-update
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger signed webhook on ExoFactory host
+        env:
+          EXOFACTORY_WEBHOOK_SECRET: ${{ secrets.EXOFACTORY_WEBHOOK_SECRET }}
+          EXOFACTORY_WEBHOOK_URL: ${{ secrets.EXOFACTORY_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EXOFACTORY_WEBHOOK_SECRET" ]; then
+            echo "EXOFACTORY_WEBHOOK_SECRET is not set; skipping ExoFactory deploy webhook."
+            exit 0
+          fi
+
+          WEBHOOK_URL="${EXOFACTORY_WEBHOOK_URL:-https://exofactory.exosystems.net/api/github/webhook}"
+          HEAD_SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+          RUN_ID="${{ github.event.workflow_run.id || github.run_id }}"
+
+          PAYLOAD=$(jq -cn \
+            --arg ref "refs/heads/main" \
+            --arg after "$HEAD_SHA" \
+            --arg repo "${{ github.repository }}" \
+            --arg run_id "$RUN_ID" \
+            '{ref: $ref, after: $after, repository: {full_name: $repo}, workflow_run_id: $run_id}')
+
+          SIG="sha256=$(printf '%s' "$PAYLOAD" | openssl dgst -sha256 -hmac "$EXOFACTORY_WEBHOOK_SECRET" -hex | sed 's/^.* //')"
+
+          RESPONSE_FILE="$(mktemp)"
+          HTTP_CODE=$(curl -sS --retry 2 --max-time 20 -o "$RESPONSE_FILE" -w "%{http_code}" \
+            -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -H "X-GitHub-Event: push" \
+            -H "X-GitHub-Delivery: ${RUN_ID}" \
+            -H "X-Hub-Signature-256: ${SIG}" \
+            --data-raw "$PAYLOAD")
+
+          cat "$RESPONSE_FILE"
+          echo ""
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Webhook trigger failed with HTTP $HTTP_CODE" >&2
+            exit 1
+          fi

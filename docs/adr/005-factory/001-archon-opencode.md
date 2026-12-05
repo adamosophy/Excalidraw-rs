@@ -13,7 +13,7 @@ The Software Factory delegates structured issue/PR workflows to **Archon** execu
 ## Decision Drivers
 
 * Eliminate version pins across all Mission Control facilitator tools so scheduled checks (6-hour cadence) or manual `--upgrade` runs resolve compatible upstream releases automatically with checksum verification (`SHA256SUMS` / `checksums.txt`), while allowing throttled sequential `--low-ram` updates on 2 GB hosts.
-* Parameterize runtime, cache, home, and seed directories (`FACTORY_RUNTIME_DIR`, `FACTORY_CACHE_DIR`, `FACTORY_HOME`, `APPLET_ROOT`, `FACTORY_REMOTE_ENV_FILE`) so identical scripts operate both locally and under `/opt/excalidraw-factory` systemd services on `exosystems.net`.
+* Parameterize runtime, cache, home, and seed directories (`FACTORY_RUNTIME_DIR`, `FACTORY_CACHE_DIR`, `FACTORY_HOME`, `APPLET_ROOT`, `FACTORY_REMOTE_ENV_FILE`) so identical scripts operate both locally and under `/opt/exofactory` systemd services on `exosystems.net`.
 * Restrict Archon `large` (`L`), `medium` (`M`), and `small` (`S`) tiers strictly to live-verified free OpenCode v2.x+ models (`cost.input === 0 && cost.output === 0`) and keep OpenCode's `provider.opencode.whitelist` formatted as unprefixed model IDs with clean service reload on change.
 * Preserve full-bleed **Archon Console** state across Factory tab switches, reloads, and remote Gateway proxying without duplicate navigation links or iframe fetch deadlocks.
 

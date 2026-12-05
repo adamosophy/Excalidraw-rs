@@ -39,6 +39,7 @@ import type {
   PendingChangesPayload,
   PendingChangeStatus,
   PendingSideBySideRow,
+  ProjectMemoryProfile,
   RepoDocItem,
   RetrievalMetrics,
   ToolInventorySummary,
@@ -63,7 +64,7 @@ const BASE_PREFIX = (() => {
   return '/' + raw.replace(/^\/+|\/+$/g, '');
 })();
 
-// Parameterized runtime checkouts, DBs, and mutable configs (supports both AI Studio container and /opt/excalidraw-factory VPS)
+// Parameterized runtime checkouts, DBs, and mutable configs (supports both AI Studio container and /opt/exofactory VPS)
 const FACTORY_HOME = process.env.FACTORY_HOME || os.homedir() || '/root';
 const RUNTIME_DIR = process.env.FACTORY_RUNTIME_DIR || '/root/.factory-runtime';
 const REPO_DIR = process.env.EXCALIDRAW_RS_ROOT || path.join(RUNTIME_DIR, 'Excalidraw-rs');
@@ -80,8 +81,8 @@ const REHYDRATE_LOG = path.join(CACHE_DIR, 'rehydrate.log');
 const ARCHON_WEB_LOG = path.join(CACHE_DIR, 'archon-web.log');
 const FACTORY_ENV =
   process.env.FACTORY_REMOTE_ENV_FILE ||
-  (fs.existsSync('/etc/excalidraw-factory/env')
-    ? '/etc/excalidraw-factory/env'
+  (fs.existsSync('/etc/exofactory/env')
+    ? '/etc/exofactory/env'
     : path.join(FACTORY_HOME, '.factory-env'));
 const LADYBUG_HOST = '127.0.0.1';
 const LADYBUG_PORT = 3177;
@@ -93,6 +94,9 @@ const LADYBUG_SYNC_URL = `${LADYBUG_BASE_URL}/sync`;
 const LADYBUG_PID_FILE = process.env.LADYBUG_PID_FILE || '/tmp/ladybug-mcp.pid';
 const LADYBUG_VENV_PY = path.join(CACHE_DIR, 'ladybug-venv/bin/python');
 const LADYBUG_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/ladybug_memory_mcp.py');
+const LADYBUG_DB_PATH =
+  process.env.LADYBUG_DB_PATH ||
+  path.join(CACHE_DIR, 'ladybug-memory', `${GITHUB_REPO.toLowerCase()}.lbug`);
 const LADYBUG_LOG_FILE = path.join(CACHE_DIR, 'ladybug-memory/mcp-sse.log');
 const DECISION_HOST = '127.0.0.1';
 const DECISION_PORT = 3178;
@@ -1245,7 +1249,7 @@ async function fetchLiveFreeModelRegistry(force = false): Promise<Set<string>> {
   }
   try {
     const res = await fetch('https://models.dev/api.json', {
-      headers: { 'User-Agent': 'Excalidraw-rs-MissionControl/1.0' },
+      headers: { 'User-Agent': 'ExoFactory-MissionControl/1.0' },
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1496,16 +1500,17 @@ function syncRepoFromApplet(): void {
   for (const relDir of REPO_SYNC_DIRS) {
     copyRepoTreeSync(path.join(srcRoot, relDir), path.join(dstRoot, relDir));
   }
-  const staleJpgs = [
+  const staleFiles = [
     'docs/guide/images/willow-exosystems-sync.jpg',
     'docs/guide/images/collab-memory-loop.jpg',
     'docs/guide/images/factory-auto-upgrade.jpg',
+    '.github/workflows/deploy-factory.yml',
   ];
-  for (const relJpg of staleJpgs) {
-    const srcJpg = path.join(srcRoot, relJpg);
-    const dstJpg = path.join(dstRoot, relJpg);
-    if (!fs.existsSync(srcJpg) && fs.existsSync(dstJpg)) {
-      fs.rmSync(dstJpg, { force: true });
+  for (const relFile of staleFiles) {
+    const srcFile = path.join(srcRoot, relFile);
+    const dstFile = path.join(dstRoot, relFile);
+    if (!fs.existsSync(srcFile) && fs.existsSync(dstFile)) {
+      fs.rmSync(dstFile, { force: true });
     }
   }
 }
@@ -2011,7 +2016,7 @@ let ghCache: CachedGitHubState = {
 async function fetchGitHubRestJson<T>(apiPath: string, token?: string): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'Excalidraw-rs-MissionControl/2.0',
+    'User-Agent': 'ExoFactory-MissionControl/2.0',
   };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`https://api.github.com/${apiPath.replace(/^\/+/, '')}`, {
@@ -3231,6 +3236,13 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
 
   const archonPaths = getArchonRuntimePaths();
   const toolInventory = readToolInventory();
+  const activeProject: ProjectMemoryProfile = {
+    id: GITHUB_REPO.toLowerCase(),
+    name: GITHUB_REPO,
+    repoSlug: `${GITHUB_OWNER}/${GITHUB_REPO}`,
+    ladybugDb: path.basename(LADYBUG_DB_PATH),
+    cbmDbPath: path.basename(CBM_REPO_DB),
+  };
 
   return {
     updatedAt: new Date().toISOString(),
@@ -3238,6 +3250,8 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     upstreamDirExists,
     repoBranch,
     repoHeadSha,
+    activeProject,
+    projects: [activeProject],
     hostMode,
     remoteHost: REMOTE_CONFIG?.host ?? null,
     remoteConnected: REMOTE_CONFIG ? true : undefined,
@@ -3322,6 +3336,7 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/github/commit-draft',
   '/api/github/commit',
   '/api/github/push',
+  '/api/github/webhook',
   '/api/github/workflow-run',
   '/api/rehydrate',
   '/api/tools/upgrade',
@@ -3993,6 +4008,10 @@ async function startServer() {
         next();
         return;
       }
+      if (req.path === '/api/github/webhook' && req.method === 'POST') {
+        next();
+        return;
+      }
       const expectedToken = (loadFactoryEnv().FACTORY_REMOTE_TOKEN || '').trim();
       if (!expectedToken) {
         res.status(503).json({ error: 'Gateway auth token not configured (fail-closed).' });
@@ -4024,6 +4043,56 @@ async function startServer() {
         archonReady,
       });
     });
+
+    app.post(
+      '/api/github/webhook',
+      express.raw({ type: 'application/json', limit: '2mb' }),
+      (req, res) => {
+        const expectedSecret = (loadFactoryEnv().GITHUB_WEBHOOK_SECRET || '').trim();
+        if (!expectedSecret) {
+          res.status(503).json({ error: 'GitHub webhook secret not configured (fail-closed).' });
+          return;
+        }
+        const sigHeader = String(req.headers['x-hub-signature-256'] || '').trim();
+        if (!sigHeader.startsWith('sha256=') || !Buffer.isBuffer(req.body)) {
+          res.status(401).json({ error: 'Invalid or missing webhook signature.' });
+          return;
+        }
+        const expectedSig = `sha256=${crypto.createHmac('sha256', expectedSecret).update(req.body).digest('hex')}`;
+        const actualBuf = Buffer.from(sigHeader, 'utf-8');
+        const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+        if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+          res.status(401).json({ error: 'Webhook signature mismatch.' });
+          return;
+        }
+        let payload: { ref?: string } = {};
+        try {
+          payload = JSON.parse(req.body.toString('utf-8')) as { ref?: string };
+        } catch {
+          res.status(400).json({ error: 'Malformed JSON payload.' });
+          return;
+        }
+        const event = String(req.headers['x-github-event'] || '');
+        if (event === 'ping') {
+          res.status(200).json({ ok: true, pong: true });
+          return;
+        }
+        if (event !== 'push' || payload.ref !== 'refs/heads/main') {
+          res.status(202).json({ ok: true, ignored: true, event, ref: payload.ref ?? null });
+          return;
+        }
+        if (IS_SYSTEMD_MANAGED && fs.existsSync('/etc/systemd/system/exofactory-update.service')) {
+          const child = spawn('systemctl', ['start', '--no-block', 'exofactory-update.service'], {
+            stdio: 'ignore',
+            detached: true,
+          });
+          child.unref();
+          res.status(202).json({ ok: true, queued: true, unit: 'exofactory-update.service' });
+          return;
+        }
+        res.status(202).json({ ok: true, queued: false, reason: 'systemd updater unit not active' });
+      },
+    );
   }
 
   // Reverse-proxy Archon Web UI (/archon-ui, Archon SPA routes, and Archon APIs/SSE) or forward remotely
@@ -4759,7 +4828,7 @@ async function startServer() {
             headers: {
               Accept: 'application/vnd.github+json',
               'Content-Type': 'application/json',
-              'User-Agent': 'Excalidraw-rs-MissionControl/2.0',
+              'User-Agent': 'ExoFactory-MissionControl/2.0',
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({ ref: 'main' }),
@@ -4838,7 +4907,7 @@ async function startServer() {
         : hasLocalRuntimeCached()
           ? 'Local Runtime'
           : 'Thin Standby Mode';
-    console.log(`Excalidraw-rs Software Factory UI [${modeLabel}] listening on http://${LISTEN_HOST}:${LISTEN_PORT}`);
+    console.log(`ExoFactory [${modeLabel}] listening on http://${LISTEN_HOST}:${LISTEN_PORT}`);
   });
 }
 

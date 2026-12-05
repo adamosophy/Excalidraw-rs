@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Idempotent provisioner for hosting the Excalidraw-rs Software Factory backend on a 2 GB RAM Linux VPS (exosystems.net).
+# Idempotent provisioner for hosting the ExoFactory backend on a 2 GB RAM Linux VPS (exosystems.net).
 # Preserves existing :80/:443 web services, creates zram + swapfile safety net, installs express-only Gateway deps,
 # configures cgroup-capped systemd units, and emits/applies SSE-safe reverse-proxy configs.
 
@@ -10,16 +10,16 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-FACTORY_DOMAIN="${FACTORY_DOMAIN:-factory.exosystems.net}"
+FACTORY_DOMAIN="${FACTORY_DOMAIN:-exofactory.exosystems.net}"
 BASE_PREFIX="${FACTORY_BASE_PREFIX:-}"
-BASE_DIR="${EXCALIDRAW_FACTORY_ROOT:-/opt/excalidraw-factory}"
+BASE_DIR="${EXOFACTORY_ROOT:-/opt/exofactory}"
 APP_DIR="$BASE_DIR/app"
 RUNTIME_DIR="$BASE_DIR/runtime"
 CACHE_DIR="$BASE_DIR/cache"
 HOME_DIR="$BASE_DIR/home"
 GATEWAY_DEPS_DIR="$BASE_DIR/gateway-deps"
 PROXY_DIR="$BASE_DIR/proxy"
-ENV_DIR="/etc/excalidraw-factory"
+ENV_DIR="/etc/exofactory"
 ENV_FILE="$ENV_DIR/env"
 REPO_URL="${EXCALIDRAW_RS_REPO_URL:-https://github.com/adamosophy/Excalidraw-rs.git}"
 GATEWAY_PORT="${FACTORY_GATEWAY_PORT:-3080}"
@@ -36,9 +36,9 @@ done
 echo "[1/7] Ensuring compressed zram + swapfile safety net for 2 GB host..."
 modprobe zram >/dev/null 2>&1 || true
 
-cat > /etc/systemd/system/excalidraw-factory-zram.service <<'UNIT'
+cat > /etc/systemd/system/exofactory-zram.service <<'UNIT'
 [Unit]
-Description=Configure 1 GB zstd zram swap for Excalidraw-rs Factory
+Description=Configure 1 GB zstd zram swap for ExoFactory
 After=local-fs.target
 
 [Service]
@@ -52,8 +52,8 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-systemctl enable excalidraw-factory-zram.service >/dev/null 2>&1 || true
-systemctl restart excalidraw-factory-zram.service >/dev/null 2>&1 || true
+systemctl enable exofactory-zram.service >/dev/null 2>&1 || true
+systemctl restart exofactory-zram.service >/dev/null 2>&1 || true
 
 if ! swapon --show=NAME --noheadings 2>/dev/null | grep -q '^/swapfile$'; then
   if [ ! -f /swapfile ]; then
@@ -70,7 +70,7 @@ if ! grep -q '^/swapfile ' /etc/fstab 2>/dev/null; then
   printf '/swapfile none swap sw,pri=10 0 0\n' >> /etc/fstab
 fi
 
-cat > /etc/sysctl.d/99-excalidraw-factory.conf <<'SYSCTL'
+cat > /etc/sysctl.d/99-exofactory.conf <<'SYSCTL'
 vm.swappiness=100
 vm.page-cluster=0
 vm.vfs_cache_pressure=75
@@ -114,8 +114,9 @@ mkdir -p \
   "$ENV_DIR"
 chmod 700 "$RUNTIME_DIR/private" "$ENV_DIR"
 
-# Preserve existing secrets/token in /etc/excalidraw-factory/env; generate token only if missing.
+# Preserve existing secrets/tokens in /etc/exofactory/env; generate missing tokens cleanly.
 EXISTING_TOKEN=""
+EXISTING_WEBHOOK_SECRET=""
 if [ -f "$ENV_FILE" ]; then
   # shellcheck disable=SC1090
   set +u
@@ -124,17 +125,21 @@ if [ -f "$ENV_FILE" ]; then
   set +a
   set -u
   EXISTING_TOKEN="${FACTORY_REMOTE_TOKEN:-}"
+  EXISTING_WEBHOOK_SECRET="${GITHUB_WEBHOOK_SECRET:-}"
 fi
 
 if [ -z "$EXISTING_TOKEN" ]; then
   EXISTING_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 fi
+if [ -z "$EXISTING_WEBHOOK_SECRET" ]; then
+  EXISTING_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+fi
 
-python3 - "$ENV_FILE" "$EXISTING_TOKEN" "$BASE_DIR" "$RUNTIME_DIR" "$CACHE_DIR" "$HOME_DIR" "$APP_DIR" "$GATEWAY_PORT" "$ARCHON_PORT" "$BASE_PREFIX" <<'PY'
+python3 - "$ENV_FILE" "$EXISTING_TOKEN" "$EXISTING_WEBHOOK_SECRET" "$BASE_DIR" "$RUNTIME_DIR" "$CACHE_DIR" "$HOME_DIR" "$APP_DIR" "$GATEWAY_PORT" "$ARCHON_PORT" "$BASE_PREFIX" <<'PY'
 import os, pathlib, shlex, sys
 
 env_path = pathlib.Path(sys.argv[1])
-token, base_dir, runtime_dir, cache_dir, home_dir, app_dir, gw_port, archon_port, base_prefix = sys.argv[2:11]
+token, webhook_secret, base_dir, runtime_dir, cache_dir, home_dir, app_dir, gw_port, archon_port, base_prefix = sys.argv[2:12]
 
 preserved = {}
 for k in ("GITHUB_PAT", "OPENCODE_API_KEY", "GEMINI_API_KEY", "FACTORY_GIT_NAME", "FACTORY_GIT_EMAIL"):
@@ -150,6 +155,7 @@ lines = [
     f"FACTORY_GATEWAY_PORT={gw_port}",
     f"ARCHON_WEB_PORT={archon_port}",
     f"FACTORY_REMOTE_TOKEN={shlex.quote(token)}",
+    f"GITHUB_WEBHOOK_SECRET={shlex.quote(webhook_secret)}",
     f"FACTORY_HOME={shlex.quote(home_dir)}",
     f"HOME={shlex.quote(home_dir)}",
     f"XDG_CACHE_HOME={shlex.quote(home_dir + '/.cache')}",
@@ -180,7 +186,7 @@ env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 os.chmod(env_path, 0o600)
 PY
 
-echo "[4/7] Syncing Excalidraw-rs gateway workspace & installing express only..."
+echo "[4/7] Syncing ExoFactory gateway workspace & installing express only..."
 if [ ! -d "$APP_DIR/.git" ]; then
   rm -rf "$APP_DIR"
   git clone --depth 25 "$REPO_URL" "$APP_DIR"
@@ -193,12 +199,12 @@ fi
 
 # Install ONLY express runtime in gateway-deps (zero Vite/React/Tailwind dev deps on 2 GB host)
 if [ ! -d "$GATEWAY_DEPS_DIR/node_modules/express" ]; then
-  printf '{"name":"excalidraw-factory-gateway-deps","private":true}\n' > "$GATEWAY_DEPS_DIR/package.json"
+  printf '{"name":"exofactory-gateway-deps","private":true}\n' > "$GATEWAY_DEPS_DIR/package.json"
   (cd "$GATEWAY_DEPS_DIR" && /usr/local/bin/bun add express --production >/dev/null)
 fi
 ln -sfn "$GATEWAY_DEPS_DIR/node_modules" "$APP_DIR/node_modules"
 
-echo "[5/7] Hydrating Factory binaries, repos & models in --low-ram sequential mode..."
+echo "[5/7] Hydrating ExoFactory binaries, repos & models in --low-ram sequential mode..."
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
@@ -206,10 +212,10 @@ set +a
 chmod +x "$APP_DIR/scripts/factory/rehydrate.sh"
 bash "$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
 
-echo "[6/7] Installing memory-capped systemd services..."
-cat > /etc/systemd/system/excalidraw-factory-cbm.service <<UNIT
+echo "[6/7] Installing memory-capped ExoFactory systemd services..."
+cat > /etc/systemd/system/exofactory-cbm.service <<UNIT
 [Unit]
-Description=Codebase Memory MCP Keepalive Daemon (Excalidraw-rs)
+Description=ExoFactory Codebase Memory MCP Keepalive Daemon
 After=network-online.target
 
 [Service]
@@ -226,10 +232,10 @@ MemoryMax=280M
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/systemd/system/excalidraw-factory-ladybug.service <<UNIT
+cat > /etc/systemd/system/exofactory-ladybug.service <<UNIT
 [Unit]
-Description=LadybugDB Operational Memory MCP Server (127.0.0.1:3177)
-After=network-online.target excalidraw-factory-cbm.service
+Description=ExoFactory LadybugDB Operational Memory MCP Server (127.0.0.1:3177)
+After=network-online.target exofactory-cbm.service
 
 [Service]
 Type=simple
@@ -245,9 +251,9 @@ MemoryMax=260M
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/systemd/system/excalidraw-factory-decision.service <<UNIT
+cat > /etc/systemd/system/exofactory-decision.service <<UNIT
 [Unit]
-Description=Julia-1-ONNX Lazy Decision MCP Server (127.0.0.1:3178)
+Description=ExoFactory Julia-1-ONNX Lazy Decision MCP Server (127.0.0.1:3178)
 After=network-online.target
 
 [Service]
@@ -264,10 +270,10 @@ MemoryMax=760M
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/systemd/system/excalidraw-factory-archon.service <<UNIT
+cat > /etc/systemd/system/exofactory-archon.service <<UNIT
 [Unit]
-Description=Archon Console Backend & Web Server (127.0.0.1:$ARCHON_PORT)
-After=network-online.target excalidraw-factory-ladybug.service
+Description=ExoFactory Archon Console Backend & Web Server (127.0.0.1:$ARCHON_PORT)
+After=network-online.target exofactory-ladybug.service
 
 [Service]
 Type=simple
@@ -285,10 +291,10 @@ MemoryMax=420M
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/systemd/system/excalidraw-factory-gateway.service <<UNIT
+cat > /etc/systemd/system/exofactory-gateway.service <<UNIT
 [Unit]
-Description=Excalidraw-rs Factory Authenticated Gateway (127.0.0.1:$GATEWAY_PORT)
-After=network-online.target excalidraw-factory-ladybug.service excalidraw-factory-decision.service excalidraw-factory-archon.service
+Description=ExoFactory Authenticated Gateway (127.0.0.1:$GATEWAY_PORT)
+After=network-online.target exofactory-ladybug.service exofactory-decision.service exofactory-archon.service
 
 [Service]
 Type=simple
@@ -306,21 +312,83 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable \
-  excalidraw-factory-cbm.service \
-  excalidraw-factory-ladybug.service \
-  excalidraw-factory-decision.service \
-  excalidraw-factory-archon.service \
-  excalidraw-factory-gateway.service >/dev/null
+  exofactory-cbm.service \
+  exofactory-ladybug.service \
+  exofactory-decision.service \
+  exofactory-archon.service \
+  exofactory-gateway.service >/dev/null
+
+cat > /usr/local/sbin/exofactory-update.sh <<UPDATER
+#!/usr/bin/env bash
+set -euo pipefail
+
+exec 200>/run/exofactory-update.lock
+flock -x 200
+
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+
+APP_DIR="$APP_DIR"
+RUNTIME_DIR="$RUNTIME_DIR"
+BASE_DIR="$BASE_DIR"
+
+PREV_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
+git -C "\$APP_DIR" fetch --depth 25 origin main
+git -C "\$APP_DIR" reset --hard origin/main
+NEW_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
+
+mkdir -p "\$RUNTIME_DIR/bin" "\$RUNTIME_DIR/opencode-config"
+cp -f "\$APP_DIR/scripts/factory/ladybug_memory_mcp.py" "\$RUNTIME_DIR/bin/"
+cp -f "\$APP_DIR/scripts/factory/decision_mcp.py" "\$RUNTIME_DIR/bin/"
+cp -f "\$APP_DIR/scripts/factory/sync_ladybug_memory.py" "\$RUNTIME_DIR/bin/"
+cp -f "\$APP_DIR/scripts/factory/record_tool_inventory.py" "\$RUNTIME_DIR/bin/"
+cp -f "\$APP_DIR/scripts/factory/archon-config.yaml" "\$RUNTIME_DIR/archon-home/config.yaml" 2>/dev/null || true
+
+if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ]; then
+  (cd "\$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express --production >/dev/null)
+fi
+ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
+
+if [ -n "\$PREV_SHA" ] && [ "\$PREV_SHA" != "\$NEW_SHA" ] && git -C "\$APP_DIR" diff --name-only "\$PREV_SHA" "\$NEW_SHA" -- scripts/factory/ .env.example | grep -q .; then
+  chmod +x "\$APP_DIR/scripts/factory/rehydrate.sh"
+  bash "\$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
+  systemctl restart \
+    exofactory-cbm.service \
+    exofactory-ladybug.service \
+    exofactory-decision.service \
+    exofactory-archon.service \
+    exofactory-gateway.service
+else
+  systemctl restart exofactory-gateway.service
+fi
+UPDATER
+chmod 0750 /usr/local/sbin/exofactory-update.sh
+
+cat > /etc/systemd/system/exofactory-update.service <<UNIT
+[Unit]
+Description=ExoFactory GitHub Webhook Auto-Updater
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/exofactory-update.sh
+MemoryHigh=380M
+MemoryMax=640M
+UNIT
+
+systemctl daemon-reload
 systemctl restart \
-  excalidraw-factory-cbm.service \
-  excalidraw-factory-ladybug.service \
-  excalidraw-factory-decision.service \
-  excalidraw-factory-archon.service \
-  excalidraw-factory-gateway.service
+  exofactory-cbm.service \
+  exofactory-ladybug.service \
+  exofactory-decision.service \
+  exofactory-archon.service \
+  exofactory-gateway.service
 
 echo "[7/7] Generating SSE-safe reverse proxy templates..."
-cat > "$PROXY_DIR/nginx-factory.conf" <<NGINX
-# Subdomain HTTPS reverse proxy for Excalidraw-rs Remote Factory Gateway.
+cat > "$PROXY_DIR/nginx-exofactory.conf" <<NGINX
+# Subdomain HTTPS reverse proxy for ExoFactory Remote Gateway.
 # Place inside /etc/nginx/sites-available/ and symlink to sites-enabled/ (provision TLS with certbot --nginx -d $FACTORY_DOMAIN).
 server {
     listen 80;
@@ -354,7 +422,7 @@ server {
 }
 NGINX
 
-cat > "$PROXY_DIR/Caddyfile.factory" <<CADDY
+cat > "$PROXY_DIR/Caddyfile.exofactory" <<CADDY
 $FACTORY_DOMAIN {
     @internal path /internal/*
     respond @internal 403
@@ -373,7 +441,7 @@ NGINX_SITE="/etc/nginx/sites-available/${FACTORY_DOMAIN}.conf"
 NGINX_LINK="/etc/nginx/sites-enabled/${FACTORY_DOMAIN}.conf"
 if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ] && [ -d /etc/nginx/sites-enabled ]; then
   if ! grep -Rqs "server_name.*${FACTORY_DOMAIN}" /etc/nginx/sites-enabled 2>/dev/null; then
-    cp -f "$PROXY_DIR/nginx-factory.conf" "$NGINX_SITE"
+    cp -f "$PROXY_DIR/nginx-exofactory.conf" "$NGINX_SITE"
     ln -sfn "$NGINX_SITE" "$NGINX_LINK"
     if nginx -t >/dev/null 2>&1; then
       systemctl reload nginx >/dev/null 2>&1 || true
@@ -387,14 +455,17 @@ fi
 
 echo ""
 echo "=================================================================="
-echo "Excalidraw-rs Factory Remote Gateway setup complete."
+echo "ExoFactory Remote Gateway setup complete."
 echo "Local Gateway health check:"
 curl -fsS "http://127.0.0.1:${GATEWAY_PORT}/api/gateway/health" || echo "(gateway still warming)"
 echo ""
 echo "Environment file (chmod 0600): $ENV_FILE"
-echo "Nginx template: $PROXY_DIR/nginx-factory.conf"
-echo "Caddy template: $PROXY_DIR/Caddyfile.factory"
+echo "Nginx template: $PROXY_DIR/nginx-exofactory.conf"
+echo "Caddy template: $PROXY_DIR/Caddyfile.exofactory"
 echo "Set these two AI Studio Secrets:"
 echo "  FACTORY_REMOTE_URL=https://${FACTORY_DOMAIN}${BASE_PREFIX}"
 echo "  FACTORY_REMOTE_TOKEN=<value stored in FACTORY_REMOTE_TOKEN inside $ENV_FILE>"
+echo "GitHub Push Webhook (for automatic updates on main pushes):"
+echo "  Payload URL: https://${FACTORY_DOMAIN}${BASE_PREFIX}/api/github/webhook"
+echo "  Secret: <value stored in GITHUB_WEBHOOK_SECRET inside $ENV_FILE>"
 echo "=================================================================="
