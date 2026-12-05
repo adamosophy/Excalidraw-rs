@@ -295,6 +295,39 @@ export interface GitHubPushEvent {
   url: string;
 }
 
+export type PendingChangeStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+
+export interface PendingSideBySideRow {
+  type: 'hunk' | 'context' | 'change' | 'truncated';
+  hunkHeader?: string;
+  leftLine?: number | null;
+  leftText?: string;
+  leftKind?: 'context' | 'remove' | 'empty';
+  rightLine?: number | null;
+  rightText?: string;
+  rightKind?: 'context' | 'add' | 'empty';
+}
+
+export interface PendingChangeFile {
+  path: string;
+  previousPath?: string;
+  status: PendingChangeStatus;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  truncated?: boolean;
+  rows: PendingSideBySideRow[];
+}
+
+export interface PendingChangesPayload {
+  ok: boolean;
+  branch: string;
+  files: PendingChangeFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  error?: string;
+}
+
 export interface GitHubState {
   owner: string;
   repo: string;

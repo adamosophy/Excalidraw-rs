@@ -34,6 +34,10 @@ import type {
   MemoryUpstreamMap,
   ModuleCoverageItem,
   MonitorStatus,
+  PendingChangeFile,
+  PendingChangesPayload,
+  PendingChangeStatus,
+  PendingSideBySideRow,
   RepoDocItem,
   RetrievalMetrics,
   ToolInventorySummary,
@@ -1489,6 +1493,329 @@ async function readRepoGitStatus(): Promise<{
   }
 }
 
+const MAX_DIFF_PREVIEW_ROWS = 750;
+const MAX_UNTRACKED_READ_BYTES = 256 * 1024;
+
+function parseHunkDiffToSideBySide(
+  rawLines: string[],
+  maxRows = MAX_DIFF_PREVIEW_ROWS,
+): {
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  truncated: boolean;
+  rows: PendingSideBySideRow[];
+} {
+  let additions = 0;
+  let deletions = 0;
+  let binary = false;
+  let truncated = false;
+  const rows: PendingSideBySideRow[] = [];
+  let inHunk = false;
+  let oldLn = 1;
+  let newLn = 1;
+  let pendingRemoves: Array<{ lineNo: number; text: string }> = [];
+  let pendingAdds: Array<{ lineNo: number; text: string }> = [];
+
+  const pushRow = (row: PendingSideBySideRow) => {
+    if (rows.length < maxRows) {
+      rows.push(row);
+    } else {
+      truncated = true;
+    }
+  };
+
+  const flushBuffers = () => {
+    if (pendingRemoves.length === 0 && pendingAdds.length === 0) return;
+    const count = Math.max(pendingRemoves.length, pendingAdds.length);
+    for (let i = 0; i < count; i += 1) {
+      const rem = pendingRemoves[i];
+      const add = pendingAdds[i];
+      pushRow({
+        type: 'change',
+        leftLine: rem ? rem.lineNo : null,
+        leftText: rem ? rem.text : '',
+        leftKind: rem ? 'remove' : 'empty',
+        rightLine: add ? add.lineNo : null,
+        rightText: add ? add.text : '',
+        rightKind: add ? 'add' : 'empty',
+      });
+    }
+    pendingRemoves = [];
+    pendingAdds = [];
+  };
+
+  for (const line of rawLines) {
+    if (line.startsWith('Binary files ') || line === 'GIT binary patch') {
+      binary = true;
+      continue;
+    }
+    if (line.startsWith('@@ ')) {
+      flushBuffers();
+      inHunk = true;
+      const m = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+      if (m) {
+        oldLn = Number.parseInt(m[1], 10) || 1;
+        newLn = Number.parseInt(m[2], 10) || 1;
+      }
+      pushRow({ type: 'hunk', hunkHeader: line });
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith('\\ No newline at end of file')) continue;
+
+    if (line.startsWith('-')) {
+      deletions += 1;
+      pendingRemoves.push({ lineNo: oldLn, text: line.slice(1) });
+      oldLn += 1;
+    } else if (line.startsWith('+')) {
+      additions += 1;
+      pendingAdds.push({ lineNo: newLn, text: line.slice(1) });
+      newLn += 1;
+    } else if (line.startsWith(' ') || line === '') {
+      flushBuffers();
+      const text = line.startsWith(' ') ? line.slice(1) : '';
+      pushRow({
+        type: 'context',
+        leftLine: oldLn,
+        leftText: text,
+        leftKind: 'context',
+        rightLine: newLn,
+        rightText: text,
+        rightKind: 'context',
+      });
+      oldLn += 1;
+      newLn += 1;
+    }
+  }
+  flushBuffers();
+
+  if (truncated) {
+    rows.push({
+      type: 'truncated',
+      hunkHeader: `Diff preview truncated at ${maxRows} rows (+${additions} / -${deletions} total lines).`,
+    });
+  }
+
+  return { additions, deletions, binary, truncated, rows };
+}
+
+function parseUnifiedDiffSections(diffStdout: string): Map<
+  string,
+  {
+    previousPath?: string;
+    additions: number;
+    deletions: number;
+    binary: boolean;
+    truncated: boolean;
+    rows: PendingSideBySideRow[];
+  }
+> {
+  const map = new Map<
+    string,
+    {
+      previousPath?: string;
+      additions: number;
+      deletions: number;
+      binary: boolean;
+      truncated: boolean;
+      rows: PendingSideBySideRow[];
+    }
+  >();
+  if (!diffStdout.trim()) return map;
+
+  const lines = diffStdout.split('\n');
+  const sections: string[][] = [];
+  let current: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      if (current.length > 0) sections.push(current);
+      current = [line];
+    } else if (current.length > 0) {
+      current.push(line);
+    }
+  }
+  if (current.length > 0) sections.push(current);
+
+  for (const sec of sections) {
+    let targetPath = '';
+    let previousPath: string | undefined;
+    const header = sec[0] || '';
+    const hdrMatch = header.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    if (hdrMatch) {
+      targetPath = hdrMatch[2];
+    }
+    for (const l of sec) {
+      if (l.startsWith('@@ ')) break;
+      if (l.startsWith('rename from ')) {
+        previousPath = l.slice('rename from '.length);
+      } else if (l.startsWith('rename to ')) {
+        targetPath = l.slice('rename to '.length);
+      } else if (l.startsWith('+++ b/')) {
+        targetPath = l.slice('+++ b/'.length);
+      } else if (l.startsWith('--- a/') && !targetPath) {
+        targetPath = l.slice('--- a/'.length);
+      }
+    }
+    if (!targetPath) continue;
+    const parsed = parseHunkDiffToSideBySide(sec);
+    map.set(targetPath, { previousPath, ...parsed });
+  }
+  return map;
+}
+
+function buildUntrackedFileDiff(relPath: string): {
+  additions: number;
+  binary: boolean;
+  truncated: boolean;
+  rows: PendingSideBySideRow[];
+} {
+  const repoRoot = path.resolve(REPO_DIR);
+  const absPath = path.resolve(repoRoot, relPath);
+  if (!absPath.startsWith(repoRoot + path.sep)) {
+    return { additions: 0, binary: true, truncated: false, rows: [] };
+  }
+  try {
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile()) {
+      return { additions: 0, binary: false, truncated: false, rows: [] };
+    }
+    const readSize = Math.min(stat.size, MAX_UNTRACKED_READ_BYTES);
+    const fd = fs.openSync(absPath, 'r');
+    const buf = Buffer.alloc(readSize);
+    fs.readSync(fd, buf, 0, readSize, 0);
+    fs.closeSync(fd);
+    if (buf.subarray(0, Math.min(buf.length, 8192)).includes(0)) {
+      return { additions: 0, binary: true, truncated: false, rows: [] };
+    }
+    const text = buf.toString('utf-8');
+    const fileLines = text.length > 0 ? text.split('\n') : [];
+    if (fileLines.length > 0 && fileLines[fileLines.length - 1] === '') {
+      fileLines.pop();
+    }
+    const additions = fileLines.length;
+    const truncated = stat.size > MAX_UNTRACKED_READ_BYTES || fileLines.length > MAX_DIFF_PREVIEW_ROWS;
+    const previewLines = fileLines.slice(0, MAX_DIFF_PREVIEW_ROWS);
+    const rows: PendingSideBySideRow[] = [];
+    if (previewLines.length > 0) {
+      rows.push({
+        type: 'hunk',
+        hunkHeader: `@@ -0,0 +1,${additions} @@ new untracked file`,
+      });
+    }
+    previewLines.forEach((line, idx) => {
+      rows.push({
+        type: 'change',
+        leftLine: null,
+        leftText: '',
+        leftKind: 'empty',
+        rightLine: idx + 1,
+        rightText: line,
+        rightKind: 'add',
+      });
+    });
+    if (truncated) {
+      rows.push({
+        type: 'truncated',
+        hunkHeader: `Preview capped at ${previewLines.length} lines (${stat.size.toLocaleString()} bytes total).`,
+      });
+    }
+    return { additions, binary: false, truncated, rows };
+  } catch {
+    return { additions: 0, binary: false, truncated: false, rows: [] };
+  }
+}
+
+async function readPendingGitChanges(): Promise<PendingChangesPayload> {
+  if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    return { ok: false, branch: 'main', files: [], totalAdditions: 0, totalDeletions: 0, error: 'Repository clone is still initializing' };
+  }
+  const env = loadFactoryEnv();
+  syncRepoFromApplet();
+
+  const [branchRes, statusRes, diffRes] = await Promise.all([
+    execFileAsync('git', ['-C', REPO_DIR, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+      env,
+      timeout: 3000,
+    }).catch(() => ({ stdout: 'main' })),
+    execFileAsync('git', ['-c', 'core.quotePath=false', '-C', REPO_DIR, 'status', '--porcelain=v1', '-z', '-uall'], {
+      env,
+      timeout: 6000,
+      maxBuffer: 8 * 1024 * 1024,
+    }),
+    execFileAsync(
+      'git',
+      ['-c', 'core.quotePath=false', '-C', REPO_DIR, 'diff', '--no-color', '--unified=3', '--find-renames', 'HEAD'],
+      { env, timeout: 10000, maxBuffer: 16 * 1024 * 1024 },
+    ).catch(() => ({ stdout: '' })),
+  ]);
+
+  const branch = branchRes.stdout.trim() || 'main';
+  const parsedDiffs = parseUnifiedDiffSections(diffRes.stdout);
+  const tokens = statusRes.stdout.split('\0').filter((t) => t.length > 0);
+  const files: PendingChangeFile[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const filePath = entry.slice(3);
+    let previousPath: string | undefined;
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      previousPath = tokens[i + 1];
+      i += 1;
+    }
+
+    let status: PendingChangeStatus = 'modified';
+    if (x === '?' && y === '?') {
+      status = 'untracked';
+    } else if (x === 'R' || y === 'R') {
+      status = 'renamed';
+    } else if (x === 'D' || y === 'D') {
+      status = 'deleted';
+    } else if (x === 'A') {
+      status = 'added';
+    }
+
+    if (status === 'untracked') {
+      const built = buildUntrackedFileDiff(filePath);
+      files.push({
+        path: filePath,
+        status,
+        additions: built.additions,
+        deletions: 0,
+        binary: built.binary,
+        truncated: built.truncated,
+        rows: built.rows,
+      });
+    } else {
+      const diffEntry = parsedDiffs.get(filePath);
+      files.push({
+        path: filePath,
+        previousPath: previousPath || diffEntry?.previousPath,
+        status,
+        additions: diffEntry?.additions ?? 0,
+        deletions: diffEntry?.deletions ?? 0,
+        binary: diffEntry?.binary ?? false,
+        truncated: diffEntry?.truncated ?? false,
+        rows: diffEntry?.rows ?? [],
+      });
+    }
+  }
+
+  const totalAdditions = files.reduce((acc, f) => acc + f.additions, 0);
+  const totalDeletions = files.reduce((acc, f) => acc + f.deletions, 0);
+
+  return {
+    ok: true,
+    branch,
+    files,
+    totalAdditions,
+    totalDeletions,
+  };
+}
+
 interface CachedGitHubState {
   fetchedAt: number;
   commits: GitHubCommit[];
@@ -2654,6 +2981,7 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/archon/config',
   '/api/decision/health',
   '/api/decision/eval',
+  '/api/github/changes',
   '/api/github/commit-draft',
   '/api/github/commit',
   '/api/github/push',
@@ -3349,6 +3677,22 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to update Archon configuration',
+      });
+    }
+  });
+
+  app.get('/api/github/changes', async (_req, res) => {
+    try {
+      const payload = await readPendingGitChanges();
+      res.status(payload.ok ? 200 : 503).json(payload);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        branch: 'main',
+        files: [],
+        totalAdditions: 0,
+        totalDeletions: 0,
+        error: err instanceof Error ? err.message : 'Failed to read pending git changes',
       });
     }
   });

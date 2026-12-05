@@ -1157,8 +1157,8 @@ export function MemoryExplorer({
                 const maxCbmNodes = Math.max(1, ...cbmRepos.map((r) => r.nodes || 0));
 
                 return (
-                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 pt-1">
-                    {/* Chart 1: Dual-Memory Footprint (LadybugDB Graph + Codebase Memory AST) */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+                    {/* Chart 1 (Row 1 Left): Dual-Memory Footprint (LadybugDB Graph + Codebase Memory AST) */}
                     <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
                       <div className="flex items-center justify-between gap-3">
                         <div>
@@ -1287,7 +1287,112 @@ export function MemoryExplorer({
                       </div>
                     </div>
 
-                    {/* Chart 2: Live MCP Latency Timeline & Operation Mix */}
+                    {/* Chart 2 (Row 1 Right): Per-Module Spec-to-Code Coverage */}
+                    {(() => {
+                      const coverageRows =
+                        effectiveActivity?.moduleCoverage && effectiveActivity.moduleCoverage.length > 0
+                          ? effectiveActivity.moduleCoverage
+                          : (graph?.crates || []).map((c) => ({
+                              name: c.name,
+                              status: c.status,
+                              governsDocs: (graph?.governs || []).filter((g) => g.crate === c.name).length,
+                              upstreamRefs: (graph?.mapsFrom || []).filter((m) => m.crate === c.name).length,
+                              astFiles: 0,
+                              astNodes: 0,
+                              astEdges: 0,
+                            }));
+                      const maxSpecs = Math.max(
+                        1,
+                        ...coverageRows.map((m) => m.governsDocs + m.upstreamRefs),
+                      );
+                      const maxAst = Math.max(1, ...coverageRows.map((m) => m.astNodes));
+                      const writtenOrVerified = coverageRows.filter(
+                        (m) => m.status === 'written' || m.status === 'verified',
+                      ).length;
+
+                      return (
+                        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <h4 className="text-xs font-semibold text-[#e5e9f0]">
+                                Per-Module Spec-to-Code Coverage
+                              </h4>
+                              <p className="text-[11px] text-slate-400">
+                                Governing specs &amp; upstream references vs indexed Rust AST symbols per module
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                              {writtenOrVerified}/{coverageRows.length} code active
+                            </span>
+                          </div>
+
+                          <div className="space-y-2">
+                            {coverageRows.map((mod) => {
+                              const specTotal = mod.governsDocs + mod.upstreamRefs;
+                              const specPct = Math.max(
+                                specTotal > 0 ? 10 : 0,
+                                Math.round((specTotal / maxSpecs) * 100),
+                              );
+                              const astPct =
+                                mod.astNodes > 0
+                                  ? Math.max(8, Math.round((mod.astNodes / maxAst) * 100))
+                                  : 0;
+                              const dotColor =
+                                mod.status === 'verified'
+                                  ? 'bg-emerald-400'
+                                  : mod.status === 'written'
+                                    ? 'bg-amber-400'
+                                    : 'bg-slate-600';
+                              return (
+                                <div key={mod.name} className="space-y-1 text-[10px] font-mono">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
+                                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
+                                      <span>{mod.name}</span>
+                                    </span>
+                                    <span className="text-slate-400 tabular-nums shrink-0">
+                                      {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles}f/{mod.astNodes}n
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <div
+                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                                      title={`Spec & Upstream Blueprints: ${mod.governsDocs} governing docs, ${mod.upstreamRefs} upstream refs`}
+                                    >
+                                      <div
+                                        className="h-full rounded-full bg-emerald-500/80"
+                                        style={{ width: `${specPct}%` }}
+                                      />
+                                    </div>
+                                    <div
+                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                                      title={`Codebase Memory Rust AST: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} edges`}
+                                    >
+                                      <div
+                                        className="h-full rounded-full bg-blue-400/85"
+                                        style={{ width: `${astPct}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-slate-800/70">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-sm bg-emerald-500/80" />
+                              Left bar: ADRs &amp; Upstream Specs
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
+                              Right bar: Indexed Rust AST
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Chart 3 (Row 2 Left): Live MCP Latency Timeline & Operation Mix */}
                     <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
                       <div className="flex items-center justify-between gap-3">
                         <div>
@@ -1418,111 +1523,6 @@ export function MemoryExplorer({
                         </div>
                       </div>
                     </div>
-
-                    {/* Chart 3: Per-Module Spec-to-Code Coverage */}
-                    {(() => {
-                      const coverageRows =
-                        effectiveActivity?.moduleCoverage && effectiveActivity.moduleCoverage.length > 0
-                          ? effectiveActivity.moduleCoverage
-                          : (graph?.crates || []).map((c) => ({
-                              name: c.name,
-                              status: c.status,
-                              governsDocs: (graph?.governs || []).filter((g) => g.crate === c.name).length,
-                              upstreamRefs: (graph?.mapsFrom || []).filter((m) => m.crate === c.name).length,
-                              astFiles: 0,
-                              astNodes: 0,
-                              astEdges: 0,
-                            }));
-                      const maxSpecs = Math.max(
-                        1,
-                        ...coverageRows.map((m) => m.governsDocs + m.upstreamRefs),
-                      );
-                      const maxAst = Math.max(1, ...coverageRows.map((m) => m.astNodes));
-                      const writtenOrVerified = coverageRows.filter(
-                        (m) => m.status === 'written' || m.status === 'verified',
-                      ).length;
-
-                      return (
-                        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-3">
-                          <div className="flex items-center justify-between gap-3">
-                            <div>
-                              <h4 className="text-xs font-semibold text-[#e5e9f0]">
-                                Per-Module Spec-to-Code Coverage
-                              </h4>
-                              <p className="text-[11px] text-slate-400">
-                                Governing specs &amp; upstream references vs indexed Rust AST symbols per module
-                              </p>
-                            </div>
-                            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                              {writtenOrVerified}/{coverageRows.length} code active
-                            </span>
-                          </div>
-
-                          <div className="space-y-2">
-                            {coverageRows.map((mod) => {
-                              const specTotal = mod.governsDocs + mod.upstreamRefs;
-                              const specPct = Math.max(
-                                specTotal > 0 ? 10 : 0,
-                                Math.round((specTotal / maxSpecs) * 100),
-                              );
-                              const astPct =
-                                mod.astNodes > 0
-                                  ? Math.max(8, Math.round((mod.astNodes / maxAst) * 100))
-                                  : 0;
-                              const dotColor =
-                                mod.status === 'verified'
-                                  ? 'bg-emerald-400'
-                                  : mod.status === 'written'
-                                    ? 'bg-amber-400'
-                                    : 'bg-slate-600';
-                              return (
-                                <div key={mod.name} className="space-y-1 text-[10px] font-mono">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
-                                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
-                                      <span>{mod.name}</span>
-                                    </span>
-                                    <span className="text-slate-400 tabular-nums shrink-0">
-                                      {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles}f/{mod.astNodes}n
-                                    </span>
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-1.5">
-                                    <div
-                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
-                                      title={`Spec & Upstream Blueprints: ${mod.governsDocs} governing docs, ${mod.upstreamRefs} upstream refs`}
-                                    >
-                                      <div
-                                        className="h-full rounded-full bg-emerald-500/80"
-                                        style={{ width: `${specPct}%` }}
-                                      />
-                                    </div>
-                                    <div
-                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
-                                      title={`Codebase Memory Rust AST: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} edges`}
-                                    >
-                                      <div
-                                        className="h-full rounded-full bg-blue-400/85"
-                                        style={{ width: `${astPct}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-slate-800/70">
-                            <span className="inline-flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-sm bg-emerald-500/80" />
-                              Left bar: ADRs &amp; Upstream Specs
-                            </span>
-                            <span className="inline-flex items-center gap-1.5">
-                              <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
-                              Right bar: Indexed Rust AST
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })()}
 
                     {/* Chart 4: Cross-Session Retrieval Hit Rate & Decision Offload */}
                     {(() => {

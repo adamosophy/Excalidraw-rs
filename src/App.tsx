@@ -26,12 +26,15 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { CommitChangesPanel } from './components/CommitChangesPanel';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
 import type {
   CrateBuildStatus,
   McpActivityEvent,
   MemoryHealth,
+  PendingChangeFile,
+  PendingChangesPayload,
   TabId,
   WorkspaceState,
 } from './types';
@@ -279,6 +282,11 @@ export default function App() {
     readInitialFlag(GITHUB_WORKFLOWS_EXPANDED_KEY, true),
   );
   const [commitPaneOpen, setCommitPaneOpen] = useState(false);
+  const [changesPanelOpen, setChangesPanelOpen] = useState(false);
+  const [pendingChanges, setPendingChanges] = useState<PendingChangeFile[]>([]);
+  const [pendingTotals, setPendingTotals] = useState({ additions: 0, deletions: 0 });
+  const [loadingPendingChanges, setLoadingPendingChanges] = useState(false);
+  const [pendingChangesError, setPendingChangesError] = useState<string | null>(null);
   const [commitMessageDraft, setCommitMessageDraft] = useState('');
   const commitDraftDirtyRef = useRef(false);
   const [committing, setCommitting] = useState(false);
@@ -748,6 +756,36 @@ export default function App() {
     });
   };
 
+  const loadPendingChanges = useCallback(async () => {
+    setLoadingPendingChanges(true);
+    setPendingChangesError(null);
+    try {
+      const resp = await fetch('/api/github/changes');
+      const data = (await resp.json()) as PendingChangesPayload;
+      if (!resp.ok || !data.ok) {
+        setPendingChangesError(data.error || 'Failed to inspect pending changes');
+        return;
+      }
+      setPendingChanges(data.files || []);
+      setPendingTotals({
+        additions: data.totalAdditions ?? 0,
+        deletions: data.totalDeletions ?? 0,
+      });
+    } catch (err) {
+      setPendingChangesError(
+        err instanceof Error ? err.message : 'Failed to inspect pending changes',
+      );
+    } finally {
+      setLoadingPendingChanges(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (commitPaneOpen && changesPanelOpen) {
+      void loadPendingChanges();
+    }
+  }, [commitPaneOpen, changesPanelOpen, state?.github.uncommittedCount, loadPendingChanges]);
+
   const handleToggleCommitPane = () => {
     setGitActionError(null);
     setGitActionNotice(null);
@@ -765,8 +803,15 @@ export default function App() {
         commitDraftDirtyRef.current = false;
         setCommitMessageDraft(state.github.pendingCommitMessage);
       }
+      if (!next) {
+        setChangesPanelOpen(false);
+      }
       return next;
     });
+  };
+
+  const handleToggleChangesPanel = () => {
+    setChangesPanelOpen((prev) => !prev);
   };
 
   const handleCommitChanges = async () => {
@@ -798,6 +843,8 @@ export default function App() {
       commitDraftDirtyRef.current = false;
       setCommitMessageDraft('');
       setCommitPaneOpen(false);
+      setChangesPanelOpen(false);
+      setPendingChanges([]);
       setGitActionNotice(
         data.noop
           ? data.message || 'Working tree is already clean.'
@@ -2155,21 +2202,40 @@ export default function App() {
                       <>
                         {commitPaneOpen && (
                           <div className="p-4 border-b border-slate-800 bg-slate-950/60 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                              <label
-                                htmlFor="mc-commit-message"
-                                className="font-medium text-[#e5e9f0]"
-                              >
-                                Commit Message
-                              </label>
+                            <button
+                              type="button"
+                              onClick={handleToggleChangesPanel}
+                              aria-expanded={changesPanelOpen}
+                              className="w-full flex flex-wrap items-center justify-between gap-2 px-1.5 py-1 -mx-1.5 rounded text-xs text-left hover:bg-slate-900/70 transition-colors cursor-pointer"
+                            >
+                              <span className="inline-flex items-center gap-1.5 font-medium text-[#e5e9f0]">
+                                <span>Commit Message</span>
+                                <ChevronDown
+                                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                                    changesPanelOpen ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </span>
                               <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                                 {(state.github.uncommittedCount ?? 0) > 0
                                   ? `${state.github.uncommittedCount} changed paths on main`
                                   : 'Target branch: main'}
                               </span>
-                            </div>
+                            </button>
+
+                            {changesPanelOpen && (
+                              <CommitChangesPanel
+                                files={pendingChanges}
+                                loading={loadingPendingChanges}
+                                error={pendingChangesError}
+                                totalAdditions={pendingTotals.additions}
+                                totalDeletions={pendingTotals.deletions}
+                              />
+                            )}
+
                             <textarea
                               id="mc-commit-message"
+                              aria-label="Commit Message"
                               rows={3}
                               value={commitMessageDraft}
                               onChange={(e) => {
@@ -2185,19 +2251,14 @@ export default function App() {
                               placeholder="Enter commit message (auto-populated when tasks finish)..."
                               className="w-full p-2.5 rounded-md border border-slate-700 bg-slate-900 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
                             />
-                            {state.github.changedFiles && state.github.changedFiles.length > 0 && (
-                              <p className="text-[11px] font-mono text-slate-400 truncate">
-                                Changed: {state.github.changedFiles.slice(0, 6).join(', ')}
-                                {state.github.changedFiles.length > 6
-                                  ? ` +${state.github.changedFiles.length - 6} more`
-                                  : ''}
-                              </p>
-                            )}
                             <div className="flex items-center justify-end gap-2">
                               <button
                                 type="button"
                                 disabled={committing}
-                                onClick={() => setCommitPaneOpen(false)}
+                                onClick={() => {
+                                  setCommitPaneOpen(false);
+                                  setChangesPanelOpen(false);
+                                }}
                                 className="px-3 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
                               >
                                 Cancel
