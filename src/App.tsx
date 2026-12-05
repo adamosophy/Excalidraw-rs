@@ -27,7 +27,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CommitChangesPanel } from './components/CommitChangesPanel';
-import { ExoFactoryLogo } from './components/ExoFactoryLogo';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
 import type {
@@ -1179,22 +1178,16 @@ export default function App() {
                 className="shrink-0 bg-slate-900/60 flex flex-col overflow-hidden"
               >
                 <div ref={navSectionRef} className="px-4 pt-3 pb-2 space-y-3.5 shrink-0 overflow-y-auto min-h-0">
-                  <div className="px-2 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2.5">
-                      <div className="min-w-0">
-                        <h1 className="font-display text-lg font-semibold tracking-tight text-[#e5e9f0] leading-tight">
-                          ExoFactory
-                        </h1>
-                        <p className="text-xs text-slate-300 leading-snug mt-0.5 whitespace-nowrap">
-                          Project Overview
-                        </p>
-                        <p className="text-xs text-slate-400 leading-snug whitespace-nowrap">
-                          Mission Control
-                        </p>
-                      </div>
-                      <ExoFactoryLogo className="w-12 h-12 shrink-0" />
+                  <div className="space-y-2.5">
+                    <div className="px-1">
+                      <img
+                        src="/assets/aistudio/image_db7a2763.png"
+                        alt="ExoFactory — Project Overview | Mission Control"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-auto block select-none mix-blend-screen"
+                      />
                     </div>
-                    <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                    <div className="px-2 pt-1.5 border-t border-slate-800/80 space-y-1">
                       <label
                         htmlFor="exofactory-project-select"
                         className="block text-[10px] font-medium uppercase tracking-wider text-slate-500"

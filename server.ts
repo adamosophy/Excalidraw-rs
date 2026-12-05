@@ -1433,6 +1433,7 @@ const REPO_SYNC_FILES = [
   'index.html',
   'metadata.json',
   'package.json',
+  'public/assets/aistudio/image_db7a2763.png',
   'server.ts',
   'tsconfig.json',
   'vite.config.ts',
@@ -1494,6 +1495,7 @@ function syncRepoFromApplet(): void {
     const prevBuf = fs.existsSync(dstPath) ? fs.readFileSync(dstPath) : null;
     const nextBuf = fs.readFileSync(srcPath);
     if (!prevBuf || Buffer.compare(prevBuf, nextBuf) !== 0) {
+      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
       fs.copyFileSync(srcPath, dstPath);
     }
   }
@@ -1505,6 +1507,7 @@ function syncRepoFromApplet(): void {
     'docs/guide/images/collab-memory-loop.jpg',
     'docs/guide/images/factory-auto-upgrade.jpg',
     '.github/workflows/deploy-factory.yml',
+    'src/components/ExoFactoryLogo.tsx',
   ];
   for (const relFile of staleFiles) {
     const srcFile = path.join(srcRoot, relFile);
