@@ -12,8 +12,10 @@ Autonomous OpenCode sessions running inside Archon need both structural reposito
 
 ## Decision Drivers
 
-* Partition **ExoFactory** memory volumes by **both signed-in user (`tenant_id` via GitHub OAuth `github_id`) and selected project (`project_id`)**—targeting isolated paths such as `tenants/<tenant_id>/projects/<project_id>/memory.lbug` and scoped `CBM_CACHE_DIR` volumes (currently single-tenant `excalidraw-rs.lbug` in bootstrap)—so users flipping across multiple projects never share or collide memory DBs even on identically named repositories or forks.
-* Parameterize memory daemon database paths (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`) and route `(tenant_id, project_id)` handles on-demand with LRU idle unloading so systemd-managed `2 GB` hosts avoid keeping dormant user/project graphs pinned in RAM.
+* Partition **ExoFactory** memory into a **two-layer architecture** paired with **GitHub OAuth + GitHub App (AOTA)** authentication (see `005-factory/004-oauth-tenancy.md`):
+  1. **Canonical Shared Repo Memory** (`repos/<github_repo_id>/canonical/memory.lbug` and canonical CBM index): shared across collaborators who have verified GitHub read access to that repository ID, synced from committed Git state (`main`, ADRs, specs, `session.md`, verified lessons).
+  2. **Per-User Working Overlay** (`tenants/<github_user_id>/repos/<github_repo_id>/branches/<branch_slug>/overlay.lbug`): isolated personal/branch working memory for active unmerged hypotheses and scratch state until merged or promoted.
+* Parameterize memory daemon database paths and pool bounds (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`, `LADYBUG_IDLE_UNLOAD_SEC`, `LADYBUG_MAX_OPEN_DBS`) so dormant canonical and overlay databases unload automatically via **LRU idle eviction** on constrained `2 GB` hosts.
 * Provide OpenCode v2.x+ with Streamable HTTP (`/mcp`) and SSE (`/sse`) operational memory tools backed by unpinned Python `mcp` SDK and `ladybug` (`RLock` single-writer safety + `INSTALL fts; LOAD fts;` pre-write ordering).
 * Ensure edits saved in **Specs & Log** mirror into the active repository checkout (`$FACTORY_RUNTIME_DIR/Excalidraw-rs`) and trigger immediate updates in both LadybugDB and `codebase-memory-mcp`, even across remote Gateway boundaries.
 

@@ -228,6 +228,12 @@ export interface MemoryHealth {
   ladybug: {
     ok: boolean;
     dbPath?: string;
+    volumeKey?: string;
+    layer?: MemoryLayerMode;
+    sessionLoaded?: boolean;
+    idleUnloadSec?: number;
+    maxOpenDbs?: number;
+    openVolumes?: number;
     crates?: number;
     implementedCrates?: number;
     statusCounts?: CrateStatusCounts;
@@ -372,12 +378,58 @@ export interface GitHubPagesStatus {
   message?: string;
 }
 
+export type MemoryLayerMode = 'canonical' | 'overlay';
+
 export interface ProjectMemoryProfile {
   id: string;
   name: string;
   repoSlug: string;
+  githubRepoId?: string;
+  defaultBranch?: string;
   ladybugDb: string;
   cbmDbPath?: string;
+  canWriteCanonical?: boolean;
+  source?: 'bootstrap' | 'oauth' | 'github_app';
+}
+
+export interface GitHubAuthUser {
+  id: number;
+  login: string;
+  name: string | null;
+  avatarUrl: string;
+  authMode: 'oauth' | 'github_app';
+  installationsCount: number;
+  repoGrantScope: 'all' | 'selected' | 'oauth';
+  manageReposUrl?: string | null;
+}
+
+export interface GitHubAuthStatus {
+  configured: boolean;
+  oauthConfigured: boolean;
+  appConfigured: boolean;
+  appSlug: string | null;
+  callbackUrl: string;
+  installUrl: string | null;
+  authenticated: boolean;
+  user: GitHubAuthUser | null;
+}
+
+export interface LadybugVolumeSlot {
+  volumeKey: string;
+  layer: MemoryLayerMode;
+  dbPath: string;
+  lastUsedAt: string;
+  idleSec: number;
+  loaded: boolean;
+}
+
+export interface LadybugVolumesSummary {
+  ok: boolean;
+  idleUnloadSec: number;
+  maxOpenDbs: number;
+  openCount: number;
+  openVolumes: LadybugVolumeSlot[];
+  knownVolumes: string[];
 }
 
 export interface WorkspaceState {
@@ -388,6 +440,10 @@ export interface WorkspaceState {
   repoHeadSha: string | null;
   activeProject?: ProjectMemoryProfile;
   projects?: ProjectMemoryProfile[];
+  memoryLayer?: MemoryLayerMode;
+  activeBranch?: string;
+  githubAuth?: GitHubAuthStatus;
+  memoryVolumes?: LadybugVolumesSummary;
   bootstrap: BootstrapStatus;
   monitor: MonitorStatus;
   archon: ArchonState;

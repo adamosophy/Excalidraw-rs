@@ -14,6 +14,7 @@ import {
   GitPullRequest,
   Globe,
   Layers,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -22,6 +23,7 @@ import {
   Server,
   Terminal,
   Upload,
+  User,
   Wrench,
   X,
   XCircle,
@@ -33,6 +35,7 @@ import type {
   CrateBuildStatus,
   McpActivityEvent,
   MemoryHealth,
+  MemoryLayerMode,
   PendingChangeFile,
   PendingChangesPayload,
   TabId,
@@ -268,6 +271,10 @@ export default function App() {
   const archonRateRetryRef = useRef(0);
   const archonRetryTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [githubSessionToken, setGithubSessionToken] = useState<string | null>(null);
+  const githubSessionRef = useRef<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [switchingProject, setSwitchingProject] = useState(false);
 
   const [pushesExpanded, setPushesExpanded] = useState<boolean>(() =>
     readInitialFlag(GITHUB_PUSHES_EXPANDED_KEY, true),
@@ -565,12 +572,14 @@ export default function App() {
 
   const loadState = useCallback(async (withMemory = false) => {
     try {
-      const statePromise = fetch('/api/state').then(async (r) => {
+      const token = githubSessionRef.current;
+      const headers = token ? { 'X-GitHub-Session': token } : undefined;
+      const statePromise = fetch('/api/state', { headers }).then(async (r) => {
         if (!r.ok) throw new Error(`State HTTP ${r.status}`);
         return (await r.json()) as WorkspaceState;
       });
       const memPromise = withMemory
-        ? fetch('/api/memory/health').then(async (r) => (r.ok ? ((await r.json()) as MemoryHealth) : null))
+        ? fetch('/api/memory/health', { headers }).then(async (r) => (r.ok ? ((await r.json()) as MemoryHealth) : null))
         : Promise.resolve(null);
 
       const [nextState, nextMem] = await Promise.all([statePromise, memPromise]);
@@ -583,6 +592,80 @@ export default function App() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const handleOAuthMessage = (event: MessageEvent) => {
+      const origin = event.origin || '';
+      if (!origin.endsWith('.run.app') && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+        return;
+      }
+      const data = event.data as { type?: string; sessionToken?: string } | null;
+      if (data?.type === 'GITHUB_OAUTH_SUCCESS' && typeof data.sessionToken === 'string' && data.sessionToken) {
+        githubSessionRef.current = data.sessionToken;
+        setGithubSessionToken(data.sessionToken);
+        setAuthNotice(null);
+        void loadState(true);
+      }
+    };
+    window.addEventListener('message', handleOAuthMessage);
+    return () => window.removeEventListener('message', handleOAuthMessage);
+  }, [loadState]);
+
+  const handleConnectGitHub = async () => {
+    setAuthNotice(null);
+    try {
+      const resp = await fetch(`/api/auth/github/url?openerOrigin=${encodeURIComponent(window.location.origin)}`);
+      const payload = (await resp.json()) as { url?: string; error?: string };
+      if (!resp.ok || !payload.url) {
+        setAuthNotice(payload.error || 'GitHub OAuth is not configured on the server.');
+        return;
+      }
+      const popup = window.open(payload.url, 'exofactory_github_oauth', 'width=640,height=740');
+      if (!popup) {
+        setAuthNotice('Allow popups in your browser to sign in with GitHub.');
+      }
+    } catch (err) {
+      setAuthNotice(err instanceof Error ? err.message : 'Failed to open GitHub authorization');
+    }
+  };
+
+  const handleLogoutGitHub = async () => {
+    const token = githubSessionRef.current;
+    githubSessionRef.current = null;
+    setGithubSessionToken(null);
+    try {
+      await fetch('/api/auth/github/logout', {
+        method: 'POST',
+        headers: token ? { 'X-GitHub-Session': token } : undefined,
+      });
+    } catch {
+      // ignore logout transport error
+    }
+    void loadState(true);
+  };
+
+  const handleSelectProject = async (projectId: string, nextLayer: MemoryLayerMode) => {
+    setSwitchingProject(true);
+    try {
+      const token = githubSessionRef.current;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['X-GitHub-Session'] = token;
+      await fetch('/api/projects/select', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          projectId,
+          layer: nextLayer,
+          branch: state?.repoBranch || 'main',
+        }),
+      });
+      await loadState(true);
+    } catch (err) {
+      setAuthNotice(err instanceof Error ? err.message : 'Failed to switch project memory volume');
+    } finally {
+      setSwitchingProject(false);
+    }
+  };
 
   // Delay initial iframe mount briefly so Vite dev module requests finish before Archon boots
   useEffect(() => {
@@ -1187,42 +1270,152 @@ export default function App() {
                         className="w-full h-auto block select-none mix-blend-screen"
                       />
                     </div>
-                    <div className="px-2 pt-1.5 border-t border-slate-800/80 space-y-1">
-                      <label
-                        htmlFor="exofactory-project-select"
-                        className="block text-[10px] font-medium uppercase tracking-wider text-slate-500"
-                      >
-                        Project
-                      </label>
-                      <select
-                        id="exofactory-project-select"
-                        aria-label="Active Factory Project"
-                        value={state?.activeProject?.id || 'excalidraw-rs'}
-                        onChange={() => {}}
-                        className="w-full rounded-md border border-slate-800 bg-slate-950/90 px-2 py-1 text-xs font-medium text-[#e5e9f0] focus:border-blue-500 focus:outline-none"
-                      >
-                        {(state?.projects && state.projects.length > 0
-                          ? state.projects
-                          : [
-                              {
-                                id: 'excalidraw-rs',
-                                name: 'Excalidraw-rs',
-                                repoSlug: 'adamosophy/Excalidraw-rs',
-                                ladybugDb: 'excalidraw-rs.lbug',
-                              },
-                            ]
-                        ).map((proj) => (
-                          <option key={proj.id} value={proj.id}>
-                            {proj.name}
-                          </option>
-                        ))}
-                      </select>
+                    <div className="px-2 pt-1.5 border-t border-slate-800/80 space-y-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="exofactory-project-select"
+                            className="block text-[10px] font-medium uppercase tracking-wider text-slate-500"
+                          >
+                            Project
+                          </label>
+                          <span className="text-[10px] font-mono text-slate-500 truncate">
+                            {state?.memoryLayer === 'overlay' ? 'Overlay' : 'Canonical'}
+                          </span>
+                        </div>
+                        <select
+                          id="exofactory-project-select"
+                          aria-label="Active Factory Project"
+                          disabled={switchingProject}
+                          value={state?.activeProject?.id || 'excalidraw-rs'}
+                          onChange={(e) => void handleSelectProject(e.target.value, state?.memoryLayer || 'canonical')}
+                          className="w-full rounded-md border border-slate-800 bg-slate-950/90 px-2 py-1 text-xs font-medium text-[#e5e9f0] focus:border-blue-500 focus:outline-none disabled:opacity-60"
+                        >
+                          {(state?.projects && state.projects.length > 0
+                            ? state.projects
+                            : [
+                                {
+                                  id: 'excalidraw-rs',
+                                  name: 'Excalidraw-rs',
+                                  repoSlug: 'adamosophy/Excalidraw-rs',
+                                  ladybugDb: 'excalidraw-rs.lbug',
+                                },
+                              ]
+                          ).map((proj) => (
+                            <option key={proj.id} value={proj.id}>
+                              {proj.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1" role="group" aria-label="Memory Layer">
+                        <button
+                          type="button"
+                          disabled={switchingProject}
+                          onClick={() =>
+                            void handleSelectProject(state?.activeProject?.id || 'excalidraw-rs', 'canonical')
+                          }
+                          className={`px-2 py-1 rounded text-[10px] font-medium border transition-colors ${
+                            (state?.memoryLayer || 'canonical') === 'canonical'
+                              ? 'border-blue-500/70 bg-blue-500/15 text-blue-200'
+                              : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Canonical
+                        </button>
+                        <button
+                          type="button"
+                          disabled={switchingProject}
+                          onClick={() =>
+                            void handleSelectProject(state?.activeProject?.id || 'excalidraw-rs', 'overlay')
+                          }
+                          className={`px-2 py-1 rounded text-[10px] font-medium border transition-colors ${
+                            state?.memoryLayer === 'overlay'
+                              ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-200'
+                              : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          My Overlay
+                        </button>
+                      </div>
+
                       <p
                         className="text-[10px] font-mono text-slate-500 truncate tabular-nums"
-                        title={`Isolated LadybugDB: ${state?.activeProject?.ladybugDb || 'excalidraw-rs.lbug'}`}
+                        title={
+                          memoryHealth?.ladybug.volumeKey ||
+                          state?.activeProject?.ladybugDb ||
+                          'excalidraw-rs.lbug'
+                        }
                       >
-                        DB: {state?.activeProject?.ladybugDb || 'excalidraw-rs.lbug'}
+                        Vol: {memoryHealth?.ladybug.volumeKey || state?.activeProject?.ladybugDb || 'canonical:excalidraw-rs'}
                       </p>
+
+                      <div className="pt-1 border-t border-slate-800/60 space-y-1">
+                        {state?.githubAuth?.authenticated && state.githubAuth.user ? (
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <User className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span className="font-mono text-slate-200 truncate">
+                                @{state.githubAuth.user.login}
+                              </span>
+                              <span className="text-[10px] text-slate-500 shrink-0">
+                                ({state.githubAuth.user.repoGrantScope === 'selected' ? 'selected' : 'all'})
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(() => {
+                                const targetUrl = state.githubAuth.user.manageReposUrl || state.githubAuth.installUrl || '';
+                                return targetUrl.startsWith('https://github.com/') ? (
+                                  <a
+                                    href={targetUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title="Configure All or Selected GitHub Repositories"
+                                    className="p-1 rounded text-slate-400 hover:text-blue-300"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                ) : null;
+                              })()}
+                              <button
+                                type="button"
+                                onClick={() => void handleLogoutGitHub()}
+                                title="Sign out of GitHub"
+                                className="p-1 rounded text-slate-400 hover:text-rose-300"
+                              >
+                                <LogOut className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : state?.githubAuth?.oauthConfigured ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleConnectGitHub()}
+                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-900/90 hover:border-blue-500/60 hover:text-white text-[11px] font-medium text-slate-200 transition-colors"
+                          >
+                            <FolderGit2 className="w-3.5 h-3.5 text-blue-400" />
+                            <span>Sign in with GitHub</span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-500">
+                            <span className="truncate">GitHub OAuth: local owner</span>
+                            {state?.githubAuth?.installUrl?.startsWith('https://github.com/') && (
+                              <a
+                                href={state.githubAuth.installUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-blue-400 hover:text-blue-300 shrink-0"
+                              >
+                                Grant Repos
+                              </a>
+                            )}
+                          </div>
+                        )}
+                        {authNotice && (
+                          <p className="text-[10px] text-amber-300 leading-snug">{authNotice}</p>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -2596,6 +2789,7 @@ export default function App() {
         activity={memoryHealth?.activity ?? null}
         decision={state?.archon.decision ?? null}
         ladybugStats={memoryHealth?.ladybug ?? null}
+        sessionToken={githubSessionToken}
       />
     </div>
   );

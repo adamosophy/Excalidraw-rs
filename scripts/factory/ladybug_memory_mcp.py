@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import OrderedDict, deque
 import contextlib
 import datetime
+import gc
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -33,13 +35,17 @@ DB_PATH = Path(os.environ.get("LADYBUG_DB_PATH", str(CACHE_DIR / "ladybug-memory
 DB_DIR = DB_PATH.parent
 PID_FILE = Path(os.environ.get("LADYBUG_PID_FILE", "/tmp/ladybug-mcp.pid"))
 WATCH_INTERVAL_SEC = max(2.0, float(os.environ.get("LADYBUG_WATCH_INTERVAL_SEC", "15" if os.environ.get("FACTORY_LOW_RAM") == "1" else "4")))
+IDLE_UNLOAD_SEC = max(0, int(os.environ.get("LADYBUG_IDLE_UNLOAD_SEC", "900" if os.environ.get("FACTORY_LOW_RAM") == "1" else "0")))
+MAX_OPEN_DBS = max(1, int(os.environ.get("LADYBUG_MAX_OPEN_DBS", "3" if os.environ.get("FACTORY_LOW_RAM") == "1" else "8")))
+DEFAULT_REPO_ID = os.environ.get("FACTORY_DEFAULT_REPO_ID", "excalidraw-rs")
+SAFE_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
 logging.basicConfig(level=logging.INFO, format="[ladybug] %(levelname)s - %(message)s")
 logger = logging.getLogger("ladybug_memory_mcp")
 
 _db_lock = threading.RLock()
-_db: lb.Database | None = None
-_conn: lb.Connection | None = None
+_slots: OrderedDict[str, dict] = OrderedDict()
+_cached_counts: dict[str, dict] = {}
 _activity_lock = threading.Lock()
 _activity_log: deque[dict] = deque(maxlen=40)
 _active_op: dict | None = None
@@ -85,23 +91,105 @@ class _NoopResponse(Response):
         return None
 
 
-def _get_conn() -> lb.Connection:
-    global _db, _conn
+def _safe_segment(raw: str | None, fallback: str) -> str:
+    cleaned = SAFE_SEGMENT_RE.sub("-", (raw or "").strip())
+    cleaned = re.sub(r"\.{2,}|-{2,}", "-", cleaned).strip(".-")
+    return (cleaned[:80] or fallback).lower()
+
+
+def _resolve_volume_spec(
+    repo_id: str | None = None,
+    layer: str | None = None,
+    user_id: str | None = None,
+    branch: str | None = None,
+) -> tuple[str, str, Path]:
+    norm_layer = "overlay" if (layer or "").strip().lower() == "overlay" else "canonical"
+    norm_repo = _safe_segment(repo_id, DEFAULT_REPO_ID)
+    base_dir = DB_DIR.resolve()
+    if norm_layer == "overlay":
+        norm_user = _safe_segment(user_id, "anonymous")
+        norm_branch = _safe_segment(branch, "main")
+        target = (base_dir / "tenants" / norm_user / "repos" / norm_repo / "branches" / norm_branch / "overlay.lbug").resolve()
+        vol_key = f"overlay:{norm_user}:{norm_repo}:{norm_branch}"
+    else:
+        if norm_repo == _safe_segment(DEFAULT_REPO_ID, "excalidraw-rs"):
+            target = DB_PATH.resolve()
+        else:
+            target = (base_dir / "repos" / norm_repo / "canonical.lbug").resolve()
+        vol_key = f"canonical:{norm_repo}"
+    if os.path.commonpath([str(base_dir), str(target)]) != str(base_dir):
+        raise ValueError(f"Resolved DB path escapes memory root: {target}")
+    return vol_key, norm_layer, target
+
+
+def _close_slot(vol_key: str, reason: str) -> None:
+    slot = _slots.pop(vol_key, None)
+    if not slot:
+        return
+    try:
+        conn = slot.get("conn")
+        db = slot.get("db")
+        slot["conn"] = None
+        slot["db"] = None
+        if conn is not None and hasattr(conn, "close"):
+            conn.close()
+        if db is not None and hasattr(db, "close"):
+            db.close()
+        del conn
+        del db
+    except Exception as exc:
+        logger.warning("Closing LadybugDB volume %s (%s): %s", vol_key, reason, exc)
+    gc.collect()
+    seq, t0 = _begin_op(reason, vol_key)
+    _end_op(seq, reason, vol_key, t0, "ok", str(slot.get("db_path", "")))
+    logger.info("Unloaded LadybugDB volume %s (%s)", vol_key, reason)
+
+
+def _evict_if_over_limit() -> None:
+    while len(_slots) >= MAX_OPEN_DBS:
+        oldest_key = next(iter(_slots))
+        _close_slot(oldest_key, "lru_evict")
+
+
+def _get_conn(
+    repo_id: str | None = None,
+    layer: str | None = None,
+    user_id: str | None = None,
+    branch: str | None = None,
+) -> tuple[lb.Connection, str, str, Path]:
+    vol_key, norm_layer, target_path = _resolve_volume_spec(repo_id, layer, user_id, branch)
     with _db_lock:
-        if _conn is None:
-            DB_DIR.mkdir(parents=True, exist_ok=True)
-            _db = lb.Database(str(DB_PATH))
-            _conn = lb.Connection(_db)
-            sync_mod.ensure_schema(_conn)
-            seq, t0 = _begin_op("sync_memory", "startup index")
+        slot = _slots.get(vol_key)
+        if slot is not None:
+            slot["last_used_mono"] = time.monotonic()
+            slot["last_used_at"] = _iso_now()
+            _slots.move_to_end(vol_key)
+            return slot["conn"], vol_key, norm_layer, target_path
+
+        _evict_if_over_limit()
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        is_new_file = not target_path.exists()
+        db = lb.Database(str(target_path))
+        conn = lb.Connection(db)
+        sync_mod.ensure_schema(conn)
+        if norm_layer == "canonical" and (is_new_file or vol_key == f"canonical:{_safe_segment(DEFAULT_REPO_ID, 'excalidraw-rs')}"):
+            seq, t0 = _begin_op("sync_memory", f"{vol_key} startup")
             try:
-                stats = sync_mod.sync_connection(_conn)
-                _end_op(seq, "sync_memory", "startup index", t0, "ok", f"{stats['docs']} docs, {stats['crates']} crates")
-                logger.info("Startup sync complete: %s", stats)
+                stats = sync_mod.sync_connection(conn)
+                _end_op(seq, "sync_memory", f"{vol_key} startup", t0, "ok", f"{stats['docs']} docs, {stats['crates']} crates")
+                logger.info("Volume %s sync complete: %s", vol_key, stats)
             except Exception as exc:
-                _end_op(seq, "sync_memory", "startup index", t0, "error", str(exc))
+                _end_op(seq, "sync_memory", f"{vol_key} startup", t0, "error", str(exc))
                 raise
-        return _conn
+        _slots[vol_key] = {
+            "db": db,
+            "conn": conn,
+            "layer": norm_layer,
+            "db_path": target_path,
+            "last_used_mono": time.monotonic(),
+            "last_used_at": _iso_now(),
+        }
+        return conn, vol_key, norm_layer, target_path
 
 
 def _rows_to_dicts(res) -> list[dict]:
@@ -113,19 +201,74 @@ def _rows_to_dicts(res) -> list[dict]:
     return out
 
 
-def _get_health_payload() -> dict:
-    with _db_lock:
-        conn = _get_conn()
-        counts = {}
-        for label, key in [("Doc", "docs"), ("Crate", "crates"), ("UpstreamPkg", "upstream_packages"), ("Lesson", "lessons")]:
-            r = conn.execute(f"MATCH (n:{label}) RETURN count(n)")
-            counts[key] = r.get_next()[0] if r.has_next() else 0
-        return {"ok": True, "db_path": str(DB_PATH), **counts}
+def _read_counts(conn: lb.Connection) -> dict:
+    counts = {}
+    for label, key in [("Doc", "docs"), ("Crate", "crates"), ("UpstreamPkg", "upstream_packages"), ("Lesson", "lessons")]:
+        r = conn.execute(f"MATCH (n:{label}) RETURN count(n)")
+        counts[key] = r.get_next()[0] if r.has_next() else 0
+    return counts
 
 
-def _get_graph_payload() -> dict:
+def _get_health_payload(
+    repo_id: str | None = None,
+    layer: str | None = None,
+    user_id: str | None = None,
+    branch: str | None = None,
+) -> dict:
+    vol_key, norm_layer, target_path = _resolve_volume_spec(repo_id, layer, user_id, branch)
     with _db_lock:
-        conn = _get_conn()
+        slot = _slots.get(vol_key)
+        if slot is not None:
+            counts = _read_counts(slot["conn"])
+            _cached_counts[vol_key] = counts
+            return {
+                "ok": True,
+                "volumeKey": vol_key,
+                "layer": norm_layer,
+                "db_path": str(target_path),
+                "sessionLoaded": True,
+                "idleUnloadSec": IDLE_UNLOAD_SEC,
+                "maxOpenDbs": MAX_OPEN_DBS,
+                "openVolumes": len(_slots),
+                **counts,
+            }
+        cached = _cached_counts.get(vol_key)
+        if cached is not None and IDLE_UNLOAD_SEC > 0:
+            return {
+                "ok": True,
+                "volumeKey": vol_key,
+                "layer": norm_layer,
+                "db_path": str(target_path),
+                "sessionLoaded": False,
+                "idleUnloadSec": IDLE_UNLOAD_SEC,
+                "maxOpenDbs": MAX_OPEN_DBS,
+                "openVolumes": len(_slots),
+                **cached,
+            }
+        conn, vol_key, norm_layer, target_path = _get_conn(repo_id, layer, user_id, branch)
+        counts = _read_counts(conn)
+        _cached_counts[vol_key] = counts
+        return {
+            "ok": True,
+            "volumeKey": vol_key,
+            "layer": norm_layer,
+            "db_path": str(target_path),
+            "sessionLoaded": True,
+            "idleUnloadSec": IDLE_UNLOAD_SEC,
+            "maxOpenDbs": MAX_OPEN_DBS,
+            "openVolumes": len(_slots),
+            **counts,
+        }
+
+
+def _get_graph_payload(
+    repo_id: str | None = None,
+    layer: str | None = None,
+    user_id: str | None = None,
+    branch: str | None = None,
+) -> dict:
+    with _db_lock:
+        conn, vol_key, norm_layer, target_path = _get_conn(repo_id, layer, user_id, branch)
         crates = _rows_to_dicts(
             conn.execute(
                 "MATCH (c:Crate) RETURN c.name AS name, c.path AS path, c.layer AS layer, c.browser_free AS browserFree, c.responsibility AS responsibility ORDER BY c.layer, c.name"
@@ -156,6 +299,9 @@ def _get_graph_payload() -> dict:
         )
         return {
             "ok": True,
+            "volumeKey": vol_key,
+            "layer": norm_layer,
+            "dbPath": str(target_path),
             "crates": crates,
             "dependsOn": depends_on,
             "mapsFrom": maps_from,
@@ -223,6 +369,20 @@ def _tool_definitions() -> list[types.Tool]:
             name="sync_memory",
             description="Re-index Excalidraw-rs docs, ADRs, crate dependencies, upstream mappings, and seed lessons into LadybugDB.",
             inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
+            name="promote_lesson",
+            description="Promote a verified lesson from a user/branch overlay into the canonical shared repository volume.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "category": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "repoId": {"type": "string"},
+                },
+                "required": ["id", "category", "summary"],
+            },
         ),
     ]
 
@@ -315,8 +475,28 @@ async def _handle_call_tool(name: str, arguments: dict) -> tuple[str, dict | lis
     )
     seq, t0 = _begin_op(f"tool:{name}", target)
     try:
+        repo_arg = arguments.get("repoId")
+        layer_arg = arguments.get("layer")
+        user_arg = arguments.get("userId")
+        branch_arg = arguments.get("branch")
         with _db_lock:
-            conn = _get_conn()
+            if name == "promote_lesson":
+                canon_conn, canon_key, _canon_layer, _canon_path = _get_conn(repo_arg, "canonical", None, None)
+                today = datetime.date.today().isoformat()
+                canon_conn.execute(
+                    "MERGE (l:Lesson {id: $id}) SET l.category = $cat, l.summary = $sum, l.status = 'canonical', l.created_at = $dt",
+                    {
+                        "id": str(arguments["id"]),
+                        "cat": str(arguments["category"]),
+                        "sum": str(arguments["summary"]),
+                        "dt": today,
+                    },
+                )
+                _cached_counts[canon_key] = _read_counts(canon_conn)
+                _end_op(seq, "promote_lesson", str(arguments["id"]), t0, "ok", canon_key)
+                return f"Promoted lesson '{arguments['id']}' to {canon_key}.", {"id": str(arguments["id"]), "volumeKey": canon_key, "date": today}
+
+            conn, vol_key, _norm_layer, _db_path = _get_conn(repo_arg, layer_arg, user_arg, branch_arg)
             if name == "query":
                 cypher = str(arguments["cypher"])
                 res = conn.execute(cypher)
@@ -507,21 +687,28 @@ def _watched_fingerprint() -> tuple:
     return tuple(items)
 
 
-def run_sync_now(trigger: str = "http:/sync") -> dict:
+def run_sync_now(
+    trigger: str = "http:/sync",
+    repo_id: str | None = None,
+    layer: str | None = None,
+    user_id: str | None = None,
+    branch: str | None = None,
+) -> dict:
     seq, t0 = _begin_op("sync_memory", trigger)
     try:
         with _db_lock:
-            conn = _get_conn()
+            conn, vol_key, norm_layer, _path = _get_conn(repo_id, layer, user_id, branch)
             stats = sync_mod.sync_connection(conn)
+            _cached_counts[vol_key] = _read_counts(conn)
         _end_op(
             seq,
             "sync_memory",
             trigger,
             t0,
             "ok",
-            f"{stats['docs']} docs, {stats['crates']} crates",
+            f"{vol_key}: {stats['docs']} docs, {stats['crates']} crates",
         )
-        return {"ok": True, **stats}
+        return {"ok": True, "volumeKey": vol_key, "layer": norm_layer, **stats}
     except Exception as exc:
         _end_op(seq, "sync_memory", trigger, t0, "error", str(exc))
         raise
@@ -541,6 +728,43 @@ def _doc_watch_loop() -> None:
             logger.warning("Auto-watch sync skipped: %s", exc)
 
 
+def _idle_reap_loop() -> None:
+    if IDLE_UNLOAD_SEC <= 0:
+        return
+    interval = max(5.0, min(30.0, IDLE_UNLOAD_SEC / 2.0))
+    while True:
+        time.sleep(interval)
+        try:
+            now = time.monotonic()
+            with _db_lock:
+                stale_keys = [
+                    key
+                    for key, slot in list(_slots.items())
+                    if (now - float(slot.get("last_used_mono", now))) >= IDLE_UNLOAD_SEC
+                ]
+                for key in stale_keys:
+                    slot = _slots.get(key)
+                    if slot is not None:
+                        try:
+                            _cached_counts[key] = _read_counts(slot["conn"])
+                        except Exception:
+                            pass
+                    _close_slot(key, "idle_unload")
+        except Exception as exc:
+            logger.warning("Idle volume reaper error: %s", exc)
+
+
+def _volume_params(request) -> tuple[str | None, str | None, str | None, str | None]:
+    q = request.query_params
+    h = request.headers
+    return (
+        q.get("repoId") or h.get("x-exo-repo-id"),
+        q.get("layer") or h.get("x-exo-memory-layer"),
+        q.get("userId") or h.get("x-exo-user-id"),
+        q.get("branch") or h.get("x-exo-branch"),
+    )
+
+
 def build_starlette_app() -> Starlette:
     sse = SseServerTransport("/messages/")
     session_manager = StreamableHTTPSessionManager(app=app_mcp, stateless=True)
@@ -555,23 +779,49 @@ def build_starlette_app() -> Starlette:
             await app_mcp.run(streams[0], streams[1], app_mcp.create_initialization_options())
         return _NoopResponse()
 
-    async def health(_request):
-        return JSONResponse(_get_health_payload())
+    async def health(request):
+        repo_id, layer, user_id, branch = _volume_params(request)
+        return JSONResponse(_get_health_payload(repo_id, layer, user_id, branch))
+
+    async def volumes(_request):
+        with _db_lock:
+            open_list = [
+                {
+                    "volumeKey": key,
+                    "layer": slot["layer"],
+                    "dbPath": str(slot["db_path"]),
+                    "lastUsedAt": slot["last_used_at"],
+                    "idleSec": round(max(0.0, time.monotonic() - float(slot["last_used_mono"])), 1),
+                    "loaded": True,
+                }
+                for key, slot in _slots.items()
+            ]
+            return JSONResponse({
+                "ok": True,
+                "idleUnloadSec": IDLE_UNLOAD_SEC,
+                "maxOpenDbs": MAX_OPEN_DBS,
+                "openCount": len(open_list),
+                "openVolumes": open_list,
+                "knownVolumes": list(_cached_counts.keys()),
+            })
 
     async def activity(_request):
         with _activity_lock:
             return JSONResponse({"ok": True, "activeOp": _active_op, "events": list(_activity_log)})
 
-    async def graph(_request):
-        return JSONResponse(_get_graph_payload())
+    async def graph(request):
+        repo_id, layer, user_id, branch = _volume_params(request)
+        return JSONResponse(_get_graph_payload(repo_id, layer, user_id, branch))
 
-    async def sync_endpoint(_request):
-        return JSONResponse(run_sync_now("live workspace sync"))
+    async def sync_endpoint(request):
+        repo_id, layer, user_id, branch = _volume_params(request)
+        return JSONResponse(run_sync_now("live workspace sync", repo_id, layer, user_id, branch))
 
     starlette_app = Starlette(
         lifespan=lifespan,
         routes=[
             Route("/health", endpoint=health, methods=["GET"]),
+            Route("/volumes", endpoint=volumes, methods=["GET"]),
             Route("/activity", endpoint=activity, methods=["GET"]),
             Route("/graph", endpoint=graph, methods=["GET"]),
             Route("/sync", endpoint=sync_endpoint, methods=["POST"]),
@@ -601,7 +851,14 @@ def main() -> None:
     _get_conn()
     watcher = threading.Thread(target=_doc_watch_loop, daemon=True)
     watcher.start()
-    logger.info("LadybugDB MCP server ready (/mcp + /sse + live watcher) on %s", DB_PATH)
+    reaper = threading.Thread(target=_idle_reap_loop, daemon=True)
+    reaper.start()
+    logger.info(
+        "LadybugDB MCP server ready (/mcp + /sse + /volumes + LRU idle_unload=%ss max_open=%s) on %s",
+        IDLE_UNLOAD_SEC,
+        MAX_OPEN_DBS,
+        DB_PATH,
+    )
     uvicorn.run(build_starlette_app(), host=args.host, port=args.port, log_level="warning")
 
 

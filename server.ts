@@ -16,11 +16,14 @@ import type {
   CrateSummary,
   DailyActivityCell,
   DecisionModelState,
+  GitHubAuthStatus,
+  GitHubAuthUser,
   GitHubCommit,
   GitHubPagesStatus,
   GitHubPull,
   GitHubPushEvent,
   GitHubWorkflowRun,
+  LadybugVolumesSummary,
   McpActivityEvent,
   McpServerActivity,
   McpServerStatus,
@@ -31,6 +34,7 @@ import type {
   MemoryGraphPayload,
   MemoryGovernsEdge,
   MemoryHealth,
+  MemoryLayerMode,
   MemoryLesson,
   MemoryUpstreamMap,
   ModuleCoverageItem,
@@ -88,6 +92,7 @@ const LADYBUG_HOST = '127.0.0.1';
 const LADYBUG_PORT = 3177;
 const LADYBUG_BASE_URL = `http://${LADYBUG_HOST}:${LADYBUG_PORT}`;
 const LADYBUG_HEALTH_URL = `${LADYBUG_BASE_URL}/health`;
+const LADYBUG_VOLUMES_URL = `${LADYBUG_BASE_URL}/volumes`;
 const LADYBUG_ACTIVITY_URL = `${LADYBUG_BASE_URL}/activity`;
 const LADYBUG_GRAPH_URL = `${LADYBUG_BASE_URL}/graph`;
 const LADYBUG_SYNC_URL = `${LADYBUG_BASE_URL}/sync`;
@@ -98,6 +103,202 @@ const LADYBUG_DB_PATH =
   process.env.LADYBUG_DB_PATH ||
   path.join(CACHE_DIR, 'ladybug-memory', `${GITHUB_REPO.toLowerCase()}.lbug`);
 const LADYBUG_LOG_FILE = path.join(CACHE_DIR, 'ladybug-memory/mcp-sse.log');
+
+interface ServerAuthSession {
+  token: string;
+  user: GitHubAuthUser;
+  githubAccessToken: string;
+  projects: ProjectMemoryProfile[];
+  selectedProjectId: string;
+  selectedLayer: MemoryLayerMode;
+  selectedBranch: string;
+  createdAt: number;
+}
+
+const BOOTSTRAP_PROJECT: ProjectMemoryProfile = {
+  id: GITHUB_REPO.toLowerCase(),
+  name: GITHUB_REPO,
+  repoSlug: `${GITHUB_OWNER}/${GITHUB_REPO}`,
+  githubRepoId: GITHUB_REPO.toLowerCase(),
+  defaultBranch: 'main',
+  ladybugDb: path.basename(LADYBUG_DB_PATH),
+  cbmDbPath: `${GITHUB_REPO.toLowerCase()}.db`,
+  canWriteCanonical: true,
+  source: 'bootstrap',
+};
+
+const oauthPendingStates = new Map<string, { createdAt: number; openerOrigin: string }>();
+const authSessions = new Map<string, ServerAuthSession>();
+let defaultSelection: { projectId: string; layer: MemoryLayerMode; branch: string } = {
+  projectId: BOOTSTRAP_PROJECT.id,
+  layer: 'canonical',
+  branch: 'main',
+};
+
+function sanitizeVolumeSegment(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 80)
+    .toLowerCase();
+  return cleaned || fallback;
+}
+
+function resolveAppPublicOrigin(req?: express.Request): string {
+  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  if (req) {
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    if (host) return `${proto === 'https' ? 'https' : 'http'}://${host}`;
+  }
+  return `http://127.0.0.1:${PORT}`;
+}
+
+function isAllowedOpenerOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) return true;
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+      return true;
+    }
+  } catch {
+    // invalid origin
+  }
+  return false;
+}
+
+function getSessionFromReq(req?: express.Request): ServerAuthSession | null {
+  if (!req) return null;
+  const rawToken = String(req.headers['x-github-session'] || '').trim();
+  if (!rawToken) return null;
+  const session = authSessions.get(rawToken);
+  if (!session) return null;
+  if (Date.now() - session.createdAt > 12 * 60 * 60 * 1000) {
+    authSessions.delete(rawToken);
+    return null;
+  }
+  return session;
+}
+
+function getGitHubAuthStatus(req?: express.Request): GitHubAuthStatus {
+  const env = loadFactoryEnv();
+  const clientId = (env.GITHUB_CLIENT_ID || '').trim();
+  const clientSecret = (env.GITHUB_CLIENT_SECRET || '').trim();
+  const appSlug = (env.GITHUB_APP_SLUG || '').trim();
+  const oauthConfigured = Boolean(clientId && clientSecret);
+  const appConfigured = Boolean(appSlug);
+  const callbackUrl = `${resolveAppPublicOrigin(req)}/api/auth/github/callback`;
+  const installUrl = appSlug ? `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new` : null;
+  const session = getSessionFromReq(req);
+  return {
+    configured: oauthConfigured || appConfigured,
+    oauthConfigured,
+    appConfigured,
+    appSlug: appSlug || null,
+    callbackUrl,
+    installUrl,
+    authenticated: Boolean(session),
+    user: session?.user ?? null,
+  };
+}
+
+interface ActiveVolumeContext {
+  repoId: string;
+  layer: MemoryLayerMode;
+  userId: string;
+  branch: string;
+  activeProject: ProjectMemoryProfile;
+  projects: ProjectMemoryProfile[];
+  canWriteCanonical: boolean;
+}
+
+function resolveActiveVolumeContext(req?: express.Request): ActiveVolumeContext {
+  const session = getSessionFromReq(req);
+  const projects = session && session.projects.length > 0 ? session.projects : [BOOTSTRAP_PROJECT];
+  const headerRepo = req ? String(req.headers['x-exo-repo-id'] || req.query?.repoId || '').trim() : '';
+  const headerLayer = req ? String(req.headers['x-exo-memory-layer'] || req.query?.layer || '').trim() : '';
+  const headerUser = req ? String(req.headers['x-exo-user-id'] || req.query?.userId || '').trim() : '';
+  const headerBranch = req ? String(req.headers['x-exo-branch'] || req.query?.branch || '').trim() : '';
+
+  const selectedProjectId = headerRepo || session?.selectedProjectId || defaultSelection.projectId;
+  const matchedProject =
+    projects.find(
+      (p) =>
+        p.id === selectedProjectId ||
+        p.githubRepoId === selectedProjectId ||
+        p.repoSlug.toLowerCase() === selectedProjectId.toLowerCase(),
+    ) || projects[0];
+
+  const layer: MemoryLayerMode =
+    (headerLayer || session?.selectedLayer || defaultSelection.layer) === 'overlay' ? 'overlay' : 'canonical';
+  const branch = sanitizeVolumeSegment(
+    headerBranch || session?.selectedBranch || defaultSelection.branch || matchedProject.defaultBranch,
+    'main',
+  );
+  const repoId = sanitizeVolumeSegment(matchedProject.githubRepoId || matchedProject.id, BOOTSTRAP_PROJECT.id);
+  const userId = sanitizeVolumeSegment(
+    session ? String(session.user.id) : IS_GATEWAY_MODE && headerUser ? headerUser : 'anonymous',
+    'anonymous',
+  );
+
+  return {
+    repoId,
+    layer,
+    userId,
+    branch,
+    activeProject: matchedProject,
+    projects,
+    canWriteCanonical: matchedProject.canWriteCanonical !== false,
+  };
+}
+
+function buildLadybugVolumeUrl(baseUrl: string, ctx: ActiveVolumeContext): string {
+  const url = new URL(baseUrl);
+  url.searchParams.set('repoId', ctx.repoId);
+  url.searchParams.set('layer', ctx.layer);
+  url.searchParams.set('userId', ctx.userId);
+  url.searchParams.set('branch', ctx.branch);
+  return url.toString();
+}
+
+function buildRemoteVolumeHeaders(ctx: ActiveVolumeContext): Record<string, string> {
+  return {
+    'X-Exo-Repo-Id': ctx.repoId,
+    'X-Exo-Memory-Layer': ctx.layer,
+    'X-Exo-User-Id': ctx.userId,
+    'X-Exo-Branch': ctx.branch,
+  };
+}
+
+async function readLocalLadybugVolumes(): Promise<LadybugVolumesSummary> {
+  try {
+    const r = await fetch(LADYBUG_VOLUMES_URL, { signal: AbortSignal.timeout(1200) });
+    if (r.ok) {
+      return (await r.json()) as LadybugVolumesSummary;
+    }
+  } catch {
+    // fallback summary when LadybugDB daemon is stopped/standby
+  }
+  return {
+    ok: false,
+    idleUnloadSec: Number(process.env.LADYBUG_IDLE_UNLOAD_SEC || (IS_LOW_RAM ? 900 : 0)),
+    maxOpenDbs: Number(process.env.LADYBUG_MAX_OPEN_DBS || (IS_LOW_RAM ? 3 : 8)),
+    openCount: 0,
+    openVolumes: [],
+    knownVolumes: [],
+  };
+}
 const DECISION_HOST = '127.0.0.1';
 const DECISION_PORT = 3178;
 const DECISION_BASE_URL = `http://${DECISION_HOST}:${DECISION_PORT}`;
@@ -3171,12 +3372,14 @@ async function buildMemoryActivityPayload(
   };
 }
 
-async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceState> {
+async function buildWorkspaceState(refreshGitHub = false, req?: express.Request): Promise<WorkspaceState> {
   const repoDirExists = fs.existsSync(path.join(REPO_DIR, '.git'));
   const upstreamDirExists = fs.existsSync(path.join(UPSTREAM_DIR, '.git'));
   const env = loadFactoryEnv();
+  const volCtx = resolveActiveVolumeContext(req);
+  const githubAuth = getGitHubAuthStatus(req);
 
-  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState] = await Promise.all([
+  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState, memoryVolumes] = await Promise.all([
     getOpenCodeInfo(),
     readOpenCodeFreeModels(refreshGitHub),
     repoDirExists
@@ -3194,6 +3397,7 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     needsRuntimeHydration(),
     isArchonWebHealthy(),
     fetchDecisionHealth(),
+    readLocalLadybugVolumes(),
   ]);
   const ocVersion = ocInfo.version;
   const seenCommitShas = new Set<string>();
@@ -3251,13 +3455,7 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
 
   const archonPaths = getArchonRuntimePaths();
   const toolInventory = readToolInventory();
-  const activeProject: ProjectMemoryProfile = {
-    id: GITHUB_REPO.toLowerCase(),
-    name: GITHUB_REPO,
-    repoSlug: `${GITHUB_OWNER}/${GITHUB_REPO}`,
-    ladybugDb: path.basename(LADYBUG_DB_PATH),
-    cbmDbPath: path.basename(CBM_REPO_DB),
-  };
+  const activeProject = volCtx.activeProject;
 
   return {
     updatedAt: new Date().toISOString(),
@@ -3266,7 +3464,11 @@ async function buildWorkspaceState(refreshGitHub = false): Promise<WorkspaceStat
     repoBranch,
     repoHeadSha,
     activeProject,
-    projects: [activeProject],
+    projects: volCtx.projects,
+    memoryLayer: volCtx.layer,
+    activeBranch: volCtx.branch,
+    githubAuth,
+    memoryVolumes,
     hostMode,
     remoteHost: REMOTE_CONFIG?.host ?? null,
     remoteConnected: REMOTE_CONFIG ? true : undefined,
@@ -3338,7 +3540,15 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/gateway/health',
   '/api/state',
   '/api/events',
+  '/api/auth/github/config',
+  '/api/auth/github/url',
+  '/api/auth/github/callback',
+  '/api/auth/github/callback/',
+  '/api/auth/github/logout',
+  '/api/projects/select',
   '/api/memory/health',
+  '/api/memory/volumes',
+  '/api/memory/promote',
   '/api/memory/graph',
   '/api/memory/activity',
   '/api/documents/file',
@@ -3515,10 +3725,17 @@ const sseClients = new Set<SseClient>();
 let lastRemoteSnapshot: { state: WorkspaceState; memoryHealth?: MemoryHealth } | null = null;
 let remoteSseConnected = false;
 
-function decorateRemoteState(state: WorkspaceState): WorkspaceState {
+function decorateRemoteState(state: WorkspaceState, req?: express.Request): WorkspaceState {
   if (!REMOTE_CONFIG) return state;
+  const volCtx = resolveActiveVolumeContext(req);
+  const githubAuth = getGitHubAuthStatus(req);
   return {
     ...state,
+    activeProject: volCtx.activeProject,
+    projects: volCtx.projects,
+    memoryLayer: volCtx.layer,
+    activeBranch: volCtx.branch,
+    githubAuth,
     hostMode: 'remote',
     remoteHost: REMOTE_CONFIG.host,
     remoteConnected: remoteSseConnected,
@@ -3731,14 +3948,15 @@ function startRemoteSseRelay(): void {
   connect();
 }
 
-async function readMemoryHealthPayload(): Promise<MemoryHealth> {
+async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHealth> {
   if (!rehydratePromise) {
     void ensureLadybugMemoryServer();
     void ensureDecisionServer();
     void ensureArchonWebServer();
   }
 
-  const ladybugPromise: Promise<MemoryHealth['ladybug']> = fetch(LADYBUG_HEALTH_URL, {
+  const volCtx = resolveActiveVolumeContext(req);
+  const ladybugPromise: Promise<MemoryHealth['ladybug']> = fetch(buildLadybugVolumeUrl(LADYBUG_HEALTH_URL, volCtx), {
     signal: AbortSignal.timeout(1500),
   })
     .then(async (r) =>
@@ -4231,12 +4449,266 @@ async function startServer() {
     });
   });
 
+  app.get('/api/auth/github/config', (req, res) => {
+    res.json(getGitHubAuthStatus(req));
+  });
+
+  app.get('/api/auth/github/url', (req, res) => {
+    const env = loadFactoryEnv();
+    const clientId = (env.GITHUB_CLIENT_ID || '').trim();
+    if (!clientId) {
+      res.status(503).json({ error: 'GitHub OAuth Client ID is not configured on the server.' });
+      return;
+    }
+    const now = Date.now();
+    for (const [k, v] of oauthPendingStates.entries()) {
+      if (now - v.createdAt > 10 * 60 * 1000) oauthPendingStates.delete(k);
+    }
+    const state = crypto.randomBytes(24).toString('hex');
+    const rawOrigin = String(req.headers.origin || req.query.openerOrigin || '').trim();
+    const openerOrigin = isAllowedOpenerOrigin(rawOrigin) ? rawOrigin : resolveAppPublicOrigin(req);
+    oauthPendingStates.set(state, { createdAt: now, openerOrigin });
+
+    const redirectUri = `${resolveAppPublicOrigin(req)}/api/auth/github/callback`;
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: 'read:user user:email repo',
+      state,
+    });
+    res.json({ url: `https://github.com/login/oauth/authorize?${params.toString()}` });
+  });
+
+  const handleGitHubCallback = async (req: express.Request, res: express.Response): Promise<void> => {
+    const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+    const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+    const pending = state ? oauthPendingStates.get(state) : undefined;
+    if (!code || !pending) {
+      res.status(400).send('<html><body><p>Invalid or expired GitHub authorization state.</p></body></html>');
+      return;
+    }
+    oauthPendingStates.delete(state);
+
+    const env = loadFactoryEnv();
+    const clientId = (env.GITHUB_CLIENT_ID || '').trim();
+    const clientSecret = (env.GITHUB_CLIENT_SECRET || '').trim();
+    if (!clientId || !clientSecret) {
+      res.status(503).send('<html><body><p>GitHub OAuth credentials missing on server.</p></body></html>');
+      return;
+    }
+
+    try {
+      const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          redirect_uri: `${resolveAppPublicOrigin(req)}/api/auth/github/callback`,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const tokenPayload = (await tokenRes.json()) as { access_token?: string; error_description?: string };
+      const accessToken = (tokenPayload.access_token || '').trim();
+      if (!accessToken) {
+        throw new Error(tokenPayload.error_description || 'Token exchange failed');
+      }
+
+      const ghHeaders = {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'ExoFactory',
+      };
+      const [userRes, reposRes, instRes] = await Promise.all([
+        fetch('https://api.github.com/user', { headers: ghHeaders, signal: AbortSignal.timeout(8000) }),
+        fetch('https://api.github.com/user/repos?per_page=40&sort=updated', {
+          headers: ghHeaders,
+          signal: AbortSignal.timeout(8000),
+        }),
+        fetch('https://api.github.com/user/installations?per_page=20', {
+          headers: ghHeaders,
+          signal: AbortSignal.timeout(8000),
+        }),
+      ]);
+      if (!userRes.ok) throw new Error(`GitHub user fetch returned HTTP ${userRes.status}`);
+      const ghUser = (await userRes.json()) as {
+        id: number;
+        login: string;
+        name: string | null;
+        avatar_url: string;
+      };
+      const rawRepos = reposRes.ok
+        ? ((await reposRes.json()) as Array<{
+            id: number;
+            name: string;
+            full_name: string;
+            default_branch?: string;
+            permissions?: { push?: boolean; maintain?: boolean; admin?: boolean };
+          }>)
+        : [];
+      const instPayload = instRes.ok
+        ? ((await instRes.json()) as {
+            total_count?: number;
+            installations?: Array<{
+              id: number;
+              app_slug?: string;
+              repository_selection?: 'all' | 'selected';
+              html_url?: string;
+            }>;
+          })
+        : { total_count: 0, installations: [] };
+
+      const appSlug = (env.GITHUB_APP_SLUG || '').trim();
+      const matchedInst = (instPayload.installations || []).find((i) => !appSlug || i.app_slug === appSlug) || null;
+      const projectsMap = new Map<string, ProjectMemoryProfile>();
+      projectsMap.set(BOOTSTRAP_PROJECT.id, { ...BOOTSTRAP_PROJECT });
+
+      if (matchedInst && matchedInst.repository_selection === 'selected') {
+        const instReposRes = await fetch(
+          `https://api.github.com/user/installations/${matchedInst.id}/repositories?per_page=40`,
+          { headers: ghHeaders, signal: AbortSignal.timeout(8000) },
+        ).catch(() => null);
+        const instReposData =
+          instReposRes && instReposRes.ok
+            ? ((await instReposRes.json()) as { repositories?: typeof rawRepos })
+            : { repositories: [] };
+        for (const r of instReposData.repositories || []) {
+          const slug = r.full_name.toLowerCase();
+          const id = `repo-${r.id}`;
+          projectsMap.set(id, {
+            id,
+            name: r.name,
+            repoSlug: r.full_name,
+            githubRepoId: String(r.id),
+            defaultBranch: r.default_branch || 'main',
+            ladybugDb: `repo-${r.id}/canonical.lbug`,
+            cbmDbPath: `${sanitizeVolumeSegment(slug, id)}.db`,
+            canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
+            source: 'github_app',
+          });
+        }
+      } else {
+        for (const r of rawRepos) {
+          if (r.full_name.toLowerCase() === BOOTSTRAP_PROJECT.repoSlug.toLowerCase()) {
+            projectsMap.set(BOOTSTRAP_PROJECT.id, {
+              ...BOOTSTRAP_PROJECT,
+              githubRepoId: String(r.id),
+              canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
+            });
+            continue;
+          }
+          const id = `repo-${r.id}`;
+          projectsMap.set(id, {
+            id,
+            name: r.name,
+            repoSlug: r.full_name,
+            githubRepoId: String(r.id),
+            defaultBranch: r.default_branch || 'main',
+            ladybugDb: `repo-${r.id}/canonical.lbug`,
+            cbmDbPath: `${sanitizeVolumeSegment(r.full_name, id)}.db`,
+            canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
+            source: matchedInst ? 'github_app' : 'oauth',
+          });
+        }
+      }
+
+      const sessionToken = crypto.randomBytes(32).toString('hex');
+      authSessions.set(sessionToken, {
+        token: sessionToken,
+        user: {
+          id: ghUser.id,
+          login: ghUser.login,
+          name: ghUser.name,
+          avatarUrl: ghUser.avatar_url,
+          authMode: matchedInst ? 'github_app' : 'oauth',
+          installationsCount: instPayload.total_count || 0,
+          repoGrantScope: matchedInst?.repository_selection || 'oauth',
+          manageReposUrl:
+            matchedInst?.html_url ||
+            (appSlug ? `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new` : null),
+        },
+        githubAccessToken: accessToken,
+        projects: Array.from(projectsMap.values()),
+        selectedProjectId: BOOTSTRAP_PROJECT.id,
+        selectedLayer: 'canonical',
+        selectedBranch: 'main',
+        createdAt: Date.now(),
+      });
+
+      const safeOrigin = JSON.stringify(isAllowedOpenerOrigin(pending.openerOrigin) ? pending.openerOrigin : '*');
+      const payload = JSON.stringify({ type: 'GITHUB_OAUTH_SUCCESS', sessionToken });
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`<!doctype html><html><body><script>
+        if (window.opener) {
+          window.opener.postMessage(${payload}, ${safeOrigin});
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      </script><p>GitHub connected. You may close this window.</p></body></html>`);
+    } catch (err) {
+      res.status(502).send(
+        `<!doctype html><html><body><p>GitHub login failed: ${err instanceof Error ? err.message.replace(/[<>&]/g, '') : 'Unknown error'}</p></body></html>`,
+      );
+    }
+  };
+
+  app.get(['/api/auth/github/callback', '/api/auth/github/callback/'], (req, res) => {
+    void handleGitHubCallback(req, res);
+  });
+
+  app.post('/api/auth/github/logout', (req, res) => {
+    const rawToken = String(req.headers['x-github-session'] || '').trim();
+    if (rawToken) authSessions.delete(rawToken);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/projects/select', (req, res) => {
+    const body = (req.body ?? {}) as { projectId?: unknown; layer?: unknown; branch?: unknown };
+    const requestedProject = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const requestedLayer: MemoryLayerMode = body.layer === 'overlay' ? 'overlay' : 'canonical';
+    const requestedBranch = sanitizeVolumeSegment(
+      typeof body.branch === 'string' ? body.branch : 'main',
+      'main',
+    );
+    const session = getSessionFromReq(req);
+    const allowedProjects = session && session.projects.length > 0 ? session.projects : [BOOTSTRAP_PROJECT];
+    const matched =
+      allowedProjects.find((p) => p.id === requestedProject || p.githubRepoId === requestedProject) ||
+      allowedProjects[0];
+
+    if (session) {
+      session.selectedProjectId = matched.id;
+      session.selectedLayer = requestedLayer;
+      session.selectedBranch = requestedBranch;
+    } else {
+      defaultSelection = {
+        projectId: matched.id,
+        layer: requestedLayer,
+        branch: requestedBranch,
+      };
+    }
+    res.json({
+      ok: true,
+      activeProject: matched,
+      memoryLayer: requestedLayer,
+      activeBranch: requestedBranch,
+    });
+  });
+
   app.get('/api/state', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
     if (REMOTE_CONFIG) {
       try {
         const suffix = req.query.refresh === '1' ? '?refresh=1' : '';
-        const { status, data } = await fetchRemoteJson<WorkspaceState>(`/api/state${suffix}`);
-        res.status(status).json(status < 400 ? decorateRemoteState(data) : data);
+        const { status, data } = await fetchRemoteJson<WorkspaceState>(`/api/state${suffix}`, {
+          headers: buildRemoteVolumeHeaders(volCtx),
+        });
+        res.status(status).json(status < 400 ? decorateRemoteState(data, req) : data);
       } catch (err) {
         res.status(502).json({
           error: err instanceof Error ? err.message : 'Remote gateway /api/state failed',
@@ -4246,7 +4718,7 @@ async function startServer() {
     }
     try {
       const refresh = req.query.refresh === '1';
-      const state = await buildWorkspaceState(refresh);
+      const state = await buildWorkspaceState(refresh, req);
       res.json(state);
     } catch (err) {
       res.status(500).json({
@@ -4255,10 +4727,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/memory/health', async (_req, res) => {
+  app.get('/api/memory/health', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
     if (REMOTE_CONFIG) {
       try {
-        const { status, data } = await fetchRemoteJson<MemoryHealth>('/api/memory/health');
+        const { status, data } = await fetchRemoteJson<MemoryHealth>('/api/memory/health', {
+          headers: buildRemoteVolumeHeaders(volCtx),
+        });
         res.status(status).json(data);
       } catch (err) {
         res.status(502).json({
@@ -4268,7 +4743,63 @@ async function startServer() {
       }
       return;
     }
-    res.json(await readMemoryHealthPayload());
+    res.json(await readMemoryHealthPayload(req));
+  });
+
+  app.get('/api/memory/volumes', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<LadybugVolumesSummary>('/api/memory/volumes');
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/memory/volumes failed',
+        });
+      }
+      return;
+    }
+    res.json(await readLocalLadybugVolumes());
+  });
+
+  app.post('/api/memory/promote', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    if (!volCtx.canWriteCanonical) {
+      res.status(403).json({
+        ok: false,
+        error: 'Canonical repo writes require GitHub push/maintain/admin permissions on this repository.',
+      });
+      return;
+    }
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/memory/promote', {
+          method: 'POST',
+          headers: buildRemoteVolumeHeaders(volCtx),
+          body: JSON.stringify(req.body ?? {}),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/memory/promote failed',
+        });
+      }
+      return;
+    }
+    try {
+      const r = await fetch(buildLadybugVolumeUrl(LADYBUG_SYNC_URL, { ...volCtx, layer: 'canonical' }), {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+      });
+      const payload = (await r.json()) as Record<string, unknown>;
+      res.status(r.status).json(payload);
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to promote to canonical memory volume',
+      });
+    }
   });
 
   app.get('/api/memory/activity', async (_req, res) => {
@@ -4350,10 +4881,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/memory/graph', async (_req, res) => {
+  app.get('/api/memory/graph', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
     if (REMOTE_CONFIG) {
       try {
-        const { status, data } = await fetchRemoteJson<MemoryGraphPayload>('/api/memory/graph');
+        const { status, data } = await fetchRemoteJson<MemoryGraphPayload>('/api/memory/graph', {
+          headers: buildRemoteVolumeHeaders(volCtx),
+        });
         res.status(status).json(data);
       } catch (err) {
         res.status(502).json({
@@ -4366,7 +4900,7 @@ async function startServer() {
     const ghData = await readGitHubSnapshot(false).catch(() => ghCache);
     const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
     try {
-      const r = await fetch(LADYBUG_GRAPH_URL, { signal: AbortSignal.timeout(2500) });
+      const r = await fetch(buildLadybugVolumeUrl(LADYBUG_GRAPH_URL, volCtx), { signal: AbortSignal.timeout(2500) });
       if (r.ok) {
         const data = (await r.json()) as MemoryGraphPayload;
         const crates = (data.crates || []).map((c) => {

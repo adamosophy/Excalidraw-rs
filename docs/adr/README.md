@@ -17,3 +17,4 @@ This directory maintains the architectural and product decisions for **Excalidra
 | [005/001](005-factory/001-archon-opencode.md) | Pin Archon Orchestrator, Enforce Free-Tier OpenCode v2.4.3 Catalog, and Host Standalone Archon Console | Accepted | 2026-12-01 |
 | [005/002](005-factory/002-coding-memory.md) | Dual-Layer Coding-Agent Memory and In-Place Docs Sync | Accepted | 2026-12-01 |
 | [005/003](005-factory/003-decision-model.md) | Bundle Local System-1 Decision Model (`Julia-1-ONNX`) for Tier `D:` | Accepted | 2026-12-01 |
+| [005/004](005-factory/004-oauth-tenancy.md) | GitHub Multi-Tenant Authentication (AOTA) and Two-Layer Memory Tenancy | Accepted | 2026-12-06 |

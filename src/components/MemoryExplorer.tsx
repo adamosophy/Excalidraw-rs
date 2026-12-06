@@ -34,6 +34,7 @@ interface MemoryExplorerProps {
   activity: MemoryActivityPayload | null;
   decision?: DecisionModelState | null;
   ladybugStats?: MemoryHealth['ladybug'] | null;
+  sessionToken?: string | null;
 }
 
 const LAYER_ORDER: Array<{ key: string; label: string; subtitle: string; y: number }> = [
@@ -78,11 +79,16 @@ function getServerMeta(
     const docs = ladybugStats?.docs ?? graph?.docs?.length ?? 0;
     const upstream = ladybugStats?.upstream_packages ?? graph?.mapsFrom?.length ?? 6;
     const lessons = ladybugStats?.lessons ?? graph?.lessons?.length ?? 0;
+    const unloadNote =
+      ladybugStats?.idleUnloadSec && ladybugStats.idleUnloadSec > 0
+        ? ` · auto-unload ${Math.round(ladybugStats.idleUnloadSec / 60)}m`
+        : '';
+    const volNote = ladybugStats?.volumeKey ? `${ladybugStats.volumeKey} · ` : '';
     return {
       role: 'Embedded property-graph and BM25 operational memory storing Rust crate dependencies, governing ADRs, session notes, and runtime guardrails.',
       transport: 'Streamable HTTP (/mcp) & SSE (/sse) on 127.0.0.1:3177',
       scopeLabel: 'Indexed Knowledge Graph',
-      scopeValue: `${crates} crates · ${docs} docs · ${upstream} upstream refs · ${lessons} guardrails`,
+      scopeValue: `${volNote}${crates} crates · ${docs} docs · ${upstream} upstream refs · ${lessons} guardrails${unloadNote}`,
     };
   }
   if (srv.name === 'codebase-memory') {
@@ -145,6 +151,7 @@ export function MemoryExplorer({
   activity,
   decision,
   ladybugStats,
+  sessionToken,
 }: MemoryExplorerProps) {
   const [tab, setTab] = useState<ExplorerTab>(initialTab);
   const [graph, setGraph] = useState<MemoryGraphPayload | null>(null);
@@ -201,7 +208,9 @@ export function MemoryExplorer({
     if (!open || tab !== 'activity') return;
     let cancelled = false;
     const refreshActivity = () => {
-      fetch('/api/memory/activity')
+      fetch('/api/memory/activity', {
+        headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
+      })
         .then(async (r) => (r.ok ? ((await r.json()) as MemoryActivityPayload) : null))
         .then((data) => {
           if (!cancelled && data) setPolledActivity(data);
@@ -214,7 +223,7 @@ export function MemoryExplorer({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [open, tab]);
+  }, [open, tab, sessionToken]);
 
   useEffect(() => {
     const servers = effectiveActivity?.servers || [];
@@ -282,7 +291,9 @@ export function MemoryExplorer({
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    fetch('/api/memory/graph')
+    fetch('/api/memory/graph', {
+      headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
+    })
       .then(async (r) => (await r.json()) as MemoryGraphPayload)
       .then((data) => {
         if (!cancelled) {
@@ -301,7 +312,7 @@ export function MemoryExplorer({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedCrateName]);
+  }, [open, selectedCrateName, sessionToken]);
 
   const layout = useMemo(() => {
     const crates = graph?.crates || [];
