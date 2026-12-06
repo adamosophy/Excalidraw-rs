@@ -64,7 +64,7 @@ def _venv_versions(py_path: Path, pkgs: list[str]) -> dict[str, str]:
 
 
 def _read_existing_inventory() -> dict[str, Any]:
-    candidates = [APPLET_ROOT / JSON_REL, REPO_DIR / JSON_REL]
+    candidates = [CACHE_DIR / "tool-inventory.json", APPLET_ROOT / JSON_REL, REPO_DIR / JSON_REL]
     best: dict[str, Any] = {"schemaVersion": 1, "policy": "unpinned-auto-upgrade", "tools": {}, "history": []}
     for path in candidates:
         if not path.is_file():
@@ -364,7 +364,13 @@ def main() -> None:
     json_text = json.dumps(inv, indent=2) + "\n"
     md_text = render_markdown(inv)
 
-    targets = [APPLET_ROOT]
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    (CACHE_DIR / "tool-inventory.json").write_text(json_text, encoding="utf-8")
+    (CACHE_DIR / "tool-inventory.md").write_text(md_text, encoding="utf-8")
+
+    targets: list[Path] = []
+    if os.environ.get("FACTORY_GATEWAY_MODE") != "1":
+        targets.append(APPLET_ROOT)
     if (REPO_DIR / ".git").exists():
         targets.append(REPO_DIR)
 

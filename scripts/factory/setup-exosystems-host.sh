@@ -191,10 +191,9 @@ if [ ! -d "$APP_DIR/.git" ]; then
   rm -rf "$APP_DIR"
   git clone --depth 25 "$REPO_URL" "$APP_DIR"
 else
-  git -C "$APP_DIR" fetch --depth 25 origin main || true
-  if [ -z "$(git -C "$APP_DIR" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
-    git -C "$APP_DIR" pull --ff-only origin main || true
-  fi
+  git -C "$APP_DIR" config core.fileMode false
+  git -C "$APP_DIR" fetch --depth 25 origin main
+  git -C "$APP_DIR" reset --hard origin/main
 fi
 
 # Install ONLY express runtime in gateway-deps (unpinned latest, zero Vite/React/Tailwind dev deps on 2 GB host)
@@ -209,7 +208,6 @@ set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 set +a
-chmod +x "$APP_DIR/scripts/factory/rehydrate.sh"
 bash "$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
 
 echo "[6/7] Installing memory-capped ExoFactory systemd services..."
@@ -335,6 +333,7 @@ RUNTIME_DIR="$RUNTIME_DIR"
 BASE_DIR="$BASE_DIR"
 
 PREV_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
+git -C "\$APP_DIR" config core.fileMode false
 git -C "\$APP_DIR" fetch --depth 25 origin main
 git -C "\$APP_DIR" reset --hard origin/main
 NEW_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
@@ -353,7 +352,6 @@ fi
 ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
 
 if [ -n "\$PREV_SHA" ] && [ "\$PREV_SHA" != "\$NEW_SHA" ] && git -C "\$APP_DIR" diff --name-only "\$PREV_SHA" "\$NEW_SHA" -- scripts/factory/ .env.example | grep -q .; then
-  chmod +x "\$APP_DIR/scripts/factory/rehydrate.sh"
   bash "\$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
   systemctl restart \
     exofactory-cbm.service \

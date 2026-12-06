@@ -1517,6 +1517,7 @@ function syncRepoFromApplet(): void {
     'public/assets/aistudio/image_6501fb45.png',
     'public/assets/aistudio/image_7ac8f7aa.png',
     'public/assets/aistudio/image_886fd110.png',
+    'bun.lock',
   ];
   for (const relFile of staleFiles) {
     const srcFile = path.join(srcRoot, relFile);
@@ -2828,6 +2829,7 @@ print(json.dumps(out))
 
 function readToolInventory(): ToolInventorySummary | undefined {
   const candidates = [
+    path.join(CACHE_DIR, 'tool-inventory.json'),
     path.resolve(import.meta.dirname, 'docs/tool-inventory.json'),
     path.join(REPO_DIR, 'docs/tool-inventory.json'),
   ];
