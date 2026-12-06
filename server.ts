@@ -1433,7 +1433,7 @@ const REPO_SYNC_FILES = [
   'index.html',
   'metadata.json',
   'package.json',
-  'public/assets/aistudio/image_db7a2763.png',
+  'public/assets/aistudio/exofactory-banner.webp',
   'server.ts',
   'tsconfig.json',
   'vite.config.ts',
@@ -1517,6 +1517,7 @@ function syncRepoFromApplet(): void {
     'public/assets/aistudio/image_6501fb45.png',
     'public/assets/aistudio/image_7ac8f7aa.png',
     'public/assets/aistudio/image_886fd110.png',
+    'public/assets/aistudio/image_db7a2763.png',
     'bun.lock',
   ];
   for (const relFile of staleFiles) {

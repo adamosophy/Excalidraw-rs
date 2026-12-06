@@ -1181,7 +1181,7 @@ export default function App() {
                   <div className="space-y-2.5">
                     <div className="px-1">
                       <img
-                        src="/assets/aistudio/image_db7a2763.png"
+                        src="/assets/aistudio/exofactory-banner.webp"
                         alt="ExoFactory — Project Overview | Mission Control"
                         referrerPolicy="no-referrer"
                         className="w-full h-auto block select-none mix-blend-screen"
