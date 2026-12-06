@@ -197,10 +197,10 @@ else
   fi
 fi
 
-# Install ONLY express runtime in gateway-deps (zero Vite/React/Tailwind dev deps on 2 GB host)
-if [ ! -d "$GATEWAY_DEPS_DIR/node_modules/express" ]; then
+# Install ONLY express runtime in gateway-deps (unpinned latest, zero Vite/React/Tailwind dev deps on 2 GB host)
+if [ ! -d "$GATEWAY_DEPS_DIR/node_modules/express" ] || ! grep -qE '"express":\s*"\^?5\.' "$GATEWAY_DEPS_DIR/package.json" 2>/dev/null; then
   printf '{"name":"exofactory-gateway-deps","private":true}\n' > "$GATEWAY_DEPS_DIR/package.json"
-  (cd "$GATEWAY_DEPS_DIR" && /usr/local/bin/bun add express --production >/dev/null)
+  (cd "$GATEWAY_DEPS_DIR" && /usr/local/bin/bun add express@latest --production >/dev/null)
 fi
 ln -sfn "$GATEWAY_DEPS_DIR/node_modules" "$APP_DIR/node_modules"
 
@@ -346,8 +346,9 @@ cp -f "\$APP_DIR/scripts/factory/sync_ladybug_memory.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/record_tool_inventory.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/archon-config.yaml" "\$RUNTIME_DIR/archon-home/config.yaml" 2>/dev/null || true
 
-if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ]; then
-  (cd "\$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express --production >/dev/null)
+if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ] || ! grep -qE '"express":\s*"\^?5\.' "\$BASE_DIR/gateway-deps/package.json" 2>/dev/null; then
+  printf '{"name":"exofactory-gateway-deps","private":true}\n' > "\$BASE_DIR/gateway-deps/package.json"
+  (cd "\$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express@latest --production >/dev/null)
 fi
 ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
 
@@ -436,19 +437,33 @@ $FACTORY_DOMAIN {
 }
 CADDY
 
-# Non-destructive nginx subdomain drop-in ONLY if nginx is present and server_name isn't already configured (with automatic rollback)
-NGINX_SITE="/etc/nginx/sites-available/${FACTORY_DOMAIN}.conf"
-NGINX_LINK="/etc/nginx/sites-enabled/${FACTORY_DOMAIN}.conf"
-if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ] && [ -d /etc/nginx/sites-enabled ]; then
-  if ! grep -Rqs "server_name.*${FACTORY_DOMAIN}" /etc/nginx/sites-enabled 2>/dev/null; then
-    cp -f "$PROXY_DIR/nginx-exofactory.conf" "$NGINX_SITE"
-    ln -sfn "$NGINX_SITE" "$NGINX_LINK"
-    if nginx -t >/dev/null 2>&1; then
-      systemctl reload nginx >/dev/null 2>&1 || true
-      echo "Nginx drop-in enabled cleanly at $NGINX_LINK"
-    else
-      rm -f "$NGINX_LINK" "$NGINX_SITE"
-      echo "Nginx test failed; rolled back drop-in so existing exosystems.net services remain untouched." >&2
+# Non-destructive nginx subdomain drop-in (supports both Debian sites-available/sites-enabled and mainline conf.d layouts, with automatic rollback)
+if command -v nginx >/dev/null 2>&1; then
+  if [ -d /etc/nginx/sites-available ] && [ -d /etc/nginx/sites-enabled ]; then
+    NGINX_SITE="/etc/nginx/sites-available/${FACTORY_DOMAIN}.conf"
+    NGINX_LINK="/etc/nginx/sites-enabled/${FACTORY_DOMAIN}.conf"
+    if ! grep -Rqs "server_name.*${FACTORY_DOMAIN}" /etc/nginx/sites-enabled 2>/dev/null; then
+      cp -f "$PROXY_DIR/nginx-exofactory.conf" "$NGINX_SITE"
+      ln -sfn "$NGINX_SITE" "$NGINX_LINK"
+      if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || true
+        echo "Nginx drop-in enabled cleanly at $NGINX_LINK"
+      else
+        rm -f "$NGINX_LINK" "$NGINX_SITE"
+        echo "Nginx test failed; rolled back drop-in so existing exosystems.net services remain untouched." >&2
+      fi
+    fi
+  elif [ -d /etc/nginx/conf.d ]; then
+    NGINX_CONFD="/etc/nginx/conf.d/${FACTORY_DOMAIN}.conf"
+    if ! grep -Rqs "server_name.*${FACTORY_DOMAIN}" /etc/nginx/conf.d 2>/dev/null; then
+      cp -f "$PROXY_DIR/nginx-exofactory.conf" "$NGINX_CONFD"
+      if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || true
+        echo "Nginx drop-in enabled cleanly at $NGINX_CONFD"
+      else
+        rm -f "$NGINX_CONFD"
+        echo "Nginx test failed; rolled back drop-in so existing exosystems.net services remain untouched." >&2
+      fi
     fi
   fi
 fi

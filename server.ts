@@ -1508,6 +1508,15 @@ function syncRepoFromApplet(): void {
     'docs/guide/images/factory-auto-upgrade.jpg',
     '.github/workflows/deploy-factory.yml',
     'src/components/ExoFactoryLogo.tsx',
+    'public/assets/aistudio/Screenshot_from_2026-11-30_19-20-12_824104ef.png',
+    'public/assets/aistudio/image_1d05c5fd.png',
+    'public/assets/aistudio/image_20e3bb0f.png',
+    'public/assets/aistudio/image_26b7e194.png',
+    'public/assets/aistudio/image_34769d48.png',
+    'public/assets/aistudio/image_37f15b4d.png',
+    'public/assets/aistudio/image_6501fb45.png',
+    'public/assets/aistudio/image_7ac8f7aa.png',
+    'public/assets/aistudio/image_886fd110.png',
   ];
   for (const relFile of staleFiles) {
     const srcFile = path.join(srcRoot, relFile);
@@ -4407,7 +4416,7 @@ async function startServer() {
   });
 
   app.put('/api/documents/file', async (req, res) => {
-    const { path: rawPath, content } = req.body as { path?: string; content?: string };
+    const { path: rawPath, content } = (req.body || {}) as { path?: string; content?: string };
     if (typeof rawPath !== 'string' || typeof content !== 'string') {
       res.status(400).json({ error: 'Path and content strings are required' });
       return;
@@ -4521,7 +4530,7 @@ async function startServer() {
       }
       return;
     }
-    const { tier, model } = req.body as { tier?: string; model?: string };
+    const { tier, model } = (req.body || {}) as { tier?: string; model?: string };
     if (tier !== 'large' && tier !== 'medium' && tier !== 'small') {
       res.status(400).json({ error: 'Tier must be large, medium, or small' });
       return;
@@ -4884,13 +4893,21 @@ async function startServer() {
   });
 
   if (IS_GATEWAY_MODE) {
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       res.status(404).json({ error: 'Gateway API endpoint not found' });
     });
   } else if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
