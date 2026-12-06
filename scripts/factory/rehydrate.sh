@@ -389,7 +389,12 @@ fi
   fi
 
   if [ -d "$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
-    if [ -n "$(git -C "$RUNTIME_DIR/Excalidraw-rs" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
+    if [ "${FACTORY_SYSTEMD_MANAGED:-0}" = "1" ] && [ "${APPLET_ROOT:-}" != "$RUNTIME_DIR/Excalidraw-rs" ]; then
+      git -C "$RUNTIME_DIR/Excalidraw-rs" config core.fileMode false >/dev/null 2>&1 || true
+      git -C "$RUNTIME_DIR/Excalidraw-rs" fetch --depth 25 origin main >/dev/null 2>&1 || true
+      git -C "$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
+      git -C "$RUNTIME_DIR/Excalidraw-rs" reset --hard origin/main >/dev/null 2>&1 || true
+    elif [ -n "$(git -C "$RUNTIME_DIR/Excalidraw-rs" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
       git -C "$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
     fi
     if [ -f "$APPLET_ROOT/docs/session.md" ]; then

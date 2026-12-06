@@ -1479,42 +1479,59 @@ async function fetchLiveFreeModelRegistry(force = false): Promise<Set<string>> {
 }
 
 async function readOpenCodeFreeModels(force = false): Promise<string[]> {
-  if (!force && cachedModels && Date.now() - cachedModels.fetchedAt < 60_000) {
+  if (!force && cachedModels && Date.now() - cachedModels.fetchedAt < 60_000 && cachedModels.models.length > 0) {
     return cachedModels.models;
   }
   const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
-  if (!bin) return [];
 
   // Probe live unfiltered OpenCode catalog using an isolated empty XDG_CONFIG_HOME
   // so newly added upstream free models are detected while runtime opencode.jsonc stays locked.
   const probeDir = '/tmp/oc-live-probe';
-  fs.mkdirSync(path.join(probeDir, 'opencode'), { recursive: true });
+  try {
+    fs.mkdirSync(path.join(probeDir, 'opencode'), { recursive: true });
+  } catch {
+    // ignore mkdir errors
+  }
   const env = { ...loadFactoryEnv(), XDG_CONFIG_HOME: probeDir };
 
-  try {
-    const [{ stdout }, freeRegistry] = await Promise.all([
-      execFileAsync(bin, ['models', '--standalone'], { env, timeout: 10000 }),
-      fetchLiveFreeModelRegistry(force),
-    ]);
+  const [cliResult, registryResult] = await Promise.allSettled([
+    bin
+      ? execFileAsync(bin, ['models'], { env, timeout: 10000 }).catch(() =>
+          execFileAsync(bin, ['models', 'opencode'], { env, timeout: 10000 }),
+        )
+      : Promise.reject(new Error('opencode not installed')),
+    fetchLiveFreeModelRegistry(force),
+  ]);
 
-    const liveCatalog = stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith('opencode/'));
+  const freeRegistry =
+    registryResult.status === 'fulfilled'
+      ? registryResult.value
+      : cachedFreeRegistry?.freeIds ?? new Set<string>();
 
-    // Strictly restrict to live-verified Free models only:
-    // Must appear in live `opencode models` AND have cost 0/0 in live models.dev registry
-    // (or carry `-free` suffix only if models.dev is temporarily unreachable).
-    const freeModels = liveCatalog.filter((id) =>
+  const liveCatalog =
+    cliResult.status === 'fulfilled'
+      ? cliResult.value.stdout
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith('opencode/'))
+      : [];
+
+  let freeModels: string[] = [];
+  if (liveCatalog.length > 0) {
+    freeModels = liveCatalog.filter((id) =>
       freeRegistry.size > 0 ? freeRegistry.has(id) : id.endsWith('-free') || id === 'opencode/big-pickle',
     );
+  }
+  if (freeModels.length === 0 && freeRegistry.size > 0) {
+    freeModels = Array.from(freeRegistry).sort();
+  }
 
+  if (freeModels.length > 0) {
     cachedModels = { fetchedAt: Date.now(), models: freeModels };
     syncOpenCodeWhitelist(freeModels);
     return freeModels;
-  } catch {
-    return cachedModels?.models ?? [];
   }
+  return cachedModels?.models ?? [];
 }
 
 function readFileSafe(filePath: string, maxChars = 60000): string {
@@ -2253,7 +2270,7 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
   const token = env.GITHUB_PAT || env.GH_TOKEN || '';
   const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
 
-  if (!ghBin) {
+  if (!ghBin || !token) {
     try {
       const [rawCommits, rawEvents, rawPrs, rawRunsObj, repoMeta] = await Promise.all([
         fetchGitHubRestJson<
@@ -4705,10 +4722,30 @@ async function startServer() {
     if (REMOTE_CONFIG) {
       try {
         const suffix = req.query.refresh === '1' ? '?refresh=1' : '';
-        const { status, data } = await fetchRemoteJson<WorkspaceState>(`/api/state${suffix}`, {
-          headers: buildRemoteVolumeHeaders(volCtx),
-        });
-        res.status(status).json(status < 400 ? decorateRemoteState(data, req) : data);
+        const [{ status, data }, localPending] = await Promise.all([
+          fetchRemoteJson<WorkspaceState>(`/api/state${suffix}`, {
+            headers: buildRemoteVolumeHeaders(volCtx),
+          }),
+          fs.existsSync(path.join(REPO_DIR, '.git'))
+            ? readPendingGitChanges().catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (status < 400) {
+          const decorated = decorateRemoteState(data, req);
+          if (localPending && localPending.ok && decorated.github) {
+            const localStatus = await readRepoGitStatus().catch(() => null);
+            decorated.github = {
+              ...decorated.github,
+              aheadCount: localStatus?.aheadCount ?? decorated.github.aheadCount,
+              uncommittedCount: localPending.files.length,
+              changedFiles: localPending.files.map((f) => f.path).slice(0, 40),
+              pendingCommitMessage: readPendingCommitMessage(),
+            };
+          }
+          res.status(status).json(decorated);
+        } else {
+          res.status(status).json(data);
+        }
       } catch (err) {
         res.status(502).json({
           error: err instanceof Error ? err.message : 'Remote gateway /api/state failed',
@@ -5102,22 +5139,6 @@ async function startServer() {
   });
 
   app.get('/api/github/changes', async (_req, res) => {
-    if (REMOTE_CONFIG) {
-      try {
-        const { status, data } = await fetchRemoteJson<PendingChangesPayload>('/api/github/changes');
-        res.status(status).json(data);
-      } catch (err) {
-        res.status(502).json({
-          ok: false,
-          branch: 'main',
-          files: [],
-          totalAdditions: 0,
-          totalDeletions: 0,
-          error: err instanceof Error ? err.message : 'Remote changes unavailable',
-        });
-      }
-      return;
-    }
     try {
       const payload = await readPendingGitChanges();
       res.status(payload.ok ? 200 : 503).json(payload);
@@ -5134,18 +5155,6 @@ async function startServer() {
   });
 
   app.post('/api/github/commit-draft', async (req, res) => {
-    if (REMOTE_CONFIG) {
-      try {
-        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/commit-draft', {
-          method: 'POST',
-          body: JSON.stringify(req.body ?? {}),
-        });
-        res.status(status).json(data);
-      } catch (err) {
-        res.status(502).json({ error: err instanceof Error ? err.message : 'Remote commit-draft failed' });
-      }
-      return;
-    }
     const { message } = (req.body || {}) as { message?: string };
     if (typeof message !== 'string') {
       res.status(400).json({ error: 'Commit message string is required' });
@@ -5159,18 +5168,6 @@ async function startServer() {
   });
 
   app.post('/api/github/commit', async (req, res) => {
-    if (REMOTE_CONFIG) {
-      try {
-        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/commit', {
-          method: 'POST',
-          body: JSON.stringify(req.body ?? {}),
-        });
-        res.status(status).json(data);
-      } catch (err) {
-        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote commit failed' });
-      }
-      return;
-    }
     const ready = await ensureLightweightRepoCheckout();
     if (!ready.ok) {
       res.status(503).json({ ok: false, error: ready.error || 'Repository clone is still initializing' });
@@ -5252,17 +5249,6 @@ async function startServer() {
   });
 
   app.post('/api/github/push', async (_req, res) => {
-    if (REMOTE_CONFIG) {
-      try {
-        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/push', {
-          method: 'POST',
-        });
-        res.status(status).json(data);
-      } catch (err) {
-        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote push failed' });
-      }
-      return;
-    }
     const ready = await ensureLightweightRepoCheckout();
     if (!ready.ok) {
       res.status(503).json({ ok: false, error: ready.error || 'Repository clone is still initializing' });

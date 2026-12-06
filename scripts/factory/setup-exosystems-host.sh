@@ -340,6 +340,13 @@ git -C "\$APP_DIR" fetch --depth 25 origin main
 git -C "\$APP_DIR" reset --hard origin/main
 NEW_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
 
+if [ -d "\$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
+  git -C "\$RUNTIME_DIR/Excalidraw-rs" config core.fileMode false >/dev/null 2>&1 || true
+  git -C "\$RUNTIME_DIR/Excalidraw-rs" fetch --depth 25 origin main >/dev/null 2>&1 || true
+  git -C "\$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
+  git -C "\$RUNTIME_DIR/Excalidraw-rs" reset --hard origin/main >/dev/null 2>&1 || true
+fi
+
 mkdir -p "\$RUNTIME_DIR/bin" "\$RUNTIME_DIR/opencode-config"
 cp -f "\$APP_DIR/scripts/factory/ladybug_memory_mcp.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/decision_mcp.py" "\$RUNTIME_DIR/bin/"
