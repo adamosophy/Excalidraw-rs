@@ -1229,22 +1229,54 @@ function resolveBin(candidates: string[]): string | null {
   return null;
 }
 
+let cachedOpenCodeInfo: {
+  binPath: string;
+  mtimeMs: number;
+  info: { version: string; updatedAt: string | null };
+} | null = null;
+let openCodeInfoInFlight: Promise<{ version: string; updatedAt: string | null }> | null = null;
+
 async function getOpenCodeInfo(): Promise<{ version: string; updatedAt: string | null }> {
   const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
-  if (!bin) return { version: '', updatedAt: null };
+  if (!bin) {
+    cachedOpenCodeInfo = null;
+    return { version: '', updatedAt: null };
+  }
+  let resolved = bin;
+  let mtimeMs = 0;
   let updatedAt: string | null = null;
   try {
-    const resolved = fs.realpathSync(bin);
-    updatedAt = fs.statSync(resolved).mtime.toISOString();
+    resolved = fs.realpathSync(bin);
+    const stat = fs.statSync(resolved);
+    mtimeMs = stat.mtimeMs;
+    updatedAt = stat.mtime.toISOString();
   } catch {
     updatedAt = null;
   }
-  try {
-    const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 3000 });
-    return { version: stdout.trim(), updatedAt };
-  } catch {
-    return { version: '', updatedAt };
+  if (
+    cachedOpenCodeInfo &&
+    cachedOpenCodeInfo.binPath === resolved &&
+    cachedOpenCodeInfo.mtimeMs === mtimeMs &&
+    cachedOpenCodeInfo.info.version
+  ) {
+    return cachedOpenCodeInfo.info;
   }
+  if (openCodeInfoInFlight) return openCodeInfoInFlight;
+  openCodeInfoInFlight = (async () => {
+    try {
+      const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 3000 });
+      const info = { version: stdout.trim(), updatedAt };
+      if (info.version) {
+        cachedOpenCodeInfo = { binPath: resolved, mtimeMs, info };
+      }
+      return info;
+    } catch {
+      return cachedOpenCodeInfo?.info ?? { version: '', updatedAt };
+    } finally {
+      openCodeInfoInFlight = null;
+    }
+  })();
+  return openCodeInfoInFlight;
 }
 
 async function getOpenCodeVersion(): Promise<string> {
@@ -1600,60 +1632,79 @@ async function fetchLiveFreeModelRegistry(force = false): Promise<Set<string>> {
   }
 }
 
+let modelsProbeInFlight: Promise<string[]> | null = null;
+let lastModelsAttemptAt = 0;
+
 async function readOpenCodeFreeModels(force = false): Promise<string[]> {
-  if (!force && cachedModels && Date.now() - cachedModels.fetchedAt < 60_000 && cachedModels.models.length > 0) {
+  const now = Date.now();
+  if (!force && cachedModels && now - cachedModels.fetchedAt < 300_000 && cachedModels.models.length > 0) {
     return cachedModels.models;
   }
-  const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
-
-  // Probe live unfiltered OpenCode catalog using an isolated empty XDG_CONFIG_HOME
-  // so newly added upstream free models are detected while runtime opencode.jsonc stays locked.
-  const probeDir = '/tmp/oc-live-probe';
-  try {
-    fs.mkdirSync(path.join(probeDir, 'opencode'), { recursive: true });
-  } catch {
-    // ignore mkdir errors
+  if (!force && now - lastModelsAttemptAt < 30_000 && cachedModels?.models.length) {
+    return cachedModels.models;
   }
-  const env = { ...loadFactoryEnv(), XDG_CONFIG_HOME: probeDir };
-
-  const [cliResult, registryResult] = await Promise.allSettled([
-    bin
-      ? execFileAsync(bin, ['models'], { env, timeout: 10000 }).catch(() =>
-          execFileAsync(bin, ['models', 'opencode'], { env, timeout: 10000 }),
-        )
-      : Promise.reject(new Error('opencode not installed')),
-    fetchLiveFreeModelRegistry(force),
-  ]);
-
-  const freeRegistry =
-    registryResult.status === 'fulfilled'
-      ? registryResult.value
-      : cachedFreeRegistry?.freeIds ?? new Set<string>();
-
-  const liveCatalog =
-    cliResult.status === 'fulfilled'
-      ? cliResult.value.stdout
-          .split('\n')
-          .map((line) => line.trim())
-          .filter((line) => line.startsWith('opencode/'))
-      : [];
-
-  let freeModels: string[] = [];
-  if (liveCatalog.length > 0) {
-    freeModels = liveCatalog.filter((id) =>
-      freeRegistry.size > 0 ? freeRegistry.has(id) : id.endsWith('-free') || id === 'opencode/big-pickle',
-    );
+  if (!force && now - lastModelsAttemptAt < 30_000 && (!cachedModels || cachedModels.models.length === 0)) {
+    return cachedModels?.models ?? [];
   }
-  if (freeModels.length === 0 && freeRegistry.size > 0) {
-    freeModels = Array.from(freeRegistry).sort();
-  }
+  if (modelsProbeInFlight) return modelsProbeInFlight;
 
-  if (freeModels.length > 0) {
-    cachedModels = { fetchedAt: Date.now(), models: freeModels };
-    syncOpenCodeWhitelist(freeModels);
-    return freeModels;
-  }
-  return cachedModels?.models ?? [];
+  modelsProbeInFlight = (async () => {
+    lastModelsAttemptAt = Date.now();
+    const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
+
+    // Probe live unfiltered OpenCode catalog using an isolated empty XDG_CONFIG_HOME
+    // so newly added upstream free models are detected while runtime opencode.jsonc stays locked.
+    const probeDir = '/tmp/oc-live-probe';
+    try {
+      fs.mkdirSync(path.join(probeDir, 'opencode'), { recursive: true });
+    } catch {
+      // ignore mkdir errors
+    }
+    const env = { ...loadFactoryEnv(), XDG_CONFIG_HOME: probeDir };
+
+    const [cliResult, registryResult] = await Promise.allSettled([
+      bin
+        ? execFileAsync(bin, ['models'], { env, timeout: 10000 }).catch(() =>
+            execFileAsync(bin, ['models', 'opencode'], { env, timeout: 10000 }),
+          )
+        : Promise.reject(new Error('opencode not installed')),
+      fetchLiveFreeModelRegistry(force),
+    ]);
+
+    const freeRegistry =
+      registryResult.status === 'fulfilled'
+        ? registryResult.value
+        : cachedFreeRegistry?.freeIds ?? new Set<string>();
+
+    const liveCatalog =
+      cliResult.status === 'fulfilled'
+        ? cliResult.value.stdout
+            .split('\n')
+            .map((line) => line.trim())
+            .filter((line) => line.startsWith('opencode/'))
+        : [];
+
+    let freeModels: string[] = [];
+    if (liveCatalog.length > 0) {
+      freeModels = liveCatalog.filter((id) =>
+        freeRegistry.size > 0 ? freeRegistry.has(id) : id.endsWith('-free') || id === 'opencode/big-pickle',
+      );
+    }
+    if (freeModels.length === 0 && freeRegistry.size > 0) {
+      freeModels = Array.from(freeRegistry).sort();
+    }
+
+    if (freeModels.length > 0) {
+      cachedModels = { fetchedAt: Date.now(), models: freeModels };
+      syncOpenCodeWhitelist(freeModels);
+      return freeModels;
+    }
+    return cachedModels?.models ?? [];
+  })().finally(() => {
+    modelsProbeInFlight = null;
+  });
+
+  return modelsProbeInFlight;
 }
 
 function readFileSafe(filePath: string, maxChars = 60000): string {
@@ -1970,7 +2021,19 @@ function appendLocalPush(push: GitHubPushEvent): void {
   }
 }
 
-async function readRepoGitStatus(): Promise<{
+interface CachedRepoGitStatus {
+  fetchedAt: number;
+  data: {
+    aheadCount: number;
+    localCommits: GitHubCommit[];
+    uncommittedCount: number;
+    changedFiles: string[];
+  };
+}
+let cachedRepoGitStatus: CachedRepoGitStatus | null = null;
+let repoGitStatusInFlight: Promise<CachedRepoGitStatus['data']> | null = null;
+
+async function readRepoGitStatus(force = false): Promise<{
   aheadCount: number;
   localCommits: GitHubCommit[];
   uncommittedCount: number;
@@ -1979,48 +2042,61 @@ async function readRepoGitStatus(): Promise<{
   if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
     return { aheadCount: 0, localCommits: [], uncommittedCount: 0, changedFiles: [] };
   }
-  const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
-  try {
-    const [statusRes, aheadRes, logRes] = await Promise.all([
-      execFileAsync('git', ['-C', REPO_DIR, 'status', '--porcelain'], { timeout: 3000 }),
-      execFileAsync('git', ['-C', REPO_DIR, 'rev-list', '--count', 'origin/main..HEAD'], {
-        timeout: 3000,
-      }).catch(() => ({ stdout: '0' })),
-      execFileAsync(
-        'git',
-        ['-C', REPO_DIR, 'log', 'origin/main..HEAD', '--pretty=format:%H%x09%an%x09%aI%x09%s'],
-        { timeout: 3000 },
-      ).catch(() => ({ stdout: '' })),
-    ]);
-
-    const changedFiles = statusRes.stdout
-      .split('\n')
-      .map((line) => line.slice(3).trim())
-      .filter(Boolean);
-    const aheadCount = Number.parseInt(aheadRes.stdout.trim() || '0', 10) || 0;
-    const localCommits: GitHubCommit[] = logRes.stdout
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        const [fullSha = '', author = 'owner', date = '', ...msgParts] = line.split('\t');
-        return {
-          sha: fullSha.slice(0, 7),
-          message: msgParts.join('\t'),
-          author,
-          date,
-          url: `https://github.com/${repoSlug}/commit/${fullSha}`,
-        };
-      });
-
-    return {
-      aheadCount,
-      localCommits,
-      uncommittedCount: changedFiles.length,
-      changedFiles: changedFiles.slice(0, 40),
-    };
-  } catch {
-    return { aheadCount: 0, localCommits: [], uncommittedCount: 0, changedFiles: [] };
+  if (!force && cachedRepoGitStatus && Date.now() - cachedRepoGitStatus.fetchedAt < 5_000) {
+    return cachedRepoGitStatus.data;
   }
+  if (repoGitStatusInFlight) return repoGitStatusInFlight;
+
+  const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
+  repoGitStatusInFlight = (async () => {
+    try {
+      const [statusRes, aheadRes, logRes] = await Promise.all([
+        execFileAsync('git', ['-C', REPO_DIR, 'status', '--porcelain'], { timeout: 3000 }),
+        execFileAsync('git', ['-C', REPO_DIR, 'rev-list', '--count', 'origin/main..HEAD'], {
+          timeout: 3000,
+        }).catch(() => ({ stdout: '0' })),
+        execFileAsync(
+          'git',
+          ['-C', REPO_DIR, 'log', 'origin/main..HEAD', '--pretty=format:%H%x09%an%x09%aI%x09%s'],
+          { timeout: 3000 },
+        ).catch(() => ({ stdout: '' })),
+      ]);
+
+      const changedFiles = statusRes.stdout
+        .split('\n')
+        .map((line) => line.slice(3).trim())
+        .filter(Boolean);
+      const aheadCount = Number.parseInt(aheadRes.stdout.trim() || '0', 10) || 0;
+      const localCommits: GitHubCommit[] = logRes.stdout
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [fullSha = '', author = 'owner', date = '', ...msgParts] = line.split('\t');
+          return {
+            sha: fullSha.slice(0, 7),
+            message: msgParts.join('\t'),
+            author,
+            date,
+            url: `https://github.com/${repoSlug}/commit/${fullSha}`,
+          };
+        });
+
+      const data = {
+        aheadCount,
+        localCommits,
+        uncommittedCount: changedFiles.length,
+        changedFiles: changedFiles.slice(0, 40),
+      };
+      cachedRepoGitStatus = { fetchedAt: Date.now(), data };
+      return data;
+    } catch {
+      return cachedRepoGitStatus?.data ?? { aheadCount: 0, localCommits: [], uncommittedCount: 0, changedFiles: [] };
+    } finally {
+      repoGitStatusInFlight = null;
+    }
+  })();
+
+  return repoGitStatusInFlight;
 }
 
 const MAX_DIFF_PREVIEW_ROWS = 750;
@@ -2385,10 +2461,20 @@ async function fetchGitHubRestJson<T>(apiPath: string, token?: string): Promise<
   return (await res.json()) as T;
 }
 
+let ghSnapshotInFlight: Promise<CachedGitHubState> | null = null;
+
 async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
-  if (!force && Date.now() - ghCache.fetchedAt < 30_000) {
+  if (!force && Date.now() - ghCache.fetchedAt < 45_000) {
     return ghCache;
   }
+  if (ghSnapshotInFlight) return ghSnapshotInFlight;
+  ghSnapshotInFlight = runReadGitHubSnapshot().finally(() => {
+    ghSnapshotInFlight = null;
+  });
+  return ghSnapshotInFlight;
+}
+
+async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
   const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
   const env = loadFactoryEnv();
   const token = env.GITHUB_PAT || env.GH_TOKEN || '';
@@ -2754,66 +2840,93 @@ function parseCbmProjects(rawText: string): string[] {
 }
 
 let cachedMcp: { fetchedAt: number; servers: McpServerStatus[] } | null = null;
+let lastMcpAttemptAt = 0;
+let mcpProbeInFlight: Promise<McpServerStatus[]> | null = null;
+
 let cachedCbm: { fetchedAt: number; data: MemoryHealth['codebaseMemory'] } | null = null;
+let lastCbmAttemptAt = 0;
+let cbmProbeInFlight: Promise<MemoryHealth['codebaseMemory']> | null = null;
 
 async function probeMcpServers(force = false): Promise<McpServerStatus[]> {
-  if (!force && cachedMcp && Date.now() - cachedMcp.fetchedAt < 30_000) {
+  const now = Date.now();
+  if (!force && cachedMcp && now - cachedMcp.fetchedAt < 120_000) {
     return cachedMcp.servers;
   }
-  const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
-  if (!bin) return [];
-  try {
-    const env = loadFactoryEnv();
-    const { stdout } = await execFileAsync(bin, ['mcp', 'list'], {
-      env: { ...env, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME || '/root/.config' },
-      timeout: 8000,
-    });
-    const clean = stdout.replace(/\x1b\[[0-9;]*m/g, '');
-    const servers: McpServerStatus[] = [];
-    for (const rawLine of clean.split('\n')) {
-      const line = rawLine.trim().replace(/^[^a-zA-Z0-9]+/, '');
-      const match = line.match(/^([a-zA-Z0-9._-]+)\s+(connected|disconnected|error|failed|disabled)\b(.*)$/i);
-      if (match) {
-        servers.push({
-          name: match[1],
-          status: match[2].toLowerCase(),
-          detail: match[3].trim(),
-        });
-      }
-    }
-    if (servers.length >= 2) {
-      cachedMcp = { fetchedAt: Date.now(), servers };
-    }
-    return servers.length > 0 ? servers : (cachedMcp?.servers ?? []);
-  } catch {
+  if (!force && now - lastMcpAttemptAt < 20_000) {
     return cachedMcp?.servers ?? [];
   }
+  if (mcpProbeInFlight) return mcpProbeInFlight;
+
+  const bin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
+  if (!bin) return cachedMcp?.servers ?? [];
+
+  mcpProbeInFlight = (async () => {
+    lastMcpAttemptAt = Date.now();
+    try {
+      const env = loadFactoryEnv();
+      const { stdout } = await execFileAsync(bin, ['mcp', 'list'], {
+        env: { ...env, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME || '/root/.config' },
+        timeout: 8000,
+      });
+      const clean = stdout.replace(/\x1b\[[0-9;]*m/g, '');
+      const servers: McpServerStatus[] = [];
+      for (const rawLine of clean.split('\n')) {
+        const line = rawLine.trim().replace(/^[^a-zA-Z0-9]+/, '');
+        const match = line.match(/^([a-zA-Z0-9._-]+)\s+(connected|disconnected|error|failed|disabled)\b(.*)$/i);
+        if (match) {
+          servers.push({
+            name: match[1],
+            status: match[2].toLowerCase(),
+            detail: match[3].trim(),
+          });
+        }
+      }
+      if (servers.length >= 2) {
+        cachedMcp = { fetchedAt: Date.now(), servers };
+      }
+      return servers.length > 0 ? servers : (cachedMcp?.servers ?? []);
+    } catch {
+      return cachedMcp?.servers ?? [];
+    } finally {
+      mcpProbeInFlight = null;
+    }
+  })();
+
+  return mcpProbeInFlight;
 }
 
 async function probeCodebaseMemory(force = false): Promise<MemoryHealth['codebaseMemory']> {
-  if (!force && cachedCbm && Date.now() - cachedCbm.fetchedAt < 20_000) {
+  const now = Date.now();
+  if (!force && cachedCbm && now - cachedCbm.fetchedAt < 30_000) {
+    return cachedCbm.data;
+  }
+  if (!force && now - lastCbmAttemptAt < 10_000 && cachedCbm) {
     return cachedCbm.data;
   }
   if (!fs.existsSync('/usr/local/bin/codebase-memory-mcp')) {
     return { ok: false, projects: [], error: 'Binary missing' };
   }
-  cleanOrphanedCbmStageFiles();
-  const cbmDir = path.dirname(CBM_ACTIVITY_DB);
-  const dbFiles = fs.existsSync(cbmDir)
-    ? fs
-        .readdirSync(cbmDir)
-        .filter(
-          (name) =>
-            name.endsWith('.db') &&
-            !name.startsWith('_') &&
-            name !== 'activity.db' &&
-            !name.includes('.stage.'),
-        )
-        .map((name) => path.join(cbmDir, name))
-    : [];
+  if (cbmProbeInFlight) return cbmProbeInFlight;
 
-  if (dbFiles.length > 0) {
-    const pyScript = `
+  cbmProbeInFlight = (async () => {
+    lastCbmAttemptAt = Date.now();
+    cleanOrphanedCbmStageFiles();
+    const cbmDir = path.dirname(CBM_ACTIVITY_DB);
+    const dbFiles = fs.existsSync(cbmDir)
+      ? fs
+          .readdirSync(cbmDir)
+          .filter(
+            (name) =>
+              name.endsWith('.db') &&
+              !name.startsWith('_') &&
+              name !== 'activity.db' &&
+              !name.includes('.stage.'),
+          )
+          .map((name) => path.join(cbmDir, name))
+      : [];
+
+    if (dbFiles.length > 0) {
+      const pyScript = `
 import json, sqlite3, sys
 projects = []
 for db_path in sys.argv[1:]:
@@ -2829,26 +2942,35 @@ for db_path in sys.argv[1:]:
         pass
 print(json.dumps(projects))
 `;
-    try {
-      const { stdout } = await execFileAsync('python3', ['-c', pyScript, ...dbFiles], {
-        timeout: 2500,
-      });
-      const projects = JSON.parse(stdout || '[]') as string[];
-      if (projects.length > 0) {
-        const data: MemoryHealth['codebaseMemory'] = { ok: true, projects };
-        cachedCbm = { fetchedAt: Date.now(), data };
-        return data;
+      try {
+        const { stdout } = await execFileAsync('python3', ['-c', pyScript, ...dbFiles], {
+          timeout: 2500,
+        });
+        const projects = JSON.parse(stdout || '[]') as string[];
+        if (projects.length > 0) {
+          const data: MemoryHealth['codebaseMemory'] = { ok: true, projects };
+          cachedCbm = { fetchedAt: Date.now(), data };
+          return data;
+        }
+      } catch {
+        // fall through to cached / daemon check
       }
-    } catch {
-      // fall through to daemon check
     }
-  }
 
-  return {
-    ok: Boolean(cbmKeepaliveProc && cbmKeepaliveProc.exitCode === null),
-    projects: cachedCbm?.data.projects ?? [],
-    error: 'Indexing repositories into codebase-memory',
-  };
+    if (cachedCbm?.data.projects.length) {
+      return cachedCbm.data;
+    }
+
+    return {
+      ok: Boolean(cbmKeepaliveProc && cbmKeepaliveProc.exitCode === null),
+      projects: cachedCbm?.data.projects ?? [],
+      error: 'Indexing repositories into codebase-memory',
+    };
+  })().finally(() => {
+    cbmProbeInFlight = null;
+  });
+
+  return cbmProbeInFlight;
 }
 
 function buildLocalFallbackGraphPayload(mainCiGreen: boolean): MemoryGraphPayload {
@@ -2954,6 +3076,12 @@ function countCrateStatuses(statuses: CrateBuildStatus[]): CrateStatusCounts {
   return counts;
 }
 
+let lastGoodLadybugActivity: {
+  ok: boolean;
+  activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
+  events: McpActivityEvent[];
+} | null = null;
+
 async function fetchLadybugActivity(): Promise<{
   ok: boolean;
   activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
@@ -2961,19 +3089,40 @@ async function fetchLadybugActivity(): Promise<{
 }> {
   try {
     const res = await fetch(LADYBUG_ACTIVITY_URL, { signal: AbortSignal.timeout(1500) });
-    if (!res.ok) return { ok: false, activeOp: null, events: [] };
-    return (await res.json()) as {
+    if (!res.ok) {
+      return lastGoodLadybugActivity
+        ? { ...lastGoodLadybugActivity, ok: false }
+        : { ok: false, activeOp: null, events: [] };
+    }
+    const data = (await res.json()) as {
       ok: boolean;
       activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
       events: McpActivityEvent[];
     };
+    if (data.events.length > 0 || !lastGoodLadybugActivity) {
+      lastGoodLadybugActivity = data;
+    }
+    return {
+      ...data,
+      events: data.events.length > 0 ? data.events : (lastGoodLadybugActivity?.events ?? []),
+    };
   } catch {
-    return { ok: false, activeOp: null, events: [] };
+    return lastGoodLadybugActivity
+      ? { ...lastGoodLadybugActivity, ok: false }
+      : { ok: false, activeOp: null, events: [] };
   }
 }
 
+let cachedCbmActivity: { fetchedAt: number; events: McpActivityEvent[] } | null = null;
+let cbmActivityInFlight: Promise<McpActivityEvent[]> | null = null;
+
 async function readCodebaseMemoryActivity(): Promise<McpActivityEvent[]> {
-  if (!fs.existsSync(CBM_ACTIVITY_DB)) return [];
+  if (!fs.existsSync(CBM_ACTIVITY_DB)) return cachedCbmActivity?.events ?? [];
+  if (cachedCbmActivity && Date.now() - cachedCbmActivity.fetchedAt < 4_000) {
+    return cachedCbmActivity.events;
+  }
+  if (cbmActivityInFlight) return cbmActivityInFlight;
+
   const pyScript = `
 import json, re, sqlite3, sys
 try:
@@ -3010,14 +3159,26 @@ try:
 except Exception:
     print("[]")
 `;
-  try {
-    const { stdout } = await execFileAsync('python3', ['-c', pyScript, CBM_ACTIVITY_DB], {
-      timeout: 2500,
-    });
-    return JSON.parse(stdout || '[]') as McpActivityEvent[];
-  } catch {
-    return [];
-  }
+  cbmActivityInFlight = (async () => {
+    try {
+      const { stdout } = await execFileAsync('python3', ['-c', pyScript, CBM_ACTIVITY_DB], {
+        timeout: 2500,
+      });
+      const events = JSON.parse(stdout || '[]') as McpActivityEvent[];
+      if (events.length > 0 || !cachedCbmActivity) {
+        cachedCbmActivity = { fetchedAt: Date.now(), events };
+      } else {
+        cachedCbmActivity = { fetchedAt: Date.now(), events: cachedCbmActivity.events };
+      }
+      return cachedCbmActivity.events;
+    } catch {
+      return cachedCbmActivity?.events ?? [];
+    } finally {
+      cbmActivityInFlight = null;
+    }
+  })();
+
+  return cbmActivityInFlight;
 }
 
 interface StoredDayActivity {
@@ -3068,17 +3229,26 @@ async function triggerCodebaseMemoryReindex(): Promise<boolean> {
 }
 
 let cachedHeatmap: { fetchedAt: number; cells: DailyActivityCell[] } | null = null;
+let heatmapInFlight: Promise<DailyActivityCell[]> | null = null;
 let cachedCbmRepoStats: { fetchedAt: number; stats: CodebaseRepoStats[] } | null = null;
+let cbmRepoStatsInFlight: Promise<CodebaseRepoStats[]> | null = null;
+let cachedPerCrateAst: {
+  fetchedAt: number;
+  stats: Record<string, { files: number; nodes: number; edges: number }>;
+} | null = null;
+let perCrateAstInFlight: Promise<Record<string, { files: number; nodes: number; edges: number }>> | null =
+  null;
 
 async function readCodebaseMemoryRepoStats(force = false): Promise<CodebaseRepoStats[]> {
-  if (!force && cachedCbmRepoStats && Date.now() - cachedCbmRepoStats.fetchedAt < 20_000) {
+  if (!force && cachedCbmRepoStats && Date.now() - cachedCbmRepoStats.fetchedAt < 45_000) {
     return cachedCbmRepoStats.stats;
   }
+  if (cbmRepoStatsInFlight) return cbmRepoStatsInFlight;
   const targets = [
     { name: 'Excalidraw-rs', db: CBM_REPO_DB },
     { name: 'excalidraw-upstream', db: CBM_UPSTREAM_DB },
   ].filter((t) => fs.existsSync(t.db));
-  if (targets.length === 0) return [];
+  if (targets.length === 0) return cachedCbmRepoStats?.stats ?? [];
 
   const pyScript = `
 import json, sqlite3, sys
@@ -3113,22 +3283,35 @@ for item in items:
         pass
 print(json.dumps(out))
 `;
-  try {
-    const { stdout } = await execFileAsync('python3', ['-c', pyScript, JSON.stringify(targets)], {
-      timeout: 3000,
-    });
-    const stats = JSON.parse(stdout || '[]') as CodebaseRepoStats[];
-    cachedCbmRepoStats = { fetchedAt: Date.now(), stats };
-    return stats;
-  } catch {
-    return cachedCbmRepoStats?.stats ?? [];
-  }
+  cbmRepoStatsInFlight = (async () => {
+    try {
+      const { stdout } = await execFileAsync('python3', ['-c', pyScript, JSON.stringify(targets)], {
+        timeout: 3000,
+      });
+      const stats = JSON.parse(stdout || '[]') as CodebaseRepoStats[];
+      if (stats.length > 0 || !cachedCbmRepoStats) {
+        cachedCbmRepoStats = { fetchedAt: Date.now(), stats };
+      } else {
+        cachedCbmRepoStats = { fetchedAt: Date.now(), stats: cachedCbmRepoStats.stats };
+      }
+      return cachedCbmRepoStats.stats;
+    } catch {
+      return cachedCbmRepoStats?.stats ?? [];
+    } finally {
+      cbmRepoStatsInFlight = null;
+    }
+  })();
+  return cbmRepoStatsInFlight;
 }
 
 async function readPerCrateCodebaseStats(): Promise<
   Record<string, { files: number; nodes: number; edges: number }>
 > {
-  if (!fs.existsSync(CBM_REPO_DB)) return {};
+  if (!fs.existsSync(CBM_REPO_DB)) return cachedPerCrateAst?.stats ?? {};
+  if (cachedPerCrateAst && Date.now() - cachedPerCrateAst.fetchedAt < 45_000) {
+    return cachedPerCrateAst.stats;
+  }
+  if (perCrateAstInFlight) return perCrateAstInFlight;
   const pyScript = `
 import json, sqlite3, sys
 out = {}
@@ -3157,17 +3340,24 @@ except Exception:
     pass
 print(json.dumps(out))
 `;
-  try {
-    const { stdout } = await execFileAsync('python3', ['-c', pyScript, CBM_REPO_DB], {
-      timeout: 2500,
-    });
-    return JSON.parse(stdout || '{}') as Record<
-      string,
-      { files: number; nodes: number; edges: number }
-    >;
-  } catch {
-    return {};
-  }
+  perCrateAstInFlight = (async () => {
+    try {
+      const { stdout } = await execFileAsync('python3', ['-c', pyScript, CBM_REPO_DB], {
+        timeout: 2500,
+      });
+      const stats = JSON.parse(stdout || '{}') as Record<
+        string,
+        { files: number; nodes: number; edges: number }
+      >;
+      cachedPerCrateAst = { fetchedAt: Date.now(), stats };
+      return stats;
+    } catch {
+      return cachedPerCrateAst?.stats ?? {};
+    } finally {
+      perCrateAstInFlight = null;
+    }
+  })();
+  return perCrateAstInFlight;
 }
 
 function readToolInventory(): ToolInventorySummary | undefined {
@@ -3202,9 +3392,19 @@ async function buildDailyActivityHeatmap(
   commits: GitHubCommit[],
   force = false,
 ): Promise<DailyActivityCell[]> {
-  if (!force && cachedHeatmap && Date.now() - cachedHeatmap.fetchedAt < 15_000) {
+  if (!force && cachedHeatmap && Date.now() - cachedHeatmap.fetchedAt < 60_000) {
     return cachedHeatmap.cells;
   }
+  if (heatmapInFlight) return heatmapInFlight;
+  heatmapInFlight = runBuildDailyActivityHeatmap(commits).finally(() => {
+    heatmapInFlight = null;
+  });
+  return heatmapInFlight;
+}
+
+async function runBuildDailyActivityHeatmap(
+  commits: GitHubCommit[],
+): Promise<DailyActivityCell[]> {
 
   const byDay = new Map<string, DailyActivityCell>();
   const ensureDay = (date: string): DailyActivityCell => {
@@ -3366,6 +3566,12 @@ print(json.dumps(out))
   return cells;
 }
 
+let lastGoodDecisionActivity: {
+  ok: boolean;
+  activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
+  events: McpActivityEvent[];
+} | null = null;
+
 async function fetchDecisionActivity(): Promise<{
   ok: boolean;
   activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
@@ -3373,18 +3579,57 @@ async function fetchDecisionActivity(): Promise<{
 }> {
   try {
     const res = await fetch(DECISION_ACTIVITY_URL, { signal: AbortSignal.timeout(1500) });
-    if (!res.ok) return { ok: false, activeOp: null, events: [] };
-    return (await res.json()) as {
+    if (!res.ok) {
+      return lastGoodDecisionActivity
+        ? { ...lastGoodDecisionActivity, ok: false }
+        : { ok: false, activeOp: null, events: [] };
+    }
+    const data = (await res.json()) as {
       ok: boolean;
       activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
       events: McpActivityEvent[];
     };
+    if (data.events.length > 0 || !lastGoodDecisionActivity) {
+      lastGoodDecisionActivity = data;
+    }
+    return {
+      ...data,
+      events: data.events.length > 0 ? data.events : (lastGoodDecisionActivity?.events ?? []),
+    };
   } catch {
-    return { ok: false, activeOp: null, events: [] };
+    return lastGoodDecisionActivity
+      ? { ...lastGoodDecisionActivity, ok: false }
+      : { ok: false, activeOp: null, events: [] };
   }
 }
 
+let cachedMemoryActivityPayload: { fetchedAt: number; payload: MemoryActivityPayload } | null = null;
+let memoryActivityInFlight: Promise<MemoryActivityPayload> | null = null;
+
 async function buildMemoryActivityPayload(
+  mcpServers: McpServerStatus[],
+  indexedRepos: string[],
+  ladybugOk: boolean,
+  decisionState?: DecisionModelState,
+  mainCiGreen = false,
+): Promise<MemoryActivityPayload> {
+  if (cachedMemoryActivityPayload && Date.now() - cachedMemoryActivityPayload.fetchedAt < 3_000) {
+    return cachedMemoryActivityPayload.payload;
+  }
+  if (memoryActivityInFlight) return memoryActivityInFlight;
+  memoryActivityInFlight = runBuildMemoryActivityPayload(
+    mcpServers,
+    indexedRepos,
+    ladybugOk,
+    decisionState,
+    mainCiGreen,
+  ).finally(() => {
+    memoryActivityInFlight = null;
+  });
+  return memoryActivityInFlight;
+}
+
+async function runBuildMemoryActivityPayload(
   mcpServers: McpServerStatus[],
   indexedRepos: string[],
   ladybugOk: boolean,
@@ -3502,7 +3747,7 @@ async function buildMemoryActivityPayload(
         : null,
   };
 
-  return {
+  const payload: MemoryActivityPayload = {
     ok: true,
     checkedAt: new Date().toISOString(),
     servers,
@@ -3511,6 +3756,23 @@ async function buildMemoryActivityPayload(
     moduleCoverage,
     retrievalMetrics,
   };
+  if (
+    mergedEvents.length > 0 ||
+    !cachedMemoryActivityPayload ||
+    cachedMemoryActivityPayload.payload.events.length === 0
+  ) {
+    cachedMemoryActivityPayload = { fetchedAt: Date.now(), payload };
+  } else {
+    cachedMemoryActivityPayload = {
+      fetchedAt: Date.now(),
+      payload: {
+        ...payload,
+        events: cachedMemoryActivityPayload.payload.events,
+        retrievalMetrics: cachedMemoryActivityPayload.payload.retrievalMetrics,
+      },
+    };
+  }
+  return cachedMemoryActivityPayload.payload;
 }
 
 async function buildWorkspaceState(refreshGitHub = false, req?: express.Request): Promise<WorkspaceState> {
@@ -4148,22 +4410,30 @@ async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHea
   };
 }
 
+let broadcastInFlight: Promise<void> | null = null;
+
 async function broadcastLiveSnapshot(): Promise<void> {
   if (sseClients.size === 0) return;
-  try {
-    const [state, memoryHealth] = await Promise.all([
-      buildWorkspaceState(false),
-      readMemoryHealthPayload(),
-    ]);
-    const payload = `event: snapshot\ndata: ${JSON.stringify({ state, memoryHealth })}\n\n`;
-    for (const client of sseClients) {
-      if (!client.res.writableEnded) {
-        client.res.write(payload);
+  if (broadcastInFlight) return broadcastInFlight;
+  broadcastInFlight = (async () => {
+    try {
+      const [state, memoryHealth] = await Promise.all([
+        buildWorkspaceState(false),
+        readMemoryHealthPayload(),
+      ]);
+      const payload = `event: snapshot\ndata: ${JSON.stringify({ state, memoryHealth })}\n\n`;
+      for (const client of sseClients) {
+        if (!client.res.writableEnded) {
+          client.res.write(payload);
+        }
       }
+    } catch {
+      // Ignore transient broadcast errors
+    } finally {
+      broadcastInFlight = null;
     }
-  } catch {
-    // Ignore transient broadcast errors
-  }
+  })();
+  return broadcastInFlight;
 }
 
 async function syncGitReposInBackground(): Promise<void> {
@@ -4279,11 +4549,15 @@ function startBackgroundMonitor(): void {
         } else if (await isArchonWebHealthy() && !archonCodebaseRegistered) {
           await ensureArchonCodebaseRegistered();
         }
-        if (tick % 12 === 0 && (IS_GATEWAY_MODE || IS_SYSTEMD_MANAGED || hasLocalRuntimeCached())) {
+        if (
+          tick % 60 === 0 &&
+          (sseClients.size > 0 || !cachedModels || !cachedMcp || !cachedCbm) &&
+          (IS_GATEWAY_MODE || IS_SYSTEMD_MANAGED || hasLocalRuntimeCached())
+        ) {
           await Promise.all([
-            readOpenCodeFreeModels(true),
-            probeMcpServers(true),
-            probeCodebaseMemory(true),
+            readOpenCodeFreeModels(false),
+            probeMcpServers(false),
+            probeCodebaseMemory(false),
           ]);
         }
         if (sseClients.size > 0) {
@@ -5161,12 +5435,36 @@ async function startServer() {
     }
   });
 
+  let remoteActivityCache: { fetchedAt: number; status: number; data: MemoryActivityPayload } | null = null;
+  let remoteActivityInFlight: Promise<{ status: number; data: MemoryActivityPayload }> | null = null;
+  let gatewayActivityInFlight: Promise<MemoryActivityPayload> | null = null;
+
   app.get('/api/memory/activity', async (_req, res) => {
     if (REMOTE_CONFIG) {
+      if (remoteActivityCache && Date.now() - remoteActivityCache.fetchedAt < 3_000) {
+        res.status(remoteActivityCache.status).json(remoteActivityCache.data);
+        return;
+      }
       try {
-        const { status, data } = await fetchRemoteJson<MemoryActivityPayload>('/api/memory/activity');
+        if (!remoteActivityInFlight) {
+          remoteActivityInFlight = fetchRemoteJson<MemoryActivityPayload>('/api/memory/activity')
+            .then((result) => {
+              if (result.status < 400) {
+                remoteActivityCache = { fetchedAt: Date.now(), ...result };
+              }
+              return result;
+            })
+            .finally(() => {
+              remoteActivityInFlight = null;
+            });
+        }
+        const { status, data } = await remoteActivityInFlight;
         res.status(status).json(data);
       } catch (err) {
+        if (remoteActivityCache) {
+          res.status(remoteActivityCache.status).json(remoteActivityCache.data);
+          return;
+        }
         res.status(502).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Remote /api/memory/activity failed',
@@ -5174,21 +5472,31 @@ async function startServer() {
       }
       return;
     }
-    const [cbm, mcpServers, ladybugUp, decisionState, ghData] = await Promise.all([
-      probeCodebaseMemory(false),
-      probeMcpServers(false),
-      isLadybugHealthy(),
-      fetchDecisionHealth(),
-      readGitHubSnapshot(false),
-    ]);
-    const activity = await buildMemoryActivityPayload(
-      mcpServers,
-      cbm.projects,
-      ladybugUp,
-      decisionState,
-      isMainCiPassing(ghData.workflowRuns),
-    );
-    res.json(activity);
+    if (cachedMemoryActivityPayload && Date.now() - cachedMemoryActivityPayload.fetchedAt < 3_000) {
+      res.json(cachedMemoryActivityPayload.payload);
+      return;
+    }
+    if (!gatewayActivityInFlight) {
+      gatewayActivityInFlight = (async () => {
+        const [cbm, mcpServers, ladybugUp, decisionState, ghData] = await Promise.all([
+          probeCodebaseMemory(false),
+          probeMcpServers(false),
+          isLadybugHealthy(),
+          fetchDecisionHealth(),
+          readGitHubSnapshot(false),
+        ]);
+        return buildMemoryActivityPayload(
+          mcpServers,
+          cbm.projects,
+          ladybugUp,
+          decisionState,
+          isMainCiPassing(ghData.workflowRuns),
+        );
+      })().finally(() => {
+        gatewayActivityInFlight = null;
+      });
+    }
+    res.json(await gatewayActivityInFlight);
   });
 
   app.get('/api/decision/health', async (_req, res) => {

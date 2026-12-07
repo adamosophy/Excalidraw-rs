@@ -18,21 +18,22 @@ Autonomous OpenCode sessions running inside Archon need both structural reposito
 * Parameterize memory daemon database paths and pool bounds (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`, `LADYBUG_IDLE_UNLOAD_SEC`, `LADYBUG_MAX_OPEN_DBS`) so dormant canonical and overlay databases unload automatically via **LRU idle eviction** on constrained `2 GB` hosts.
 * Provide OpenCode v2.x+ with Streamable HTTP (`/mcp`) and SSE (`/sse`) operational memory tools backed by unpinned Python `mcp` SDK and `ladybug` (`RLock` single-writer safety + `INSTALL fts; LOAD fts;` pre-write ordering).
 * Ensure edits saved in **Specs & Log** mirror into the active repository checkout (`$FACTORY_RUNTIME_DIR/Excalidraw-rs`) and trigger immediate updates in both LadybugDB and `codebase-memory-mcp`, even across remote Gateway boundaries.
-* Present **Live MCP Activity** telemetry clearly for non-developer operators by placing **Recent Memory Operations** responsively beside **MCP Servers** (`lg:grid-cols-2`, stacking vertically on narrow screens) and matching the color of every cumulative bar segment directly onto its associated legend labels and numeric values.
+* Present **Live MCP Activity** telemetry clearly for non-developer operators by placing **Recent Memory Operations** responsively beside **MCP Servers** (`lg:grid-cols-2`, stacking vertically on narrow screens) such that **Recent Memory Operations** dynamically matches the vertical height driven by **MCP Servers** (expanding to display more rows when individual servers expand, while respecting header collapse controls), and matching the color of every cumulative bar segment directly onto its associated legend labels and numeric values.
+* Prevent OpenCode/Python/Git process churn on `2 vCPU` / `2 GiB` hosts by enforcing single-flight in-flight Promise coalescing and TTL/mtime caching on all CLI/SQLite probes (`getOpenCodeInfo`, `probeMcpServers`, `readOpenCodeFreeModels`, `probeCodebaseMemory`, `readCodebaseMemoryActivity`, `readCodebaseMemoryRepoStats`, `readPerCrateCodebaseStats`, `readRepoGitStatus`, `buildMemoryActivityPayload`), eliminating unguarded `force=true` periodic probe storms, preserving last-known activity snapshots across transient timeouts, and throttling foreground-only explorer refreshes without duplicating SSE pushes.
 
 ## Considered Options
 
-* Dual-layer unpinned MCP stack with parameterized environment paths, tunable watcher interval, remote Gateway forwarding, and fixed-height explorer telemetry
-* Raw filesystem grep or hardcoded `/root` paths requiring full local caching in every ephemeral container
+* Dual-layer unpinned MCP stack with parameterized environment paths, tunable watcher interval, remote Gateway forwarding, single-flight coalesced probes, and fixed-height explorer telemetry
+* Raw filesystem grep or uncoalesced per-request CLI spawns causing process saturation on low-CPU hosts
 
 ## Decision Outcome
 
-Chosen option: "Dual-layer unpinned MCP stack with parameterized environment paths, tunable watcher interval, remote Gateway forwarding, and fixed-height explorer telemetry", because `ladybug_memory_mcp.py` and `codebase-memory-mcp` stay lightweight (~75 MB and ~40 MB RSS) inside systemd memory bounds on `exosystems.net`, while Mission Control proxies `/api/memory/*` and `/api/documents/file` cleanly to keep local workspace and remote VPS state synchronized.
+Chosen option: "Dual-layer unpinned MCP stack with parameterized environment paths, tunable watcher interval, remote Gateway forwarding, single-flight coalesced probes, and fixed-height explorer telemetry", because `ladybug_memory_mcp.py` and `codebase-memory-mcp` stay lightweight (~75 MB and ~40 MB RSS) inside systemd memory bounds on `exosystems.net`, while Mission Control shares coalesced cached probes and proxies `/api/memory/*` and `/api/documents/file` cleanly without saturating host CPU or flickering activity lists.
 
 ### Consequences
 
 * Good, because `specs` and `docs/session.md` edited in Mission Control's **Specs & Log** pane (`PUT /api/documents/file`) write atomically to the active host workspace and `$FACTORY_RUNTIME_DIR/Excalidraw-rs`, immediately calling LadybugDB `/sync` and `codebase-memory-mcp cli index_repository` (and forwarding to the remote Gateway when connected to `exosystems.net`).
-* Good, because **Project Memory & Architecture Explorer** (`src/components/MemoryExplorer.tsx`) renders **Recent Memory Operations** beside **MCP Servers** on desktop screens and enforces strict color parity between every cumulative progress bar segment and its corresponding label/value pairs across **Dual-Memory Footprint & Coverage**, **Per-Module Spec-to-Code Coverage**, **Live MCP Latency & Operation Mix**, and **Cross-Session Retrieval & Decision Offload**.
+* Good, because **Project Memory & Architecture Explorer** (`src/components/MemoryExplorer.tsx`) renders **Recent Memory Operations** beside **MCP Servers** on desktop screens (locked to **MCP Servers**'s active height), enforces strict color parity between every cumulative progress bar segment and its corresponding label/value pairs across all four telemetry charts, and retains smooth, non-flickering Live MCP Activity streams under single-flight gateway caching.
 * Neutral, because `LADYBUG_WATCH_INTERVAL_SEC` defaults to `5s` locally and `15s` on low-RAM remote hosts (`setup-exosystems-host.sh`) to reduce unnecessary disk polling.
 
 ### Confirmation

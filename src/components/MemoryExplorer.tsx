@@ -166,6 +166,7 @@ export function MemoryExplorer({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [pulseUntilByServer, setPulseUntilByServer] = useState<Record<string, number>>({});
   const lastSeenEventByServerRef = useRef<Record<string, string>>({});
+  const activityFetchInFlightRef = useRef(false);
   const [serversExpanded, setServersExpanded] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('mc.explorer.serversExpanded') !== '0';
@@ -194,9 +195,21 @@ export function MemoryExplorer({
   }, [initialTab, open]);
 
   useEffect(() => {
-    if (activity) {
-      setPolledActivity(activity);
-    }
+    if (!activity) return;
+    setPolledActivity((prev) => {
+      if (!prev) return activity;
+      if (prev.checkedAt && activity.checkedAt && activity.checkedAt < prev.checkedAt) {
+        return prev;
+      }
+      if (prev.events.length > 0 && activity.events.length === 0) {
+        return {
+          ...activity,
+          events: prev.events,
+          retrievalMetrics: prev.retrievalMetrics ?? activity.retrievalMetrics,
+        };
+      }
+      return activity;
+    });
   }, [activity]);
 
   const effectiveActivity = polledActivity || activity;
@@ -211,17 +224,38 @@ export function MemoryExplorer({
     if (!open || tab !== 'activity') return;
     let cancelled = false;
     const refreshActivity = () => {
+      if (activityFetchInFlightRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      activityFetchInFlightRef.current = true;
       fetch('/api/memory/activity', {
         headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
       })
         .then(async (r) => (r.ok ? ((await r.json()) as MemoryActivityPayload) : null))
         .then((data) => {
-          if (!cancelled && data) setPolledActivity(data);
+          if (cancelled || !data) return;
+          setPolledActivity((prev) => {
+            if (!prev) return data;
+            if (prev.events.length > 0 && data.events.length === 0) {
+              return {
+                ...data,
+                events: prev.events,
+                retrievalMetrics: prev.retrievalMetrics ?? data.retrievalMetrics,
+              };
+            }
+            return data;
+          });
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          activityFetchInFlightRef.current = false;
+        });
     };
-    refreshActivity();
-    const timer = window.setInterval(refreshActivity, 2500);
+    const isSeedFresh =
+      activity?.checkedAt ? Date.now() - Date.parse(activity.checkedAt) < 5_000 : false;
+    if (!isSeedFresh) {
+      refreshActivity();
+    }
+    const timer = window.setInterval(refreshActivity, 10_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -900,8 +934,8 @@ export function MemoryExplorer({
 
           {tab === 'activity' && (
             <div className="space-y-4">
-              {/* Top Row: Collapsible MCP Servers (left) + Recent Memory Operations (right) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              {/* Top Row: Collapsible MCP Servers (left, drives height) + Recent Memory Operations (right, matches MCP Servers height) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
               {/* Collapsible MCP Servers Summary List */}
               <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
                 <button
@@ -1052,13 +1086,18 @@ export function MemoryExplorer({
                 )}
               </div>
 
-              {/* Collapsible Recent Memory Operations */}
-              <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
+              {/* Collapsible Recent Memory Operations (matches MCP Servers height on desktop without stretching collapsed headers) */}
+              <div className={serversExpanded && recentOpsExpanded ? 'lg:relative lg:h-full' : ''}>
+                <div
+                  className={`rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden flex flex-col ${
+                    serversExpanded && recentOpsExpanded ? 'lg:absolute lg:inset-0' : ''
+                  }`}
+                >
                 <button
                   type="button"
                   onClick={toggleRecentOpsSection}
                   aria-expanded={recentOpsExpanded}
-                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors"
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors shrink-0"
                 >
                   <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#e5e9f0]">
                     {recentOpsExpanded ? (
@@ -1074,7 +1113,11 @@ export function MemoryExplorer({
                 </button>
 
                 {recentOpsExpanded && (
-                  <div className="divide-y divide-slate-800/70 border-t border-slate-800 max-h-60 overflow-y-auto">
+                  <div
+                    className={`divide-y divide-slate-800/70 border-t border-slate-800 overflow-y-auto ${
+                      serversExpanded ? 'max-h-60 lg:max-h-none lg:flex-1 lg:min-h-0' : 'max-h-48'
+                    }`}
+                  >
                     {(effectiveActivity?.events || []).map((ev) => (
                       <div
                         key={ev.id}
@@ -1106,6 +1149,7 @@ export function MemoryExplorer({
                     )}
                   </div>
                 )}
+                </div>
               </div>
               </div>
               {/* Dual-Memory Visual Insights: stays anchored in remaining viewport height */}
