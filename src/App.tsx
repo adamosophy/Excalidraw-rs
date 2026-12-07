@@ -29,6 +29,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CommitChangesPanel } from './components/CommitChangesPanel';
+import {
+  GitActivitySectionHeader,
+  type DateSortDirection,
+} from './components/GitActivitySectionHeader';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
 import type {
@@ -58,6 +62,12 @@ function formatRelTime(iso?: string): string {
   if (min < 60) return `${min}m ago`;
   const hr = Math.floor(min / 60);
   return hr < 24 ? `${hr}h ago` : `${Math.floor(hr / 24)}d ago`;
+}
+
+function parseGitDateMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
 }
 
 function formatShortDate(iso?: string | null): string {
@@ -294,6 +304,14 @@ export default function App() {
   const [workflowsExpanded, setWorkflowsExpanded] = useState<boolean>(() =>
     readInitialFlag(GITHUB_WORKFLOWS_EXPANDED_KEY, true),
   );
+  const [pushesFilter, setPushesFilter] = useState('');
+  const [pushesSortDir, setPushesSortDir] = useState<DateSortDirection>('desc');
+  const [commitsFilter, setCommitsFilter] = useState('');
+  const [commitsSortDir, setCommitsSortDir] = useState<DateSortDirection>('desc');
+  const [pullsFilter, setPullsFilter] = useState('');
+  const [pullsSortDir, setPullsSortDir] = useState<DateSortDirection>('desc');
+  const [workflowsFilter, setWorkflowsFilter] = useState('');
+  const [workflowsSortDir, setWorkflowsSortDir] = useState<DateSortDirection>('desc');
   const [commitPaneOpen, setCommitPaneOpen] = useState(false);
   const [changesPanelOpen, setChangesPanelOpen] = useState(false);
   const [pendingChanges, setPendingChanges] = useState<PendingChangeFile[]>([]);
@@ -1217,6 +1235,82 @@ export default function App() {
     if (!q) return opencodeModels;
     return opencodeModels.filter((m) => m.toLowerCase().includes(q));
   }, [opencodeModels, modelFilter]);
+
+  const rawPushes = state?.github.pushes || [];
+  const filteredSortedPushes = useMemo(() => {
+    const q = pushesFilter.trim().toLowerCase();
+    const list = q
+      ? rawPushes.filter(
+          (p) =>
+            p.headSha.toLowerCase().includes(q) ||
+            p.branch.toLowerCase().includes(q) ||
+            p.message.toLowerCase().includes(q) ||
+            p.pusher.toLowerCase().includes(q) ||
+            (p.timestamp && p.timestamp.toLowerCase().includes(q)),
+        )
+      : [...rawPushes];
+    list.sort((a, b) => {
+      const diff = parseGitDateMs(b.timestamp) - parseGitDateMs(a.timestamp);
+      return pushesSortDir === 'desc' ? diff : -diff;
+    });
+    return list;
+  }, [rawPushes, pushesFilter, pushesSortDir]);
+
+  const rawCommits = state?.github.commits || [];
+  const filteredSortedCommits = useMemo(() => {
+    const q = commitsFilter.trim().toLowerCase();
+    const list = q
+      ? rawCommits.filter(
+          (c) =>
+            c.sha.toLowerCase().includes(q) ||
+            c.message.toLowerCase().includes(q) ||
+            c.author.toLowerCase().includes(q) ||
+            (c.date && c.date.toLowerCase().includes(q)),
+        )
+      : [...rawCommits];
+    list.sort((a, b) => {
+      const diff = parseGitDateMs(b.date) - parseGitDateMs(a.date);
+      return commitsSortDir === 'desc' ? diff : -diff;
+    });
+    return list;
+  }, [rawCommits, commitsFilter, commitsSortDir]);
+
+  const rawPulls = state?.github.pulls || [];
+  const filteredSortedPulls = useMemo(() => {
+    const q = pullsFilter.trim().toLowerCase();
+    const list = q
+      ? rawPulls.filter(
+          (p) =>
+            String(p.number).includes(q) ||
+            `#${p.number}`.includes(q) ||
+            p.title.toLowerCase().includes(q) ||
+            p.author.toLowerCase().includes(q),
+        )
+      : [...rawPulls];
+    list.sort((a, b) => {
+      const diff = parseGitDateMs(b.updatedAt) - parseGitDateMs(a.updatedAt);
+      return pullsSortDir === 'desc' ? diff : -diff;
+    });
+    return list;
+  }, [rawPulls, pullsFilter, pullsSortDir]);
+
+  const rawWorkflowRuns = state?.github.workflowRuns || [];
+  const filteredSortedWorkflowRuns = useMemo(() => {
+    const q = workflowsFilter.trim().toLowerCase();
+    const list = q
+      ? rawWorkflowRuns.filter(
+          (r) =>
+            r.name.toLowerCase().includes(q) ||
+            (r.conclusion || r.status).toLowerCase().includes(q) ||
+            r.branch.toLowerCase().includes(q),
+        )
+      : [...rawWorkflowRuns];
+    list.sort((a, b) => {
+      const diff = parseGitDateMs(b.updatedAt) - parseGitDateMs(a.updatedAt);
+      return workflowsSortDir === 'desc' ? diff : -diff;
+    });
+    return list;
+  }, [rawWorkflowRuns, workflowsFilter, workflowsSortDir]);
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
   const crateCounts = state?.crateStatusCounts ||
@@ -2512,57 +2606,58 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Collapsible Recent Pushes with Header Push Action */}
+                  {/* Collapsible Recent Pushes with Modular Filter/Sort Header & Push Action */}
                   <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                    <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        onClick={togglePushesExpanded}
-                        aria-expanded={pushesExpanded}
-                        className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
-                      >
-                        {pushesExpanded ? (
-                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                        <Upload className="w-4 h-4 text-slate-400 shrink-0" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
-                          Recent Pushes
-                        </h3>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                          ({state.github.pushes?.length ?? 0})
-                        </span>
-                        {(state.github.aheadCount ?? 0) > 0 && (
+                    <GitActivitySectionHeader
+                      icon={<Upload className="w-4 h-4" />}
+                      title="Recent Pushes"
+                      totalCount={rawPushes.length}
+                      filteredCount={filteredSortedPushes.length}
+                      statusHint={
+                        (state.github.aheadCount ?? 0) > 0 ? (
                           <span className="text-[11px] font-mono text-blue-300 tabular-nums shrink-0">
                             · {state.github.aheadCount} ahead
                           </span>
-                        )}
-                      </button>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className="hidden sm:inline text-xs font-mono text-slate-500">
-                          {state.github.owner}/{state.github.repo}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={pushing}
-                          onClick={() => void handlePushChanges()}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
-                            (state.github.aheadCount ?? 0) > 0
-                              ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
-                              : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
-                          }`}
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{pushing ? 'Pushing...' : 'Push'}</span>
-                        </button>
-                      </div>
-                    </div>
+                        ) : undefined
+                      }
+                      expanded={pushesExpanded}
+                      onToggleExpanded={togglePushesExpanded}
+                      filterValue={pushesFilter}
+                      onFilterChange={(value) => {
+                        setPushesFilter(value);
+                        if (value.trim() && !pushesExpanded) togglePushesExpanded();
+                      }}
+                      filterPlaceholder="Filter pushes..."
+                      sortDirection={pushesSortDir}
+                      onToggleSortDirection={() =>
+                        setPushesSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                      }
+                      actions={
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="hidden md:inline text-xs font-mono text-slate-500">
+                            {state.github.owner}/{state.github.repo}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={pushing}
+                            onClick={() => void handlePushChanges()}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
+                              (state.github.aheadCount ?? 0) > 0
+                                ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                                : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                            }`}
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{pushing ? 'Pushing...' : 'Push'}</span>
+                          </button>
+                        </div>
+                      }
+                    />
 
                     {pushesExpanded && (
                       <div className="divide-y divide-slate-800/80">
-                        {state.github.pushes && state.github.pushes.length > 0 ? (
-                          state.github.pushes.map((p) => (
+                        {filteredSortedPushes.length > 0 ? (
+                          filteredSortedPushes.map((p) => (
                             <a
                               key={p.id}
                               href={p.url}
@@ -2590,6 +2685,17 @@ export default function App() {
                               </div>
                             </a>
                           ))
+                        ) : rawPushes.length > 0 ? (
+                          <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                            <span>No pushes match &ldquo;{pushesFilter.trim()}&rdquo;.</span>
+                            <button
+                              type="button"
+                              onClick={() => setPushesFilter('')}
+                              className="text-blue-400 hover:text-blue-300 shrink-0"
+                            >
+                              Clear filter
+                            </button>
+                          </div>
                         ) : (
                           <p className="px-4 py-4 text-xs text-slate-400">
                             No recent GitHub push events recorded yet.
@@ -2599,55 +2705,56 @@ export default function App() {
                     )}
                   </section>
 
-                  {/* Collapsible Recent Commits with Header Commit Toggle & Pre-Populated Inline Commit Pane */}
+                  {/* Collapsible Recent Commits with Modular Filter/Sort Header & Pre-Populated Inline Commit Pane */}
                   <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                    <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        onClick={toggleCommitsExpanded}
-                        aria-expanded={commitsExpanded}
-                        className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
-                      >
-                        {commitsExpanded ? (
-                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                        <GitCommit className="w-4 h-4 text-slate-400 shrink-0" />
-                        <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
-                          Recent Commits
-                        </h3>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                          ({state.github.commits.length})
-                        </span>
-                        {(state.github.uncommittedCount ?? 0) > 0 && (
+                    <GitActivitySectionHeader
+                      icon={<GitCommit className="w-4 h-4" />}
+                      title="Recent Commits"
+                      totalCount={rawCommits.length}
+                      filteredCount={filteredSortedCommits.length}
+                      statusHint={
+                        (state.github.uncommittedCount ?? 0) > 0 ? (
                           <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
                             · {state.github.uncommittedCount} uncommitted
                           </span>
-                        )}
-                      </button>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className="hidden sm:inline text-xs font-mono text-slate-500">
-                          {state.github.owner}/{state.github.repo}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleToggleCommitPane}
-                          aria-expanded={commitPaneOpen}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                            commitPaneOpen
-                              ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
-                              : (state.github.uncommittedCount ?? 0) > 0 ||
-                                  Boolean(state.github.pendingCommitMessage)
-                                ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
-                                : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
-                          }`}
-                        >
-                          <GitCommit className="w-3.5 h-3.5" />
-                          <span>Commit</span>
-                        </button>
-                      </div>
-                    </div>
+                        ) : undefined
+                      }
+                      expanded={commitsExpanded}
+                      onToggleExpanded={toggleCommitsExpanded}
+                      filterValue={commitsFilter}
+                      onFilterChange={(value) => {
+                        setCommitsFilter(value);
+                        if (value.trim() && !commitsExpanded) toggleCommitsExpanded();
+                      }}
+                      filterPlaceholder="Filter commits..."
+                      sortDirection={commitsSortDir}
+                      onToggleSortDirection={() =>
+                        setCommitsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                      }
+                      actions={
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="hidden md:inline text-xs font-mono text-slate-500">
+                            {state.github.owner}/{state.github.repo}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleToggleCommitPane}
+                            aria-expanded={commitPaneOpen}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                              commitPaneOpen
+                                ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
+                                : (state.github.uncommittedCount ?? 0) > 0 ||
+                                    Boolean(state.github.pendingCommitMessage)
+                                  ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                                  : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                            }`}
+                          >
+                            <GitCommit className="w-3.5 h-3.5" />
+                            <span>Commit</span>
+                          </button>
+                        </div>
+                      }
+                    />
 
                     {commitsExpanded && (
                       <>
@@ -2727,8 +2834,8 @@ export default function App() {
                         )}
 
                         <div className="divide-y divide-slate-800/80">
-                          {state.github.commits.length > 0 ? (
-                            state.github.commits.map((c) => (
+                          {filteredSortedCommits.length > 0 ? (
+                            filteredSortedCommits.map((c) => (
                               <a
                                 key={c.sha}
                                 href={c.url}
@@ -2752,6 +2859,17 @@ export default function App() {
                                 </div>
                               </a>
                             ))
+                          ) : rawCommits.length > 0 ? (
+                            <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                              <span>No commits match &ldquo;{commitsFilter.trim()}&rdquo;.</span>
+                              <button
+                                type="button"
+                                onClick={() => setCommitsFilter('')}
+                                className="text-blue-400 hover:text-blue-300 shrink-0"
+                              >
+                                Clear filter
+                              </button>
+                            </div>
                           ) : (
                             <p className="px-4 py-4 text-xs text-slate-400">No commits loaded.</p>
                           )}
@@ -2762,31 +2880,25 @@ export default function App() {
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                      <div
-                        className={`px-4 py-2.5 flex items-center justify-between gap-3 ${
-                          pullsExpanded ? 'border-b border-slate-800' : ''
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={togglePullsExpanded}
-                          aria-expanded={pullsExpanded}
-                          className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
-                        >
-                          {pullsExpanded ? (
-                            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                          ) : (
-                            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                          )}
-                          <GitPullRequest className="w-4 h-4 text-slate-400 shrink-0" />
-                          <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
-                            Open Pull Requests
-                          </h3>
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                            ({state.github.pulls.length})
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-2 shrink-0">
+                      <GitActivitySectionHeader
+                        icon={<GitPullRequest className="w-4 h-4" />}
+                        title="Open Pull Requests"
+                        totalCount={rawPulls.length}
+                        filteredCount={filteredSortedPulls.length}
+                        expanded={pullsExpanded}
+                        onToggleExpanded={togglePullsExpanded}
+                        filterValue={pullsFilter}
+                        onFilterChange={(value) => {
+                          setPullsFilter(value);
+                          if (value.trim() && !pullsExpanded) togglePullsExpanded();
+                        }}
+                        filterPlaceholder="Filter PRs..."
+                        sortDirection={pullsSortDir}
+                        onToggleSortDirection={() =>
+                          setPullsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                        }
+                        compactControls
+                        actions={
                           <button
                             type="button"
                             disabled={refreshingPulls}
@@ -2798,12 +2910,12 @@ export default function App() {
                             />
                             <span>{refreshingPulls ? 'Syncing...' : 'Sync'}</span>
                           </button>
-                        </div>
-                      </div>
+                        }
+                      />
                       {pullsExpanded && (
                         <div className="divide-y divide-slate-800/80">
-                          {state.github.pulls.length > 0 ? (
-                            state.github.pulls.map((p) => (
+                          {filteredSortedPulls.length > 0 ? (
+                            filteredSortedPulls.map((p) => (
                               <a
                                 key={p.number}
                                 href={p.url}
@@ -2822,6 +2934,17 @@ export default function App() {
                                 <span className="text-slate-400 shrink-0">{p.author}</span>
                               </a>
                             ))
+                          ) : rawPulls.length > 0 ? (
+                            <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                              <span>No pull requests match &ldquo;{pullsFilter.trim()}&rdquo;.</span>
+                              <button
+                                type="button"
+                                onClick={() => setPullsFilter('')}
+                                className="text-blue-400 hover:text-blue-300 shrink-0"
+                              >
+                                Clear filter
+                              </button>
+                            </div>
                           ) : (
                             <p className="px-4 py-4 text-xs text-slate-400">
                               No open pull requests.
@@ -2832,31 +2955,25 @@ export default function App() {
                     </section>
 
                     <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                      <div
-                        className={`px-4 py-2.5 flex items-center justify-between gap-3 ${
-                          workflowsExpanded ? 'border-b border-slate-800' : ''
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={toggleWorkflowsExpanded}
-                          aria-expanded={workflowsExpanded}
-                          className="flex-1 flex items-center gap-2 min-w-0 overflow-hidden text-left hover:text-slate-100 transition-colors"
-                        >
-                          {workflowsExpanded ? (
-                            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                          ) : (
-                            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                          )}
-                          <GitBranch className="w-4 h-4 text-slate-400 shrink-0" />
-                          <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
-                            GitHub Actions Workflows
-                          </h3>
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                            ({state.github.workflowRuns.length})
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-2 shrink-0">
+                      <GitActivitySectionHeader
+                        icon={<GitBranch className="w-4 h-4" />}
+                        title="GitHub Actions Workflows"
+                        totalCount={rawWorkflowRuns.length}
+                        filteredCount={filteredSortedWorkflowRuns.length}
+                        expanded={workflowsExpanded}
+                        onToggleExpanded={toggleWorkflowsExpanded}
+                        filterValue={workflowsFilter}
+                        onFilterChange={(value) => {
+                          setWorkflowsFilter(value);
+                          if (value.trim() && !workflowsExpanded) toggleWorkflowsExpanded();
+                        }}
+                        filterPlaceholder="Filter workflows..."
+                        sortDirection={workflowsSortDir}
+                        onToggleSortDirection={() =>
+                          setWorkflowsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                        }
+                        compactControls
+                        actions={
                           <button
                             type="button"
                             disabled={dispatchingCi}
@@ -2866,12 +2983,12 @@ export default function App() {
                             <Play className="w-3.5 h-3.5" />
                             <span>{dispatchingCi ? 'Running...' : 'Run CI'}</span>
                           </button>
-                        </div>
-                      </div>
+                        }
+                      />
                       {workflowsExpanded && (
                         <div className="divide-y divide-slate-800/80">
-                          {state.github.workflowRuns.length > 0 ? (
-                            state.github.workflowRuns.map((run) => (
+                          {filteredSortedWorkflowRuns.length > 0 ? (
+                            filteredSortedWorkflowRuns.map((run) => (
                               <a
                                 key={run.id}
                                 href={run.url}
@@ -2887,6 +3004,19 @@ export default function App() {
                                 </span>
                               </a>
                             ))
+                          ) : rawWorkflowRuns.length > 0 ? (
+                            <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                              <span>
+                                No workflows match &ldquo;{workflowsFilter.trim()}&rdquo;.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setWorkflowsFilter('')}
+                                className="text-blue-400 hover:text-blue-300 shrink-0"
+                              >
+                                Clear filter
+                              </button>
+                            </div>
                           ) : (
                             <p className="px-4 py-4 text-xs text-slate-400">
                               No workflow runs returned.

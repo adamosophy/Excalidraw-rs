@@ -2474,6 +2474,105 @@ async function readGitHubSnapshot(force = false): Promise<CachedGitHubState> {
   return ghSnapshotInFlight;
 }
 
+function parseEpochMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+interface RawGitHubRepoActivity {
+  id?: number | string;
+  before?: string;
+  after?: string;
+  ref?: string;
+  timestamp?: string;
+  activity_type?: string;
+  actor?: { login?: string };
+}
+
+interface RawGitHubRepoEvent {
+  id?: string;
+  type?: string;
+  actor?: { login?: string };
+  created_at?: string;
+  payload?: {
+    ref?: string;
+    head?: string;
+    before?: string;
+    size?: number;
+    commits?: Array<{ sha?: string; message?: string }>;
+  };
+}
+
+function buildSortedGitHubPushes(
+  rawActivities: RawGitHubRepoActivity[],
+  rawEvents: RawGitHubRepoEvent[],
+  commitByShortSha: Map<string, GitHubCommit>,
+  repoSlug: string,
+): GitHubPushEvent[] {
+  const fromActivities: GitHubPushEvent[] = rawActivities
+    .filter((act) => act.activity_type === 'push' || act.activity_type === 'force_push')
+    .map((act) => {
+      const ref = act.ref || 'refs/heads/main';
+      const branch = ref.replace(/^refs\/heads\//, '');
+      const headFull = act.after || '';
+      const headSha = headFull.slice(0, 7);
+      const beforeSha = (act.before || '').slice(0, 7);
+      const matchedCommit = commitByShortSha.get(headSha);
+      return {
+        id: String(act.id || headSha || act.timestamp || ''),
+        pusher: act.actor?.login || matchedCommit?.author || GITHUB_OWNER,
+        ref,
+        branch,
+        headSha,
+        beforeSha,
+        commitCount: 1,
+        message: matchedCommit?.message || `Push to ${branch}`,
+        timestamp: act.timestamp || matchedCommit?.date || new Date().toISOString(),
+        url: `https://github.com/${repoSlug}/commit/${headFull}`,
+      };
+    });
+
+  const fromEvents: GitHubPushEvent[] = rawEvents
+    .filter((ev) => ev.type === 'PushEvent')
+    .map((ev) => {
+      const ref = ev.payload?.ref || 'refs/heads/main';
+      const branch = ref.replace(/^refs\/heads\//, '');
+      const headFull = ev.payload?.head || '';
+      const headSha = headFull.slice(0, 7);
+      const beforeSha = (ev.payload?.before || '').slice(0, 7);
+      const payloadCommits = ev.payload?.commits || [];
+      const latestMsg =
+        payloadCommits[payloadCommits.length - 1]?.message?.split('\n')[0] ||
+        commitByShortSha.get(headSha)?.message ||
+        `Push to ${branch}`;
+      return {
+        id: String(ev.id || headSha || ev.created_at || ''),
+        pusher: ev.actor?.login || GITHUB_OWNER,
+        ref,
+        branch,
+        headSha,
+        beforeSha,
+        commitCount: ev.payload?.size ?? (payloadCommits.length || 1),
+        message: latestMsg,
+        timestamp: ev.created_at || new Date().toISOString(),
+        url: `https://github.com/${repoSlug}/commit/${headFull}`,
+      };
+    });
+
+  const localPushes = readLocalPushes();
+  const seenPushHeads = new Set<string>();
+  const mergedPushes: GitHubPushEvent[] = [];
+  for (const p of [...localPushes, ...fromActivities, ...fromEvents]) {
+    const dedupeKey = p.headSha || p.id;
+    if (!dedupeKey || seenPushHeads.has(dedupeKey)) continue;
+    seenPushHeads.add(dedupeKey);
+    mergedPushes.push(p);
+  }
+  mergedPushes.sort((a, b) => parseEpochMs(b.timestamp) - parseEpochMs(a.timestamp));
+  return mergedPushes.slice(0, 25);
+}
+
 async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
   const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
   const env = loadFactoryEnv();
@@ -2482,7 +2581,7 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
 
   if (!ghBin || !token) {
     try {
-      const [rawCommits, rawEvents, rawPrs, rawRunsObj, repoMeta] = await Promise.all([
+      const [rawCommits, rawActivities, rawEvents, rawPrs, rawRunsObj, repoMeta] = await Promise.all([
         fetchGitHubRestJson<
           Array<{
             sha?: string;
@@ -2491,21 +2590,14 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
             author?: { login?: string };
           }>
         >(`repos/${repoSlug}/commits?per_page=100`, token),
-        fetchGitHubRestJson<
-          Array<{
-            id?: string;
-            type?: string;
-            actor?: { login?: string };
-            created_at?: string;
-            payload?: {
-              ref?: string;
-              head?: string;
-              before?: string;
-              size?: number;
-              commits?: Array<{ sha?: string; message?: string }>;
-            };
-          }>
-        >(`repos/${repoSlug}/events?per_page=30`, token).catch(() => []),
+        fetchGitHubRestJson<RawGitHubRepoActivity[]>(
+          `repos/${repoSlug}/activity?per_page=30`,
+          token,
+        ).catch(() => []),
+        fetchGitHubRestJson<RawGitHubRepoEvent[]>(
+          `repos/${repoSlug}/events?per_page=100`,
+          token,
+        ).catch(() => []),
         fetchGitHubRestJson<
           Array<{
             number: number;
@@ -2534,62 +2626,43 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
         ).catch(() => ({}) as { private?: boolean; visibility?: string; has_pages?: boolean }),
       ]);
 
-      const commits: GitHubCommit[] = rawCommits.map((c) => ({
-        sha: (c.sha ?? '').slice(0, 7),
-        message: (c.commit?.message ?? '').split('\n')[0] || '',
-        author: c.author?.login || c.commit?.author?.name || 'unknown',
-        date: c.commit?.author?.date || '',
-        url: c.html_url || `https://github.com/${repoSlug}/commit/${c.sha ?? ''}`,
-      }));
+      const commits: GitHubCommit[] = rawCommits
+        .map((c) => ({
+          sha: (c.sha ?? '').slice(0, 7),
+          message: (c.commit?.message ?? '').split('\n')[0] || '',
+          author: c.author?.login || c.commit?.author?.name || 'unknown',
+          date: c.commit?.author?.date || '',
+          url: c.html_url || `https://github.com/${repoSlug}/commit/${c.sha ?? ''}`,
+        }))
+        .sort((a, b) => parseEpochMs(b.date) - parseEpochMs(a.date));
 
       const commitByShortSha = new Map<string, GitHubCommit>();
       for (const c of commits) commitByShortSha.set(c.sha, c);
 
-      const remotePushes: GitHubPushEvent[] = rawEvents
-        .filter((ev) => ev.type === 'PushEvent')
-        .map((ev) => {
-          const ref = ev.payload?.ref || 'refs/heads/main';
-          const branch = ref.replace(/^refs\/heads\//, '');
-          const headFull = ev.payload?.head || '';
-          const headSha = headFull.slice(0, 7);
-          const beforeSha = (ev.payload?.before || '').slice(0, 7);
-          const payloadCommits = ev.payload?.commits || [];
-          const latestMsg =
-            payloadCommits[payloadCommits.length - 1]?.message?.split('\n')[0] ||
-            commitByShortSha.get(headSha)?.message ||
-            `Push to ${branch}`;
-          return {
-            id: String(ev.id || headSha || ev.created_at || ''),
-            pusher: ev.actor?.login || GITHUB_OWNER,
-            ref,
-            branch,
-            headSha,
-            beforeSha,
-            commitCount: ev.payload?.size ?? (payloadCommits.length || 1),
-            message: latestMsg,
-            timestamp: ev.created_at || new Date().toISOString(),
-            url: `https://github.com/${repoSlug}/commit/${headFull}`,
-          };
-        });
+      const pushes = buildSortedGitHubPushes(rawActivities, rawEvents, commitByShortSha, repoSlug);
 
-      const pulls: GitHubPull[] = rawPrs.map((p) => ({
-        number: p.number,
-        title: p.title,
-        state: p.state,
-        author: p.user?.login || 'unknown',
-        updatedAt: p.updated_at,
-        url: p.html_url,
-      }));
+      const pulls: GitHubPull[] = rawPrs
+        .map((p) => ({
+          number: p.number,
+          title: p.title,
+          state: p.state,
+          author: p.user?.login || 'unknown',
+          updatedAt: p.updated_at,
+          url: p.html_url,
+        }))
+        .sort((a, b) => parseEpochMs(b.updatedAt) - parseEpochMs(a.updatedAt));
 
-      const workflowRuns: GitHubWorkflowRun[] = (rawRunsObj.workflow_runs || []).map((r) => ({
-        id: r.id,
-        name: r.name || r.display_title || 'Workflow',
-        status: r.status,
-        conclusion: r.conclusion ?? null,
-        branch: r.head_branch || 'main',
-        updatedAt: r.updated_at || '',
-        url: r.html_url,
-      }));
+      const workflowRuns: GitHubWorkflowRun[] = (rawRunsObj.workflow_runs || [])
+        .map((r) => ({
+          id: r.id,
+          name: r.name || r.display_title || 'Workflow',
+          status: r.status,
+          conclusion: r.conclusion ?? null,
+          branch: r.head_branch || 'main',
+          updatedAt: r.updated_at || '',
+          url: r.html_url,
+        }))
+        .sort((a, b) => parseEpochMs(b.updatedAt) - parseEpochMs(a.updatedAt));
 
       const pagesEnabled = Boolean(repoMeta.has_pages);
       const visibility = repoMeta.visibility || (repoMeta.private ? 'private' : 'public');
@@ -2608,7 +2681,7 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
       ghCache = {
         fetchedAt: Date.now(),
         commits,
-        pushes: remotePushes.slice(0, 15),
+        pushes,
         pulls,
         workflowRuns,
         pagesStatus,
@@ -2623,7 +2696,7 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
     return ghCache;
   }
   try {
-    const [commitsRes, eventsRes, prsRes, runsRes, repoMetaRes] = await Promise.all([
+    const [commitsRes, activityRes, eventsRes, prsRes, runsRes, repoMetaRes] = await Promise.all([
       execFileAsync(
         ghBin,
         ['api', `repos/${repoSlug}/commits?per_page=100`],
@@ -2631,7 +2704,12 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
       ),
       execFileAsync(
         ghBin,
-        ['api', `repos/${repoSlug}/events?per_page=30`],
+        ['api', `repos/${repoSlug}/activity?per_page=30`],
+        { env, timeout: 8000 },
+      ).catch(() => ({ stdout: '[]' })),
+      execFileAsync(
+        ghBin,
+        ['api', `repos/${repoSlug}/events?per_page=100`],
         { env, timeout: 8000 },
       ).catch(() => ({ stdout: '[]' })),
       execFileAsync(
@@ -2680,68 +2758,22 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
       };
       author?: { login?: string };
     }>;
-    const commits: GitHubCommit[] = rawCommits.map((c) => ({
-      sha: (c.sha ?? '').slice(0, 7),
-      message: (c.commit?.message ?? '').split('\n')[0] || '',
-      author: c.author?.login || c.commit?.author?.name || 'unknown',
-      date: c.commit?.author?.date || '',
-      url: c.html_url || `https://github.com/${repoSlug}/commit/${c.sha ?? ''}`,
-    }));
+    const commits: GitHubCommit[] = rawCommits
+      .map((c) => ({
+        sha: (c.sha ?? '').slice(0, 7),
+        message: (c.commit?.message ?? '').split('\n')[0] || '',
+        author: c.author?.login || c.commit?.author?.name || 'unknown',
+        date: c.commit?.author?.date || '',
+        url: c.html_url || `https://github.com/${repoSlug}/commit/${c.sha ?? ''}`,
+      }))
+      .sort((a, b) => parseEpochMs(b.date) - parseEpochMs(a.date));
 
     const commitByShortSha = new Map<string, GitHubCommit>();
     for (const c of commits) commitByShortSha.set(c.sha, c);
 
-    const rawEvents = JSON.parse(eventsRes.stdout || '[]') as Array<{
-      id?: string;
-      type?: string;
-      actor?: { login?: string };
-      created_at?: string;
-      payload?: {
-        ref?: string;
-        head?: string;
-        before?: string;
-        size?: number;
-        commits?: Array<{ sha?: string; message?: string }>;
-      };
-    }>;
-
-    const remotePushes: GitHubPushEvent[] = rawEvents
-      .filter((ev) => ev.type === 'PushEvent')
-      .map((ev) => {
-        const ref = ev.payload?.ref || 'refs/heads/main';
-        const branch = ref.replace(/^refs\/heads\//, '');
-        const headFull = ev.payload?.head || '';
-        const headSha = headFull.slice(0, 7);
-        const beforeSha = (ev.payload?.before || '').slice(0, 7);
-        const payloadCommits = ev.payload?.commits || [];
-        const latestMsg =
-          payloadCommits[payloadCommits.length - 1]?.message?.split('\n')[0] ||
-          commitByShortSha.get(headSha)?.message ||
-          `Push to ${branch}`;
-        return {
-          id: String(ev.id || headSha || ev.created_at || ''),
-          pusher: ev.actor?.login || GITHUB_OWNER,
-          ref,
-          branch,
-          headSha,
-          beforeSha,
-          commitCount: ev.payload?.size ?? (payloadCommits.length || 1),
-          message: latestMsg,
-          timestamp: ev.created_at || new Date().toISOString(),
-          url: `https://github.com/${repoSlug}/commit/${headFull}`,
-        };
-      });
-
-    const localPushes = readLocalPushes();
-    const seenPushHeads = new Set<string>();
-    const mergedPushes: GitHubPushEvent[] = [];
-    for (const p of [...localPushes, ...remotePushes]) {
-      const dedupeKey = p.headSha || p.id;
-      if (!dedupeKey || seenPushHeads.has(dedupeKey)) continue;
-      seenPushHeads.add(dedupeKey);
-      mergedPushes.push(p);
-    }
-    mergedPushes.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+    const rawActivities = JSON.parse(activityRes.stdout || '[]') as RawGitHubRepoActivity[];
+    const rawEvents = JSON.parse(eventsRes.stdout || '[]') as RawGitHubRepoEvent[];
+    const pushes = buildSortedGitHubPushes(rawActivities, rawEvents, commitByShortSha, repoSlug);
 
     const rawPrs = JSON.parse(prsRes.stdout || '[]') as Array<{
       number: number;
@@ -2751,14 +2783,16 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
       updatedAt: string;
       url: string;
     }>;
-    const pulls: GitHubPull[] = rawPrs.map((p) => ({
-      number: p.number,
-      title: p.title,
-      state: p.state,
-      author: p.author?.login || 'unknown',
-      updatedAt: p.updatedAt,
-      url: p.url,
-    }));
+    const pulls: GitHubPull[] = rawPrs
+      .map((p) => ({
+        number: p.number,
+        title: p.title,
+        state: p.state,
+        author: p.author?.login || 'unknown',
+        updatedAt: p.updatedAt,
+        url: p.url,
+      }))
+      .sort((a, b) => parseEpochMs(b.updatedAt) - parseEpochMs(a.updatedAt));
 
     const rawRuns = JSON.parse(runsRes.stdout || '[]') as Array<{
       databaseId: number;
@@ -2770,15 +2804,17 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
       updatedAt?: string;
       url: string;
     }>;
-    const workflowRuns: GitHubWorkflowRun[] = rawRuns.map((r) => ({
-      id: r.databaseId,
-      name: r.name || r.displayTitle || 'Workflow',
-      status: r.status,
-      conclusion: r.conclusion ?? null,
-      branch: r.headBranch || 'main',
-      updatedAt: r.updatedAt || '',
-      url: r.url,
-    }));
+    const workflowRuns: GitHubWorkflowRun[] = rawRuns
+      .map((r) => ({
+        id: r.databaseId,
+        name: r.name || r.displayTitle || 'Workflow',
+        status: r.status,
+        conclusion: r.conclusion ?? null,
+        branch: r.headBranch || 'main',
+        updatedAt: r.updatedAt || '',
+        url: r.url,
+      }))
+      .sort((a, b) => parseEpochMs(b.updatedAt) - parseEpochMs(a.updatedAt));
 
     const repoMeta = JSON.parse(repoMetaRes.stdout || '{}') as {
       private?: boolean;
@@ -2802,7 +2838,7 @@ async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
     ghCache = {
       fetchedAt: Date.now(),
       commits,
-      pushes: mergedPushes.slice(0, 15),
+      pushes,
       pulls,
       workflowRuns,
       pagesStatus,
