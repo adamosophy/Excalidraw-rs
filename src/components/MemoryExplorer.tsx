@@ -900,6 +900,8 @@ export function MemoryExplorer({
 
           {tab === 'activity' && (
             <div className="space-y-4">
+              {/* Top Row: Collapsible MCP Servers (left) + Recent Memory Operations (right) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
               {/* Collapsible MCP Servers Summary List */}
               <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
                 <button
@@ -1072,7 +1074,7 @@ export function MemoryExplorer({
                 </button>
 
                 {recentOpsExpanded && (
-                  <div className="divide-y divide-slate-800/70 border-t border-slate-800 max-h-52 overflow-y-auto">
+                  <div className="divide-y divide-slate-800/70 border-t border-slate-800 max-h-60 overflow-y-auto">
                     {(effectiveActivity?.events || []).map((ev) => (
                       <div
                         key={ev.id}
@@ -1105,6 +1107,7 @@ export function MemoryExplorer({
                   </div>
                 )}
               </div>
+              </div>
               {/* Dual-Memory Visual Insights: stays anchored in remaining viewport height */}
               {(() => {
                 const events = effectiveActivity?.events || [];
@@ -1118,9 +1121,27 @@ export function MemoryExplorer({
                 const maxDocCount = Math.max(1, ...docBars.map((b) => b[1]));
 
                 const edgeTotals = [
-                  { label: 'DEPENDS_ON', count: graph?.dependsOn.length ?? 0, color: 'bg-blue-500' },
-                  { label: 'GOVERNS', count: graph?.governs.length ?? 0, color: 'bg-emerald-500' },
-                  { label: 'MAPS_FROM', count: graph?.mapsFrom.length ?? 0, color: 'bg-amber-500' },
+                  {
+                    label: 'DEPENDS_ON',
+                    count: graph?.dependsOn.length ?? 0,
+                    color: 'bg-blue-500',
+                    labelClass: 'text-blue-300',
+                    valueClass: 'text-blue-200',
+                  },
+                  {
+                    label: 'GOVERNS',
+                    count: graph?.governs.length ?? 0,
+                    color: 'bg-emerald-500',
+                    labelClass: 'text-emerald-300',
+                    valueClass: 'text-emerald-200',
+                  },
+                  {
+                    label: 'MAPS_FROM',
+                    count: graph?.mapsFrom.length ?? 0,
+                    color: 'bg-amber-500',
+                    labelClass: 'text-amber-300',
+                    valueClass: 'text-amber-200',
+                  },
                 ];
                 const maxEdgeCount = Math.max(1, ...edgeTotals.map((e) => e.count));
 
@@ -1201,9 +1222,9 @@ export function MemoryExplorer({
                           <div className="space-y-1.5">
                             {edgeTotals.map((edge) => (
                               <div key={edge.label} className="space-y-0.5">
-                                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
-                                  <span>{edge.label}</span>
-                                  <span className="text-slate-200">{edge.count}</span>
+                                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                                  <span className={edge.labelClass}>{edge.label}</span>
+                                  <span className={`font-semibold ${edge.valueClass}`}>{edge.count}</span>
                                 </div>
                                 <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
                                   <div
@@ -1216,19 +1237,19 @@ export function MemoryExplorer({
                           </div>
                           {docBars.length > 0 && (
                             <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
-                              <div className="text-[10px] font-mono text-slate-500">
+                              <div className="text-[10px] font-mono text-emerald-300/80">
                                 Document Kinds Indexed
                               </div>
                               {docBars.slice(0, 5).map(([kind, count]) => (
                                 <div key={kind} className="flex items-center gap-2 text-[10px] font-mono">
-                                  <span className="w-20 text-slate-400 truncate">{kind}</span>
+                                  <span className="w-20 text-emerald-300 truncate">{kind}</span>
                                   <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
                                     <div
                                       className="h-full rounded-full bg-emerald-400/85"
                                       style={{ width: `${Math.round((count / maxDocCount) * 100)}%` }}
                                     />
                                   </div>
-                                  <span className="w-5 text-right text-slate-300 tabular-nums">{count}</span>
+                                  <span className="w-5 text-right text-emerald-200 font-semibold tabular-nums">{count}</span>
                                 </div>
                               ))}
                             </div>
@@ -1274,7 +1295,7 @@ export function MemoryExplorer({
                                   </div>
                                   {rsRepo.nodeLabels.slice(0, 5).map((nl) => (
                                     <div key={nl.label} className="flex items-center gap-2 text-[10px] font-mono">
-                                      <span className="w-20 text-slate-400 truncate">{nl.label}</span>
+                                      <span className="w-20 text-blue-300 truncate">{nl.label}</span>
                                       <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
                                         <div
                                           className="h-full rounded-full bg-blue-400/85"
@@ -1286,7 +1307,7 @@ export function MemoryExplorer({
                                           }}
                                         />
                                       </div>
-                                      <span className="w-8 text-right text-slate-300 tabular-nums">{nl.count}</span>
+                                      <span className="w-8 text-right text-blue-200 font-semibold tabular-nums">{nl.count}</span>
                                     </div>
                                   ))}
                                 </div>
@@ -1392,12 +1413,12 @@ export function MemoryExplorer({
                               );
                             })}
                           </div>
-                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-slate-800/70">
-                            <span className="inline-flex items-center gap-1.5">
+                          <div className="flex items-center justify-between text-[10px] font-mono pt-1 border-t border-slate-800/70">
+                            <span className="inline-flex items-center gap-1.5 text-emerald-300">
                               <span className="w-2 h-2 rounded-sm bg-emerald-500/80" />
                               Left bar: ADRs &amp; Upstream Specs
                             </span>
-                            <span className="inline-flex items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 text-blue-300">
                               <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
                               Right bar: Indexed Rust AST
                             </span>
@@ -1472,17 +1493,17 @@ export function MemoryExplorer({
                             Awaiting live MCP telemetry samples...
                           </div>
                         )}
-                        <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono text-slate-400">
+                        <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono">
                           <div className="flex items-center gap-3">
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1 text-emerald-300">
                               <span className="w-2 h-2 rounded-sm bg-emerald-400" />
                               ladybug-memory
                             </span>
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1 text-blue-300">
                               <span className="w-2 h-2 rounded-sm bg-blue-400" />
                               codebase-memory
                             </span>
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1 text-purple-300">
                               <span className="w-2 h-2 rounded-sm bg-purple-400" />
                               decision-model
                             </span>
@@ -1523,17 +1544,33 @@ export function MemoryExplorer({
                           )}
                           {controlOps > 0 && (
                             <div
-                              className="bg-slate-600 h-full"
+                              className="bg-amber-500 h-full"
                               style={{ width: `${(controlOps / totalMix) * 100}%` }}
                               title={`Handshake & Discovery: ${controlOps}`}
                             />
                           )}
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono tabular-nums text-slate-400">
-                          <div>Reads/Graph: <span className="text-slate-200">{readOps}</span></div>
-                          <div>Writes/Sync: <span className="text-slate-200">{writeOps}</span></div>
-                          <div>Decisions: <span className="text-slate-200">{decideOps}</span></div>
-                          <div>Discovery: <span className="text-slate-200">{controlOps}</span></div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono tabular-nums">
+                          <div className="inline-flex items-center gap-1.5 text-blue-300">
+                            <span className="w-2 h-2 rounded-sm bg-blue-500 shrink-0" />
+                            <span>Reads/Graph:</span>
+                            <span className="font-semibold text-blue-200">{readOps}</span>
+                          </div>
+                          <div className="inline-flex items-center gap-1.5 text-emerald-300">
+                            <span className="w-2 h-2 rounded-sm bg-emerald-500 shrink-0" />
+                            <span>Writes/Sync:</span>
+                            <span className="font-semibold text-emerald-200">{writeOps}</span>
+                          </div>
+                          <div className="inline-flex items-center gap-1.5 text-purple-300">
+                            <span className="w-2 h-2 rounded-sm bg-purple-500 shrink-0" />
+                            <span>Decisions:</span>
+                            <span className="font-semibold text-purple-200">{decideOps}</span>
+                          </div>
+                          <div className="inline-flex items-center gap-1.5 text-amber-300">
+                            <span className="w-2 h-2 rounded-sm bg-amber-500 shrink-0" />
+                            <span>Discovery:</span>
+                            <span className="font-semibold text-amber-200">{controlOps}</span>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1575,7 +1612,9 @@ export function MemoryExplorer({
                                 {hitPct !== null ? `${hitPct}%` : '—'}
                               </div>
                               <div className="text-[10px] font-mono text-slate-500 tabular-nums">
-                                {memOk} ok · {memErr} err
+                                <span className="text-emerald-300 font-semibold">{memOk} ok</span>
+                                {' · '}
+                                <span className="text-rose-300 font-semibold">{memErr} err</span>
                               </div>
                             </div>
                             <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
@@ -1602,11 +1641,15 @@ export function MemoryExplorer({
                             </div>
                           </div>
 
-                          <div className="space-y-2.5">
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
-                                <span>Retrieval Success vs Fallback Errors</span>
-                                <span>{memTotal} total lookups</span>
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                                <span>
+                                  <span className="text-emerald-300">Retrieval Success</span>
+                                  <span className="text-slate-500"> vs </span>
+                                  <span className="text-rose-300">Fallback Errors</span>
+                                </span>
+                                <span className="text-slate-400">{memTotal} total lookups</span>
                               </div>
                               <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
                                 {memOk > 0 && (
@@ -1622,12 +1665,28 @@ export function MemoryExplorer({
                                   />
                                 )}
                               </div>
+                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                                <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                                  <span className="w-2 h-2 rounded-sm bg-emerald-500 shrink-0" />
+                                  <span>Success:</span>
+                                  <span className="font-semibold text-emerald-200">{memOk}</span>
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 text-rose-300">
+                                  <span className="w-2 h-2 rounded-sm bg-rose-500 shrink-0" />
+                                  <span>Errors:</span>
+                                  <span className="font-semibold text-rose-200">{memErr}</span>
+                                </span>
+                              </div>
                             </div>
 
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
-                                <span>Local System-1 Triage Share vs Heavy Memory Queries</span>
-                                <span>{offloadPct}% offloaded</span>
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                                <span>
+                                  <span className="text-purple-300">Local System-1 Triage</span>
+                                  <span className="text-slate-500"> vs </span>
+                                  <span className="text-blue-300">Heavy Memory Queries</span>
+                                </span>
+                                <span className="text-purple-300 font-semibold">{offloadPct}% offloaded</span>
                               </div>
                               <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
                                 {decisionCalls > 0 && (
@@ -1638,10 +1697,26 @@ export function MemoryExplorer({
                                 )}
                                 {memTotal > 0 && (
                                   <div
-                                    className="h-full bg-blue-500/80"
+                                    className="h-full bg-blue-500"
                                     style={{ width: `${100 - offloadPct}%` }}
                                   />
                                 )}
+                              </div>
+                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                                <span className="inline-flex items-center gap-1.5 text-purple-300">
+                                  <span className="w-2 h-2 rounded-sm bg-purple-400 shrink-0" />
+                                  <span>Local Triage:</span>
+                                  <span className="font-semibold text-purple-200">
+                                    {decisionCalls} ({offloadPct}%)
+                                  </span>
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 text-blue-300">
+                                  <span className="w-2 h-2 rounded-sm bg-blue-500 shrink-0" />
+                                  <span>Memory Queries:</span>
+                                  <span className="font-semibold text-blue-200">
+                                    {memTotal} ({totalObserved > 0 ? 100 - offloadPct : 0}%)
+                                  </span>
+                                </span>
                               </div>
                             </div>
 

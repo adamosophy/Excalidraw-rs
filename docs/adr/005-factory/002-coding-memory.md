@@ -18,6 +18,7 @@ Autonomous OpenCode sessions running inside Archon need both structural reposito
 * Parameterize memory daemon database paths and pool bounds (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`, `LADYBUG_IDLE_UNLOAD_SEC`, `LADYBUG_MAX_OPEN_DBS`) so dormant canonical and overlay databases unload automatically via **LRU idle eviction** on constrained `2 GB` hosts.
 * Provide OpenCode v2.x+ with Streamable HTTP (`/mcp`) and SSE (`/sse`) operational memory tools backed by unpinned Python `mcp` SDK and `ladybug` (`RLock` single-writer safety + `INSTALL fts; LOAD fts;` pre-write ordering).
 * Ensure edits saved in **Specs & Log** mirror into the active repository checkout (`$FACTORY_RUNTIME_DIR/Excalidraw-rs`) and trigger immediate updates in both LadybugDB and `codebase-memory-mcp`, even across remote Gateway boundaries.
+* Present **Live MCP Activity** telemetry clearly for non-developer operators by placing **Recent Memory Operations** responsively beside **MCP Servers** (`lg:grid-cols-2`, stacking vertically on narrow screens) and matching the color of every cumulative bar segment directly onto its associated legend labels and numeric values.
 
 ## Considered Options
 
@@ -31,7 +32,7 @@ Chosen option: "Dual-layer unpinned MCP stack with parameterized environment pat
 ### Consequences
 
 * Good, because `specs` and `docs/session.md` edited in Mission Control's **Specs & Log** pane (`PUT /api/documents/file`) write atomically to the active host workspace and `$FACTORY_RUNTIME_DIR/Excalidraw-rs`, immediately calling LadybugDB `/sync` and `codebase-memory-mcp cli index_repository` (and forwarding to the remote Gateway when connected to `exosystems.net`).
-* Good, because **Project Memory & Architecture Explorer** (`src/components/MemoryExplorer.tsx`) renders live **Dual-Memory Footprint & Coverage** and **Live MCP Latency & Operation Mix** visualizations over both direct and remote-proxied telemetry.
+* Good, because **Project Memory & Architecture Explorer** (`src/components/MemoryExplorer.tsx`) renders **Recent Memory Operations** beside **MCP Servers** on desktop screens and enforces strict color parity between every cumulative progress bar segment and its corresponding label/value pairs across **Dual-Memory Footprint & Coverage**, **Per-Module Spec-to-Code Coverage**, **Live MCP Latency & Operation Mix**, and **Cross-Session Retrieval & Decision Offload**.
 * Neutral, because `LADYBUG_WATCH_INTERVAL_SEC` defaults to `5s` locally and `15s` on low-RAM remote hosts (`setup-exosystems-host.sh`) to reduce unnecessary disk polling.
 
 ### Confirmation
