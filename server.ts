@@ -4756,6 +4756,7 @@ async function startServer() {
       '/api/archon/models/refresh',
       '/api/rehydrate',
       '/api/tools/upgrade',
+      '/api/gateway/update',
       '/api/documents/file',
     ]);
 
@@ -4816,6 +4817,19 @@ async function startServer() {
         decisionOk,
         archonReady,
       });
+    });
+
+    app.post('/api/gateway/update', (_req, res) => {
+      if (IS_SYSTEMD_MANAGED && fs.existsSync('/etc/systemd/system/exofactory-update.service')) {
+        const child = spawn('systemctl', ['start', '--no-block', 'exofactory-update.service'], {
+          stdio: 'ignore',
+          detached: true,
+        });
+        child.unref();
+        res.status(202).json({ ok: true, queued: true, unit: 'exofactory-update.service' });
+        return;
+      }
+      res.status(202).json({ ok: true, queued: false, reason: 'systemd updater unit not active' });
     });
 
     app.post(
@@ -6086,6 +6100,23 @@ async function startServer() {
     }
     void triggerRehydrate(true, true);
     res.json({ ok: true, status: rehydrateStatus });
+  });
+
+  app.post('/api/gateway/update', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/gateway/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote gateway update failed' });
+      }
+      return;
+    }
+    res.status(400).json({ ok: false, error: 'Host self-update is only active in Gateway or Remote mode.' });
   });
 
   if (IS_GATEWAY_MODE || process.env.NODE_ENV === 'production') {
