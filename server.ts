@@ -1612,14 +1612,14 @@ async function fetchLiveFreeModelRegistry(force = false): Promise<Set<string>> {
       opencode?: {
         models?: Record<
           string,
-          { cost?: { input?: number; output?: number } }
+          { status?: string; cost?: { input?: number; output?: number } }
         >;
       };
     };
     const freeIds = new Set<string>();
     const opencodeModels = data.opencode?.models ?? {};
     for (const [id, meta] of Object.entries(opencodeModels)) {
-      if (meta?.cost?.input === 0 && meta?.cost?.output === 0) {
+      if (meta?.status !== 'deprecated' && meta?.cost?.input === 0 && meta?.cost?.output === 0) {
         freeIds.add(`opencode/${id}`);
       }
     }
@@ -4258,7 +4258,14 @@ async function fetchRemoteJson<T>(apiPath: string, init?: RequestInit): Promise<
     signal: init?.signal || AbortSignal.timeout(30_000),
   });
   const text = await res.text();
-  const data = (text ? JSON.parse(text) : {}) as T;
+  let data: T;
+  try {
+    data = (text ? JSON.parse(text) : {}) as T;
+  } catch {
+    throw new Error(
+      `Remote gateway returned HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''} (non-JSON response)`,
+    );
+  }
   return { status: res.status, data };
 }
 

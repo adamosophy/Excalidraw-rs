@@ -14,7 +14,7 @@ The Software Factory delegates structured issue/PR workflows to **Archon** execu
 
 * Eliminate version pins across all Mission Control facilitator tools so scheduled checks (6-hour cadence) or manual `--upgrade` runs resolve compatible upstream releases automatically with checksum verification (`SHA256SUMS` / `checksums.txt`), while allowing throttled sequential `--low-ram` updates on 2 GB hosts.
 * Parameterize runtime, cache, home, and seed directories (`FACTORY_RUNTIME_DIR`, `FACTORY_CACHE_DIR`, `FACTORY_HOME`, `APPLET_ROOT`, `FACTORY_REMOTE_ENV_FILE`) so identical scripts operate both locally and under `/opt/exofactory` systemd services on `exosystems.net`.
-* Restrict Archon `large` (`L`), `medium` (`M`), and `small` (`S`) tiers strictly to live-verified free OpenCode v2.x+ models (`cost.input === 0 && cost.output === 0`) and keep OpenCode's `provider.opencode.whitelist` formatted as unprefixed model IDs with clean service reload on change.
+* Restrict Archon `large` (`L`), `medium` (`M`), and `small` (`S`) tiers strictly to live-verified active free OpenCode v2.x+ models (`cost.input === 0 && cost.output === 0` and `status !== 'deprecated'`) and keep OpenCode's `provider.opencode.whitelist` formatted as unprefixed model IDs with clean service reload on change.
 * Preserve full-bleed **Archon Console** state across Factory tab switches, reloads, and remote Gateway proxying without duplicate navigation links or iframe fetch deadlocks.
 
 ## Considered Options
@@ -29,7 +29,7 @@ Chosen option: "Unpinned auto-upgrading stack with parameterized directories, th
 ### Consequences
 
 * Good, because `scripts/factory/rehydrate.sh` queries GitHub Releases, PyPI (`--upgrade`), and HuggingFace dynamically (`archon`, `opencode` v2.x+, `codebase-memory-mcp`, `ladybug`, `mcp`, `onnxruntime`, `tokenizers`, `numpy`, `gh`, `jq`, `uv`, `Julia-1-ONNX`), honors `--low-ram` / `FACTORY_LOW_RAM=1` sequential phase execution, records transitions in `docs/tool-inventory.json`/`docs/tool-inventory.md`, and signals daemon recycling (respecting `FACTORY_SYSTEMD_MANAGED=1` on systemd hosts).
-* Good, because `server.ts` resolves the live Archon checkout dynamically from `$FACTORY_CACHE_DIR/archon/current.json`, intersects `opencode models --standalone` with zero-cost entries from `models.dev/api.json`, writes unprefixed model IDs to `opencode.jsonc` (`syncOpenCodeWhitelist`), triggers `opencode service restart` when changed, and rejects non-free tier assignments on `/api/archon/config`.
+* Good, because `server.ts` resolves the live Archon checkout dynamically from `$FACTORY_CACHE_DIR/archon/current.json`, intersects `opencode models` with active non-deprecated zero-cost entries from `models.dev/api.json` (`status !== 'deprecated'`), writes unprefixed model IDs to `opencode.jsonc` (`syncOpenCodeWhitelist`), triggers `opencode service restart` when changed, and rejects non-free or deprecated tier assignments on `/api/archon/config`.
 * Good, because `rewriteArchonHtmlForNestedFrame` applies idempotently across both direct local Archon proxies and remote `exosystems.net` Gateway forwarding, while normalizing Better Auth non-JSON HTML fallbacks cleanly to `null`.
 * Neutral, because in AI Studio **Thin Standby Mode** (`hostMode === 'standby'`), Archon Console renders an informational status placeholder explaining remote configuration or manual rehydration rather than triggering unwanted multi-gigabyte downloads on startup.
 
