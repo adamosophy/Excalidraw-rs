@@ -33,6 +33,7 @@ import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
 import type {
   CrateBuildStatus,
+  GatewaySessionStatus,
   McpActivityEvent,
   MemoryHealth,
   MemoryLayerMode,
@@ -271,6 +272,11 @@ export default function App() {
   const archonRateRetryRef = useRef(0);
   const archonRetryTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [gatewaySession, setGatewaySession] = useState<GatewaySessionStatus | null>(null);
+  const [gatewayChecked, setGatewayChecked] = useState(false);
+  const [gatewayTokenInput, setGatewayTokenInput] = useState('');
+  const [gatewayUnlocking, setGatewayUnlocking] = useState(false);
+  const [gatewayUnlockError, setGatewayUnlockError] = useState<string | null>(null);
   const [githubSessionToken, setGithubSessionToken] = useState<string | null>(null);
   const githubSessionRef = useRef<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -570,11 +576,29 @@ export default function App() {
     setArchonRateLimited(false);
   };
 
+  const refreshGatewaySession = useCallback(async (): Promise<GatewaySessionStatus | null> => {
+    try {
+      const resp = await fetch('/api/auth/gateway-session', { cache: 'no-store' });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as GatewaySessionStatus;
+      setGatewaySession(data);
+      return data;
+    } catch {
+      return null;
+    } finally {
+      setGatewayChecked(true);
+    }
+  }, []);
+
   const loadState = useCallback(async (withMemory = false) => {
     try {
       const token = githubSessionRef.current;
       const headers = token ? { 'X-GitHub-Session': token } : undefined;
       const statePromise = fetch('/api/state', { headers }).then(async (r) => {
+        if (r.status === 401) {
+          void refreshGatewaySession();
+          throw new Error('Authentication required');
+        }
         if (!r.ok) throw new Error(`State HTTP ${r.status}`);
         return (await r.json()) as WorkspaceState;
       });
@@ -591,12 +615,22 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshGatewaySession]);
+
+  useEffect(() => {
+    void refreshGatewaySession();
+  }, [refreshGatewaySession]);
 
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
       const origin = event.origin || '';
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+      if (
+        origin !== window.location.origin &&
+        !origin.endsWith('.run.app') &&
+        !origin.endsWith('.exosystems.net') &&
+        !origin.includes('localhost') &&
+        !origin.includes('127.0.0.1')
+      ) {
         return;
       }
       const data = event.data as { type?: string; sessionToken?: string } | null;
@@ -604,12 +638,70 @@ export default function App() {
         githubSessionRef.current = data.sessionToken;
         setGithubSessionToken(data.sessionToken);
         setAuthNotice(null);
+        setGatewayUnlockError(null);
+        setGatewaySession((prev) =>
+          prev
+            ? {
+                ...prev,
+                authenticated: true,
+                authMethod: prev.authMethod || 'github_oauth',
+              }
+            : prev,
+        );
         void loadState(true);
       }
     };
     window.addEventListener('message', handleOAuthMessage);
     return () => window.removeEventListener('message', handleOAuthMessage);
   }, [loadState]);
+
+  const handleUnlockGateway = async (e?: { preventDefault: () => void }) => {
+    e?.preventDefault();
+    const trimmed = gatewayTokenInput.trim();
+    if (!trimmed) {
+      setGatewayUnlockError('Enter the Operator Access Token to continue.');
+      return;
+    }
+    setGatewayUnlocking(true);
+    setGatewayUnlockError(null);
+    try {
+      const resp = await fetch('/api/auth/gateway-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: trimmed }),
+      });
+      const payload = (await resp.json()) as { ok?: boolean; error?: string };
+      if (!resp.ok || !payload.ok) {
+        setGatewayUnlockError(payload.error || 'Access denied. Verify your Operator Access Token.');
+        return;
+      }
+      setGatewayTokenInput('');
+      await refreshGatewaySession();
+      setLoading(true);
+      await loadState(true);
+    } catch (err) {
+      setGatewayUnlockError(err instanceof Error ? err.message : 'Unable to reach ExoFactory host');
+    } finally {
+      setGatewayUnlocking(false);
+    }
+  };
+
+  const handleGatewayLogout = async () => {
+    const token = githubSessionRef.current;
+    githubSessionRef.current = null;
+    setGithubSessionToken(null);
+    try {
+      await fetch('/api/auth/gateway-logout', {
+        method: 'POST',
+        headers: token ? { 'X-GitHub-Session': token } : undefined,
+      });
+    } catch {
+      // ignore transport error
+    }
+    setState(null);
+    setMemoryHealth(null);
+    await refreshGatewaySession();
+  };
 
   const handleConnectGitHub = async () => {
     setAuthNotice(null);
@@ -640,6 +732,11 @@ export default function App() {
       });
     } catch {
       // ignore logout transport error
+    }
+    if (gatewaySession?.gatewayRequired && gatewaySession.authMethod === 'github_oauth') {
+      setState(null);
+      await refreshGatewaySession();
+      return;
     }
     void loadState(true);
   };
@@ -686,8 +783,13 @@ export default function App() {
     }
   }, [appSurface, activeTab, standaloneArchonTabOpen]);
 
+  const isGatewayLocked = Boolean(
+    gatewayChecked && gatewaySession?.gatewayRequired && !gatewaySession.authenticated,
+  );
+
   // Continuous live updates via SSE (/api/events); only poll when SSE is disconnected
   useEffect(() => {
+    if (!gatewayChecked || isGatewayLocked) return;
     void loadState(true);
     let source: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
@@ -728,7 +830,7 @@ export default function App() {
       source?.close();
       window.clearInterval(fallbackTimer);
     };
-  }, [loadState]);
+  }, [gatewayChecked, isGatewayLocked, loadState]);
 
   useEffect(() => {
     if (!state?.documents.length) return;
@@ -1124,6 +1226,65 @@ export default function App() {
       verified: 0,
     };
 
+  if (isGatewayLocked && gatewaySession) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-5 shadow-2xl">
+          <div className="flex flex-col items-center text-center space-y-2">
+            <img
+              src="/assets/aistudio/exofactory-banner.webp"
+              alt="ExoFactory — Project Overview | Mission Control"
+              className="w-56 h-auto block select-none mix-blend-screen"
+            />
+            <p className="text-xs text-slate-400">
+              Sign in to access ExoFactory &amp; Archon Console on this host.
+            </p>
+          </div>
+
+          {gatewaySession.oauthConfigured && (
+            <button
+              type="button"
+              onClick={() => void handleConnectGitHub()}
+              className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-sm font-medium text-[#e5e9f0] transition-colors"
+            >
+              <FolderGit2 className="w-4 h-4 text-blue-300" />
+              <span>Sign in with GitHub</span>
+            </button>
+          )}
+
+          {authNotice && (
+            <p className="text-xs text-amber-300 text-center">{authNotice}</p>
+          )}
+
+          <form onSubmit={(e) => void handleUnlockGateway(e)} className="space-y-3 pt-2 border-t border-slate-800/80">
+            <label htmlFor="exofactory-gateway-token" className="block text-xs font-medium text-slate-300">
+              Operator Access Token
+            </label>
+            <input
+              id="exofactory-gateway-token"
+              type="password"
+              autoComplete="current-password"
+              value={gatewayTokenInput}
+              onChange={(e) => setGatewayTokenInput(e.target.value)}
+              placeholder="Paste host access token"
+              className="w-full h-9 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+            />
+            {gatewayUnlockError && (
+              <p className="text-xs text-rose-400">{gatewayUnlockError}</p>
+            )}
+            <button
+              type="submit"
+              disabled={gatewayUnlocking}
+              className="w-full h-9 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-[#e5e9f0] transition-colors disabled:opacity-60"
+            >
+              {gatewayUnlocking ? 'Verifying...' : 'Unlock ExoFactory'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen h-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
       {/* Top-Level Workspace Switcher Outside the Factory */}
@@ -1200,6 +1361,17 @@ export default function App() {
               )}
             </span>
           )}
+          {gatewaySession?.gatewayRequired && gatewaySession.authenticated && (
+            <button
+              type="button"
+              onClick={() => void handleGatewayLogout()}
+              title="Lock session"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 text-slate-400 hover:text-rose-300 hover:border-slate-700 font-sans text-[11px] transition-colors"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1266,18 +1438,20 @@ export default function App() {
                       src="/assets/aistudio/exofactory-banner.webp"
                       alt="ExoFactory — Project Overview | Mission Control"
                       referrerPolicy="no-referrer"
-                      className="w-[clamp(140px,80%,280px)] h-auto block select-none mix-blend-screen"
+                      className="w-full max-w-[352px] h-auto block select-none mix-blend-screen"
                     />
 
                     <div className="space-y-1.5">
                       <select
                         id="exofactory-project-select"
                         aria-label="Active Factory Project"
-                        title={`${state?.activeProject?.repoSlug || 'adamosophy/Excalidraw-rs'} · ${
+                        title={`${state?.activeProject?.repoSlug || 'adamosophy/Excalidraw-rs'} · ${(
                           memoryHealth?.ladybug.volumeKey ||
                           state?.activeProject?.ladybugDb ||
-                          'canonical:excalidraw-rs'
-                        }`}
+                          'shared:excalidraw-rs'
+                        )
+                          .replace(/^canonical:/, 'shared:')
+                          .replace(/^overlay:/, 'personal:')}`}
                         disabled={switchingProject}
                         value={state?.activeProject?.id || 'excalidraw-rs'}
                         onChange={(e) => void handleSelectProject(e.target.value, state?.memoryLayer || 'canonical')}
@@ -1303,12 +1477,12 @@ export default function App() {
                       <div
                         className="grid grid-cols-2 p-0.5 rounded-md border border-slate-800/80 bg-slate-950/90 gap-0.5"
                         role="group"
-                        aria-label="Memory Layer"
+                        aria-label="Workspace Memory Scope"
                       >
                         <button
                           type="button"
                           disabled={switchingProject}
-                          title="Canonical shared repository memory"
+                          title="Shared project memory across contributors"
                           onClick={() =>
                             void handleSelectProject(state?.activeProject?.id || 'excalidraw-rs', 'canonical')
                           }
@@ -1318,12 +1492,12 @@ export default function App() {
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          Canonical
+                          Shared
                         </button>
                         <button
                           type="button"
                           disabled={switchingProject}
-                          title="Personal branch overlay memory"
+                          title="Your personal working workspace"
                           onClick={() =>
                             void handleSelectProject(state?.activeProject?.id || 'excalidraw-rs', 'overlay')
                           }
@@ -1333,7 +1507,7 @@ export default function App() {
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          Overlay
+                          Personal
                         </button>
                       </div>
 
@@ -1752,6 +1926,12 @@ export default function App() {
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400 tabular-nums">
+                        {state.hostMode === 'gateway' && (
+                          <>
+                            <span className="text-emerald-400">Direct Host</span>
+                            <span className="text-slate-700">·</span>
+                          </>
+                        )}
                         {state.hostMode === 'remote' && (
                           <>
                             <span className={state.remoteConnected ? 'text-emerald-400' : 'text-amber-400'}>
@@ -2007,20 +2187,24 @@ export default function App() {
                                   <span className="text-slate-400">ExoFactory Host</span>
                                   <span
                                     className={`font-mono ${
-                                      state.hostMode === 'remote'
-                                        ? state.remoteConnected
-                                          ? 'text-emerald-400'
-                                          : 'text-amber-400'
-                                        : state.hostMode === 'standby'
-                                          ? 'text-blue-300'
-                                          : 'text-slate-300'
+                                      state.hostMode === 'gateway'
+                                        ? 'text-emerald-400'
+                                        : state.hostMode === 'remote'
+                                          ? state.remoteConnected
+                                            ? 'text-emerald-400'
+                                            : 'text-amber-400'
+                                          : state.hostMode === 'standby'
+                                            ? 'text-blue-300'
+                                            : 'text-slate-300'
                                     }`}
                                   >
-                                    {state.hostMode === 'remote'
-                                      ? `Remote (${state.remoteHost || 'exosystems.net'})`
-                                      : state.hostMode === 'standby'
-                                        ? 'Thin Standby'
-                                        : 'Local Container'}
+                                    {state.hostMode === 'gateway'
+                                      ? 'Direct Host (exosystems.net)'
+                                      : state.hostMode === 'remote'
+                                        ? `Remote (${state.remoteHost || 'exosystems.net'})`
+                                        : state.hostMode === 'standby'
+                                          ? 'Thin Standby'
+                                          : 'Local Container'}
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between">
@@ -2028,8 +2212,8 @@ export default function App() {
                                   <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
                                     {state.github.authenticated
                                       ? 'Present'
-                                      : state.hostMode === 'remote'
-                                        ? 'Not set on remote host'
+                                      : state.hostMode === 'gateway' || state.hostMode === 'remote'
+                                        ? 'Not set on host'
                                         : 'Not set in container'}
                                   </span>
                                 </div>
@@ -2038,7 +2222,7 @@ export default function App() {
                                   <span className={`font-mono ${state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
                                     {state.github.opencodeKeyPresent
                                       ? 'Present'
-                                      : state.hostMode === 'remote'
+                                      : state.hostMode === 'gateway' || state.hostMode === 'remote'
                                         ? 'Optional (Free models active)'
                                         : 'Not set in container'}
                                   </span>
@@ -2048,8 +2232,8 @@ export default function App() {
                                   <span className={`font-mono ${state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
                                     {state.github.geminiKeyPresent
                                       ? 'Present'
-                                      : state.hostMode === 'remote'
-                                        ? 'Not set on remote host'
+                                      : state.hostMode === 'gateway' || state.hostMode === 'remote'
+                                        ? 'Not set on host'
                                         : 'Not set in container'}
                                   </span>
                                 </div>

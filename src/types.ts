@@ -432,6 +432,17 @@ export interface LadybugVolumesSummary {
   knownVolumes: string[];
 }
 
+export interface GatewaySessionStatus {
+  ok: boolean;
+  gatewayRequired: boolean;
+  authenticated: boolean;
+  authMethod: 'bearer' | 'cookie' | 'github_oauth' | null;
+  oauthConfigured: boolean;
+  appConfigured: boolean;
+  installUrl: string | null;
+  operatorAccess?: boolean;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;
@@ -455,7 +466,7 @@ export interface WorkspaceState {
   pagesStatus?: GitHubPagesStatus;
   activityHeatmap?: DailyActivityCell[];
   toolInventory?: ToolInventorySummary;
-  hostMode?: 'remote' | 'local' | 'standby';
+  hostMode?: 'gateway' | 'remote' | 'local' | 'standby';
   remoteHost?: string | null;
   remoteConnected?: boolean;
 }

@@ -83,7 +83,10 @@ function getServerMeta(
       ladybugStats?.idleUnloadSec && ladybugStats.idleUnloadSec > 0
         ? ` · auto-unload ${Math.round(ladybugStats.idleUnloadSec / 60)}m`
         : '';
-    const volNote = ladybugStats?.volumeKey ? `${ladybugStats.volumeKey} · ` : '';
+    const rawVol = ladybugStats?.volumeKey || '';
+    const volNote = rawVol
+      ? `${rawVol.startsWith('overlay:') ? 'Personal workspace' : 'Shared workspace'} · `
+      : '';
     return {
       role: 'Embedded property-graph and BM25 operational memory storing Rust crate dependencies, governing ADRs, session notes, and runtime guardrails.',
       transport: 'Streamable HTTP (/mcp) & SSE (/sse) on 127.0.0.1:3177',

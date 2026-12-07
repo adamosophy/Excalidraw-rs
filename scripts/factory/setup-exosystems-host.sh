@@ -22,6 +22,7 @@ PROXY_DIR="$BASE_DIR/proxy"
 ENV_DIR="/etc/exofactory"
 ENV_FILE="$ENV_DIR/env"
 REPO_URL="${EXCALIDRAW_RS_REPO_URL:-https://github.com/adamosophy/Excalidraw-rs.git}"
+UI_DIST_URL="${EXOFACTORY_DIST_URL:-https://github.com/adamosophy/Excalidraw-rs/releases/download/exofactory-dist/exofactory-dist.tar.gz}"
 GATEWAY_PORT="${FACTORY_GATEWAY_PORT:-3080}"
 ARCHON_PORT="${ARCHON_WEB_PORT:-3090}"
 SWAPFILE_SIZE_GB="${FACTORY_SWAPFILE_GB:-3}"
@@ -135,17 +136,48 @@ if [ -z "$EXISTING_WEBHOOK_SECRET" ]; then
   EXISTING_WEBHOOK_SECRET=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 fi
 
-python3 - "$ENV_FILE" "$EXISTING_TOKEN" "$EXISTING_WEBHOOK_SECRET" "$BASE_DIR" "$RUNTIME_DIR" "$CACHE_DIR" "$HOME_DIR" "$APP_DIR" "$GATEWAY_PORT" "$ARCHON_PORT" "$BASE_PREFIX" <<'PY'
+python3 - "$ENV_FILE" "$EXISTING_TOKEN" "$EXISTING_WEBHOOK_SECRET" "$BASE_DIR" "$RUNTIME_DIR" "$CACHE_DIR" "$HOME_DIR" "$APP_DIR" "$GATEWAY_PORT" "$ARCHON_PORT" "$BASE_PREFIX" "$FACTORY_DOMAIN" "$UI_DIST_URL" <<'PY'
 import os, pathlib, shlex, sys
 
 env_path = pathlib.Path(sys.argv[1])
-token, webhook_secret, base_dir, runtime_dir, cache_dir, home_dir, app_dir, gw_port, archon_port, base_prefix = sys.argv[2:12]
+token, webhook_secret, base_dir, runtime_dir, cache_dir, home_dir, app_dir, gw_port, archon_port, base_prefix, factory_domain, ui_dist_url = sys.argv[2:14]
+
+PRESERVE_KEYS = (
+    "GITHUB_PAT",
+    "OPENCODE_API_KEY",
+    "GEMINI_API_KEY",
+    "FACTORY_GIT_NAME",
+    "FACTORY_GIT_EMAIL",
+    "APP_URL",
+    "GITHUB_CLIENT_ID",
+    "GITHUB_CLIENT_SECRET",
+    "GITHUB_APP_SLUG",
+    "EXOFACTORY_DIST_URL",
+)
 
 preserved = {}
-for k in ("GITHUB_PAT", "OPENCODE_API_KEY", "GEMINI_API_KEY", "FACTORY_GIT_NAME", "FACTORY_GIT_EMAIL"):
+if env_path.exists():
+    for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        if k in PRESERVE_KEYS:
+            parsed = shlex.split(v)
+            val = parsed[0] if parsed else ""
+            if val:
+                preserved[k] = val
+
+for k in PRESERVE_KEYS:
     v = os.environ.get(k, "").strip()
     if v:
         preserved[k] = v
+
+if not preserved.get("APP_URL"):
+    preserved["APP_URL"] = f"https://{factory_domain}{base_prefix}"
+if not preserved.get("EXOFACTORY_DIST_URL"):
+    preserved["EXOFACTORY_DIST_URL"] = ui_dist_url
 
 lines = [
     f"FACTORY_GATEWAY_MODE=1",
@@ -204,6 +236,31 @@ if [ ! -d "$GATEWAY_DEPS_DIR/node_modules/express" ] || ! grep -qE '"express":\s
   (cd "$GATEWAY_DEPS_DIR" && /usr/local/bin/bun add express@latest --production >/dev/null)
 fi
 ln -sfn "$GATEWAY_DEPS_DIR/node_modules" "$APP_DIR/node_modules"
+
+sync_ui_dist() {
+  local dist_url="${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
+  local tmp_tar="/tmp/exofactory-dist.$$.tar.gz"
+  if curl -fsSL --retry 2 --max-time 60 "$dist_url" -o "$tmp_tar"; then
+    rm -rf "$APP_DIR/dist.next" "$APP_DIR/dist.prev"
+    mkdir -p "$APP_DIR/dist.next"
+    if tar -xzf "$tmp_tar" -C "$APP_DIR/dist.next" && [ -f "$APP_DIR/dist.next/index.html" ]; then
+      if [ -d "$APP_DIR/dist" ]; then
+        mv "$APP_DIR/dist" "$APP_DIR/dist.prev"
+      fi
+      mv "$APP_DIR/dist.next" "$APP_DIR/dist"
+      rm -rf "$APP_DIR/dist.prev"
+      echo "Synced static Web UI bundle into $APP_DIR/dist"
+    else
+      rm -rf "$APP_DIR/dist.next"
+      echo "Warning: Downloaded Web UI archive did not contain index.html; keeping existing dist." >&2
+    fi
+    rm -f "$tmp_tar"
+  else
+    rm -f "$tmp_tar"
+    echo "Warning: Web UI bundle not yet available at $dist_url (will sync on next deploy)." >&2
+  fi
+}
+sync_ui_dist
 
 echo "[5/7] Hydrating ExoFactory binaries, repos & models in --low-ram sequential mode..."
 set -a
@@ -359,6 +416,23 @@ if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ] || ! grep -qE '"expre
   (cd "\$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express@latest --production >/dev/null)
 fi
 ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
+
+DIST_URL="\${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
+TMP_TAR="/tmp/exofactory-dist.\$\$.tar.gz"
+if curl -fsSL --retry 2 --max-time 60 "\$DIST_URL" -o "\$TMP_TAR"; then
+  rm -rf "\$APP_DIR/dist.next" "\$APP_DIR/dist.prev"
+  mkdir -p "\$APP_DIR/dist.next"
+  if tar -xzf "\$TMP_TAR" -C "\$APP_DIR/dist.next" && [ -f "\$APP_DIR/dist.next/index.html" ]; then
+    if [ -d "\$APP_DIR/dist" ]; then
+      mv "\$APP_DIR/dist" "\$APP_DIR/dist.prev"
+    fi
+    mv "\$APP_DIR/dist.next" "\$APP_DIR/dist"
+    rm -rf "\$APP_DIR/dist.prev"
+  else
+    rm -rf "\$APP_DIR/dist.next"
+  fi
+fi
+rm -f "\$TMP_TAR"
 
 if [ -n "\$PREV_SHA" ] && [ "\$PREV_SHA" != "\$NEW_SHA" ] && git -C "\$APP_DIR" diff --name-only "\$PREV_SHA" "\$NEW_SHA" -- scripts/factory/ .env.example | grep -q .; then
   bash "\$APP_DIR/scripts/factory/rehydrate.sh" --low-ram

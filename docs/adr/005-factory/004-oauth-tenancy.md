@@ -30,18 +30,19 @@ Chosen option: "**Two-Layer Memory Tenancy (`Canonical Shared Repo Memory` + `Pe
 ### Architecture
 
 1. **Authentication & AOTA Repository Selection**
-   * Users sign in through a popup opening GitHub's authorization page directly (`/api/auth/github/url` -> `/api/auth/github/callback`).
+   * Users sign in through a popup opening GitHub's authorization page directly (`/api/auth/github/url` -> `/api/auth/github/callback`) or via Operator Gateway Token on the self-hosted domain (`POST /api/auth/gateway-session`).
+   * **Callback & Origin Resolution:** `resolveAppPublicOrigin(req)` supports `APP_URL` or trusted proxy headers (`Host`, `X-Forwarded-Proto`), allowing the same GitHub App to register up to 10 callback URLs—with `https://exofactory.exosystems.net/api/auth/github/callback` as the primary custom-domain callback alongside preview URLs.
    * **OAuth App mode** (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`): establishes verified GitHub user identity (`githubUserId`, `login`) and lists repositories the user can access (`All` or user-picked project list).
    * **GitHub App installation mode** (`GITHUB_APP_SLUG`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`): lets users install ExoFactory on `All repositories` or `Only select repositories` via GitHub's native installation flow and inspect/update repository grants dynamically.
-   * Private OAuth secrets and tokens remain strictly server-side (`process.env` and server memory session map keyed by opaque session tokens sent via `X-GitHub-Session` header, keeping `Authorization: Bearer` dedicated to `FACTORY_REMOTE_TOKEN` between Mission Control and the VPS gateway).
+   * Private OAuth secrets and tokens remain strictly server-side (`process.env`, server memory session map, and HMAC-signed `HttpOnly; Secure; SameSite=Lax` cookies on top-level custom domains or opaque `X-GitHub-Session` headers in iframe previews).
 
-2. **Two-Layer Memory Isolation**
-   * **Layer 1 — Canonical Shared Repo Memory (`repos/<github_repo_id>/canonical/`):**
+2. **Two-Layer Memory Isolation (UI: `Shared` vs `Personal`)**
+   * **Layer 1 — Shared Repository Memory (UI label: `Shared`, storage: `repos/<github_repo_id>/canonical/`):**
      * Keyed by GitHub's immutable numeric `repo_id` (falling back to normalized `owner/repo` bootstrap ID when offline/unconfigured).
      * Stores settled ADRs, module specs, author-attributed `docs/session.md` history, `crates` dependencies, verified lessons, and the structural `codebase-memory-mcp` index hydrated from committed repository state (`main`).
      * **Access Control:** Readable by any authenticated collaborator whom GitHub verifies holds `pull` (`read`) access to that `repo_id`; writable/promotable only via committed repository history or collaborators with verified `push`/`maintain`/`admin` GitHub permissions.
-   * **Layer 2 — Per-User Working Overlay (`tenants/<github_user_id>/repos/<github_repo_id>/branches/<branch_slug>/`):**
-     * Scoped by `(github_user_id, github_repo_id, branch_slug)` so active scratch hypotheses, unmerged branch refactor experiments, personal workflow choices, and private work stay isolated per user and branch until merged or explicitly promoted by an authorized maintainer.
+   * **Layer 2 — Personal Workspace Memory (UI label: `Personal`, storage: `tenants/<github_user_id>/repos/<github_repo_id>/branches/<branch_slug>/`):**
+     * Scoped by `(github_user_id, github_repo_id, branch_slug)` so active scratch hypotheses, unmerged branch refactor experiments, personal workflow choices, and private work stay isolated per user and branch until merged or explicitly shared by an authorized maintainer.
 
 3. **LRU Automatic Idle Unloading**
    * LadybugDB volume manager tracks active handles in an LRU cache capped by `LADYBUG_MAX_OPEN_DBS` (default `3` on low-RAM hosts) and reaps idle handles after `LADYBUG_IDLE_UNLOAD_SEC` (default `900` seconds on low-RAM hosts), closing the database connection, clearing buffers, running `gc.collect()`, and re-opening lazily on the next request.

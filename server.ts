@@ -16,6 +16,7 @@ import type {
   CrateSummary,
   DailyActivityCell,
   DecisionModelState,
+  GatewaySessionStatus,
   GitHubAuthStatus,
   GitHubAuthUser,
   GitHubCommit,
@@ -145,42 +146,163 @@ function sanitizeVolumeSegment(raw: string | undefined, fallback: string): strin
   return cleaned || fallback;
 }
 
+const GATEWAY_SESSION_COOKIE = 'exofactory_gw_session';
+const GITHUB_SESSION_COOKIE = 'exofactory_gh_session';
+const EPHEMERAL_COOKIE_SECRET = crypto.randomBytes(32).toString('hex');
+const gatewayLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
 function resolveAppPublicOrigin(req?: express.Request): string {
-  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (configured) {
+  const env = loadFactoryEnv();
+  const configuredRaw = (env.APP_URL || '').trim().replace(/\/+$/, '');
+  let configuredOrigin = '';
+  if (configuredRaw) {
     try {
-      const parsed = new URL(configured);
+      const parsed = new URL(configuredRaw);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.origin;
+        configuredOrigin = parsed.origin;
       }
     } catch {
       // ignore invalid APP_URL
     }
   }
   if (req) {
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-    if (host) return `${proto === 'https' ? 'https' : 'http'}://${host}`;
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim().toLowerCase();
+    if (rawHost) {
+      const hostnameOnly = rawHost.split(':')[0].toLowerCase();
+      const isLoopback = hostnameOnly === '127.0.0.1' || hostnameOnly === 'localhost' || hostnameOnly === '::1';
+      if (!isLoopback) {
+        const useHttps =
+          rawProto === 'https' ||
+          hostnameOnly.endsWith('.run.app') ||
+          hostnameOnly.endsWith('.exosystems.net') ||
+          configuredOrigin.startsWith('https://');
+        return `${useHttps ? 'https' : 'http'}://${rawHost}`;
+      }
+      if (!configuredOrigin) {
+        return `${rawProto === 'https' ? 'https' : 'http'}://${rawHost}`;
+      }
+    }
   }
+  if (configuredOrigin) return configuredOrigin;
   return `http://127.0.0.1:${PORT}`;
 }
 
-function isAllowedOpenerOrigin(origin: string): boolean {
+function isAllowedOpenerOrigin(origin: string, req?: express.Request): boolean {
   try {
     const parsed = new URL(origin);
     if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) return true;
+    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.exosystems.net')) return true;
     if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
       return true;
     }
+    const appOrigin = resolveAppPublicOrigin(req);
+    if (parsed.origin === appOrigin) return true;
   } catch {
     // invalid origin
   }
   return false;
 }
 
+function parseCookies(req?: express.Request): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!req) return out;
+  const raw = String(req.headers.cookie || '');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function getCookieSigningSecret(): Buffer {
+  const env = loadFactoryEnv();
+  const base = (env.FACTORY_REMOTE_TOKEN || env.GITHUB_CLIENT_SECRET || EPHEMERAL_COOKIE_SECRET).trim();
+  return crypto.createHash('sha256').update(`exofactory-cookie:${base}`).digest();
+}
+
+function signCookiePayload(payload: Record<string, unknown>): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getCookieSigningSecret()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySignedCookiePayload<T extends { exp?: number }>(rawValue?: string): T | null {
+  if (!rawValue || !rawValue.includes('.')) return null;
+  const [encoded, sig] = rawValue.split('.', 2);
+  if (!encoded || !sig) return null;
+  const expected = crypto.createHmac('sha256', getCookieSigningSecret()).update(encoded).digest('base64url');
+  const a = Buffer.from(sig, 'utf-8');
+  const b = Buffer.from(expected, 'utf-8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as T;
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isSecureCookieRequest(req: express.Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || '').split(',')[0].trim().toLowerCase();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const hostnameOnly = host.split(':')[0];
+  if (hostnameOnly === '127.0.0.1' || hostnameOnly === 'localhost' || hostnameOnly === '::1') {
+    return req.secure || proto === 'https';
+  }
+  return req.secure || proto === 'https' || resolveAppPublicOrigin(req).startsWith('https://');
+}
+
+function buildCookieHeader(name: string, value: string, maxAgeSec: number, secure: boolean): string {
+  const attrs = [
+    `${name}=${encodeURIComponent(value)}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    'Path=/',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`,
+  ];
+  if (secure) attrs.push('Secure');
+  return attrs.join('; ');
+}
+
+function appendSetCookie(res: express.Response, cookieLine: string): void {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) {
+    res.setHeader('Set-Cookie', [cookieLine]);
+  } else if (Array.isArray(prev)) {
+    res.setHeader('Set-Cookie', [...prev.map(String), cookieLine]);
+  } else {
+    res.setHeader('Set-Cookie', [String(prev), cookieLine]);
+  }
+}
+
+function isOperatorCookieValid(req?: express.Request): boolean {
+  if (!req) return false;
+  const cookies = parseCookies(req);
+  const parsed = verifySignedCookiePayload<{ t?: string; exp?: number }>(cookies[GATEWAY_SESSION_COOKIE]);
+  return Boolean(parsed && parsed.t === 'gw');
+}
+
 function getSessionFromReq(req?: express.Request): ServerAuthSession | null {
   if (!req) return null;
-  const rawToken = String(req.headers['x-github-session'] || '').trim();
+  let rawToken = String(req.headers['x-github-session'] || '').trim();
+  if (!rawToken) {
+    const cookies = parseCookies(req);
+    const parsed = verifySignedCookiePayload<{ t?: string; s?: string; exp?: number }>(cookies[GITHUB_SESSION_COOKIE]);
+    if (parsed && parsed.t === 'gh' && typeof parsed.s === 'string') {
+      rawToken = parsed.s.trim();
+    }
+  }
   if (!rawToken) return null;
   const session = authSessions.get(rawToken);
   if (!session) return null;
@@ -1703,6 +1825,7 @@ function copyRepoTreeSync(srcDir: string, dstDir: string): void {
 }
 
 function syncRepoFromApplet(): void {
+  if (IS_GATEWAY_MODE) return;
   if (!fs.existsSync(path.join(REPO_DIR, '.git'))) return;
   const srcRoot = path.resolve(import.meta.dirname);
   const dstRoot = path.resolve(REPO_DIR);
@@ -1747,8 +1870,9 @@ function syncRepoFromApplet(): void {
   }
 }
 
-function withGitAuthEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const token = (baseEnv.GITHUB_PAT || baseEnv.GH_TOKEN || baseEnv.GITHUB_TOKEN || '').trim();
+function withGitAuthEnv(baseEnv: NodeJS.ProcessEnv, req?: express.Request): NodeJS.ProcessEnv {
+  const sessionToken = req ? getSessionFromReq(req)?.githubAccessToken || '' : '';
+  const token = (baseEnv.GITHUB_PAT || baseEnv.GH_TOKEN || baseEnv.GITHUB_TOKEN || sessionToken || '').trim();
   const nextEnv: NodeJS.ProcessEnv = {
     ...baseEnv,
     GIT_TERMINAL_PROMPT: '0',
@@ -3435,11 +3559,13 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
     status: resolveCrateStatus(c.name, mainCiGreen),
   }));
   const crateStatusCounts = countCrateStatuses(crates.map((c) => c.status));
-  const hostMode: WorkspaceState['hostMode'] = REMOTE_CONFIG
-    ? 'remote'
-    : hasLocalRuntimeCached()
-      ? 'local'
-      : 'standby';
+  const hostMode: WorkspaceState['hostMode'] = IS_GATEWAY_MODE
+    ? 'gateway'
+    : REMOTE_CONFIG
+      ? 'remote'
+      : hasLocalRuntimeCached()
+        ? 'local'
+        : 'standby';
 
   const healingAction =
     monitorHealingAction ||
@@ -3557,6 +3683,8 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/gateway/health',
   '/api/state',
   '/api/events',
+  '/api/auth/gateway-session',
+  '/api/auth/gateway-logout',
   '/api/auth/github/config',
   '/api/auth/github/url',
   '/api/auth/github/callback',
@@ -4249,16 +4377,77 @@ async function startServer() {
       });
     }
 
+    const isPublicGatewayRequest = (req: express.Request): boolean => {
+      const p = req.path || '/';
+      if (p === '/api/gateway/health' && req.method === 'GET') return true;
+      if (p === '/api/github/webhook' && req.method === 'POST') return true;
+      if (p === '/api/auth/gateway-session' && (req.method === 'GET' || req.method === 'POST')) return true;
+      if (p === '/api/auth/gateway-logout' && req.method === 'POST') return true;
+      if (
+        req.method === 'GET' &&
+        (p === '/api/auth/github/config' ||
+          p === '/api/auth/github/url' ||
+          p === '/api/auth/github/callback' ||
+          p === '/api/auth/github/callback/')
+      ) {
+        return true;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+      if (p.startsWith('/api/') || p.startsWith('/archon-ui') || /^\/(console|login|legacy|workflows|settings)(\/|$)/.test(p)) {
+        return false;
+      }
+      const referer = String(req.headers.referer || '');
+      const fromArchonFrame = /\/(archon-ui|console|login|legacy|workflows|settings)(\/|$|\?)/.test(referer);
+      if (fromArchonFrame) return false;
+      const rel = p.replace(/^\/+/, '');
+      if (p === '/' || p === '/index.html' || p.startsWith('/assets/aistudio/') || p.startsWith('/favicon')) {
+        return true;
+      }
+      const distCandidate = path.resolve(import.meta.dirname, 'dist', rel);
+      const distBase = path.resolve(import.meta.dirname, 'dist') + path.sep;
+      if (distCandidate.startsWith(distBase) && fs.existsSync(distCandidate) && fs.statSync(distCandidate).isFile()) {
+        return true;
+      }
+      const publicCandidate = path.resolve(import.meta.dirname, 'public', rel);
+      const publicBase = path.resolve(import.meta.dirname, 'public') + path.sep;
+      return publicCandidate.startsWith(publicBase) && fs.existsSync(publicCandidate) && fs.statSync(publicCandidate).isFile();
+    };
+
+    const isSameOriginCsrfSafe = (req: express.Request): boolean => {
+      const method = req.method.toUpperCase();
+      if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+      const expectedOrigin = resolveAppPublicOrigin(req);
+      const originHeader = String(req.headers.origin || '').trim();
+      if (originHeader) return originHeader === expectedOrigin;
+      const refererHeader = String(req.headers.referer || '').trim();
+      if (refererHeader) {
+        try {
+          return new URL(refererHeader).origin === expectedOrigin;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const HOST_MUTATION_PATHS = new Set([
+      '/api/github/commit-draft',
+      '/api/github/commit',
+      '/api/github/push',
+      '/api/github/workflow-run',
+      '/api/archon/config',
+      '/api/archon/models/refresh',
+      '/api/rehydrate',
+      '/api/tools/upgrade',
+      '/api/documents/file',
+    ]);
+
     app.use((req, res, next) => {
       if (req.path === '/internal' || req.path.startsWith('/internal/')) {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
-      if (req.path === '/api/gateway/health' && req.method === 'GET') {
-        next();
-        return;
-      }
-      if (req.path === '/api/github/webhook' && req.method === 'POST') {
+      if (isPublicGatewayRequest(req)) {
         next();
         return;
       }
@@ -4270,10 +4459,28 @@ async function startServer() {
       const authHeader = String(req.headers.authorization || '');
       const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
       const presentedToken = bearerMatch?.[1]?.trim() || '';
-      if (!timingSafeTokenMatch(expectedToken, presentedToken)) {
+      const hasBearer = Boolean(presentedToken && timingSafeTokenMatch(expectedToken, presentedToken));
+      const hasOperatorCookie = !hasBearer && isOperatorCookieValid(req);
+      const ghSession = !hasBearer ? getSessionFromReq(req) : null;
+
+      if (!hasBearer && !hasOperatorCookie && !ghSession) {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
+
+      if ((hasOperatorCookie || ghSession) && !hasBearer && !isSameOriginCsrfSafe(req)) {
+        res.status(403).json({ error: 'Cross-origin state mutation rejected.' });
+        return;
+      }
+
+      if (!hasBearer && !hasOperatorCookie && ghSession && HOST_MUTATION_PATHS.has(req.path) && req.method !== 'GET') {
+        const activeProj = ghSession.projects.find((p) => p.id === ghSession.selectedProjectId) || ghSession.projects[0];
+        if (!activeProj || activeProj.canWriteCanonical === false) {
+          res.status(403).json({ error: 'Host write permission requires repository maintainer access or Operator Token.' });
+          return;
+        }
+      }
+
       next();
     });
 
@@ -4388,17 +4595,26 @@ async function startServer() {
       }
     }
 
+    const relAssetPath = reqPath.replace(/^\/+/, '');
+    const isFactoryLogoAsset = reqPath.startsWith('/assets/aistudio/');
+    const hasLocalDistAsset = fs.existsSync(path.resolve(import.meta.dirname, 'dist', relAssetPath));
+    const hasLocalPublicAsset = fs.existsSync(path.resolve(import.meta.dirname, 'public', relAssetPath));
+
     if (REMOTE_CONFIG) {
       if (
+        !isFactoryLogoAsset &&
         (reqPath.startsWith('/assets/') || reqPath.startsWith('/favicon')) &&
-        (fromArchonFrame || !fs.existsSync(path.resolve(import.meta.dirname, 'dist', reqPath.replace(/^\/+/, ''))))
+        (fromArchonFrame || (!hasLocalDistAsset && !hasLocalPublicAsset))
       ) {
         forwardRawToRemote(req, res, req.url, false);
         return;
       }
     } else if (
-      isArchonAssetPath(reqPath) ||
-      (fromArchonFrame && (reqPath.startsWith('/assets/') || reqPath.startsWith('/favicon')))
+      !isFactoryLogoAsset &&
+      !hasLocalDistAsset &&
+      !hasLocalPublicAsset &&
+      (isArchonAssetPath(reqPath) ||
+        (fromArchonFrame && (reqPath.startsWith('/assets/') || reqPath.startsWith('/favicon'))))
     ) {
       proxyToArchon(req, res, req.url);
       return;
@@ -4408,6 +4624,98 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/auth/gateway-session', (req, res) => {
+    const ghStatus = getGitHubAuthStatus(req);
+    if (!IS_GATEWAY_MODE) {
+      const payload: GatewaySessionStatus = {
+        ok: true,
+        gatewayRequired: false,
+        authenticated: true,
+        authMethod: 'bearer',
+        oauthConfigured: ghStatus.oauthConfigured,
+        appConfigured: ghStatus.appConfigured,
+        installUrl: ghStatus.installUrl,
+        operatorAccess: true,
+      };
+      res.json(payload);
+      return;
+    }
+    const expectedToken = (loadFactoryEnv().FACTORY_REMOTE_TOKEN || '').trim();
+    const authHeader = String(req.headers.authorization || '');
+    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    const hasBearer = Boolean(expectedToken && bearerMatch?.[1] && timingSafeTokenMatch(expectedToken, bearerMatch[1].trim()));
+    const hasOperatorCookie = isOperatorCookieValid(req);
+    const hasGhCookie = Boolean(getSessionFromReq(req));
+    const authMethod: GatewaySessionStatus['authMethod'] = hasBearer
+      ? 'bearer'
+      : hasOperatorCookie
+        ? 'cookie'
+        : hasGhCookie
+          ? 'github_oauth'
+          : null;
+    const payload: GatewaySessionStatus = {
+      ok: true,
+      gatewayRequired: true,
+      authenticated: Boolean(authMethod),
+      authMethod,
+      oauthConfigured: ghStatus.oauthConfigured,
+      appConfigured: ghStatus.appConfigured,
+      installUrl: ghStatus.installUrl,
+      operatorAccess: hasBearer || hasOperatorCookie,
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(payload);
+  });
+
+  app.post('/api/auth/gateway-session', (req, res) => {
+    if (!IS_GATEWAY_MODE) {
+      res.json({ ok: true, gatewayRequired: false, authenticated: true });
+      return;
+    }
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const attemptState = gatewayLoginAttempts.get(clientIp);
+    if (attemptState && attemptState.resetAt > now && attemptState.count >= 10) {
+      res.status(429).json({ ok: false, error: 'Too many authentication attempts. Try again in a few minutes.' });
+      return;
+    }
+
+    const expectedToken = (loadFactoryEnv().FACTORY_REMOTE_TOKEN || '').trim();
+    if (!expectedToken) {
+      res.status(503).json({ ok: false, error: 'Gateway access token is not configured on host.' });
+      return;
+    }
+    const bodyToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!timingSafeTokenMatch(expectedToken, bodyToken)) {
+      const nextCount = attemptState && attemptState.resetAt > now ? attemptState.count + 1 : 1;
+      gatewayLoginAttempts.set(clientIp, {
+        count: nextCount,
+        resetAt: attemptState && attemptState.resetAt > now ? attemptState.resetAt : now + 10 * 60_000,
+      });
+      res.status(401).json({ ok: false, error: 'Invalid Operator Access Token.' });
+      return;
+    }
+
+    gatewayLoginAttempts.delete(clientIp);
+    const cookieVal = signCookiePayload({ t: 'gw', exp: now + 12 * 60 * 60 * 1000 });
+    appendSetCookie(res, buildCookieHeader(GATEWAY_SESSION_COOKIE, cookieVal, 12 * 60 * 60, isSecureCookieRequest(req)));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, authenticated: true, authMethod: 'cookie' });
+  });
+
+  app.post('/api/auth/gateway-logout', (req, res) => {
+    const rawHeader = String(req.headers['x-github-session'] || '').trim();
+    if (rawHeader) authSessions.delete(rawHeader);
+    const cookies = parseCookies(req);
+    const parsedGh = verifySignedCookiePayload<{ t?: string; s?: string; exp?: number }>(cookies[GITHUB_SESSION_COOKIE]);
+    if (parsedGh?.s) authSessions.delete(parsedGh.s);
+    const secure = isSecureCookieRequest(req);
+    appendSetCookie(res, buildCookieHeader(GATEWAY_SESSION_COOKIE, '', 0, secure));
+    appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, '', 0, secure));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, mode: REMOTE_CONFIG ? 'remote' : IS_GATEWAY_MODE ? 'gateway' : 'client' });
@@ -4483,7 +4791,7 @@ async function startServer() {
     }
     const state = crypto.randomBytes(24).toString('hex');
     const rawOrigin = String(req.headers.origin || req.query.openerOrigin || '').trim();
-    const openerOrigin = isAllowedOpenerOrigin(rawOrigin) ? rawOrigin : resolveAppPublicOrigin(req);
+    const openerOrigin = isAllowedOpenerOrigin(rawOrigin, req) ? rawOrigin : resolveAppPublicOrigin(req);
     oauthPendingStates.set(state, { createdAt: now, openerOrigin });
 
     const redirectUri = `${resolveAppPublicOrigin(req)}/api/auth/github/callback`;
@@ -4656,7 +4964,17 @@ async function startServer() {
         createdAt: Date.now(),
       });
 
-      const safeOrigin = JSON.stringify(isAllowedOpenerOrigin(pending.openerOrigin) ? pending.openerOrigin : '*');
+      const ghCookieVal = signCookiePayload({
+        t: 'gh',
+        s: sessionToken,
+        exp: Date.now() + 12 * 60 * 60 * 1000,
+      });
+      appendSetCookie(
+        res,
+        buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, 12 * 60 * 60, isSecureCookieRequest(req)),
+      );
+
+      const safeOrigin = JSON.stringify(isAllowedOpenerOrigin(pending.openerOrigin, req) ? pending.openerOrigin : resolveAppPublicOrigin(req));
       const payload = JSON.stringify({ type: 'GITHUB_OAUTH_SUCCESS', sessionToken });
       res.setHeader('Cache-Control', 'no-store');
       res.send(`<!doctype html><html><body><script>
@@ -4681,6 +4999,10 @@ async function startServer() {
   app.post('/api/auth/github/logout', (req, res) => {
     const rawToken = String(req.headers['x-github-session'] || '').trim();
     if (rawToken) authSessions.delete(rawToken);
+    const cookies = parseCookies(req);
+    const parsedGh = verifySignedCookiePayload<{ t?: string; s?: string; exp?: number }>(cookies[GITHUB_SESSION_COOKIE]);
+    if (parsedGh?.s) authSessions.delete(parsedGh.s);
+    appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, '', 0, isSecureCookieRequest(req)));
     res.json({ ok: true });
   });
 
@@ -5180,7 +5502,7 @@ async function startServer() {
       return;
     }
 
-    const env = withGitAuthEnv(loadFactoryEnv());
+    const env = withGitAuthEnv(loadFactoryEnv(), req);
     try {
       syncRepoFromApplet();
       await execFileAsync(
@@ -5248,13 +5570,13 @@ async function startServer() {
     }
   });
 
-  app.post('/api/github/push', async (_req, res) => {
+  app.post('/api/github/push', async (req, res) => {
     const ready = await ensureLightweightRepoCheckout();
     if (!ready.ok) {
       res.status(503).json({ ok: false, error: ready.error || 'Repository clone is still initializing' });
       return;
     }
-    const env = withGitAuthEnv(loadFactoryEnv());
+    const env = withGitAuthEnv(loadFactoryEnv(), req);
     const ghBin = resolveBin(['/usr/local/bin/gh', '/usr/bin/gh']);
     const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
     try {
@@ -5328,7 +5650,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/github/workflow-run', async (_req, res) => {
+  app.post('/api/github/workflow-run', async (req, res) => {
     if (REMOTE_CONFIG) {
       try {
         const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/github/workflow-run', {
@@ -5344,16 +5666,16 @@ async function startServer() {
     const env = loadFactoryEnv();
     const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
     try {
-      if (ghBin) {
+      if (ghBin && (env.GITHUB_PAT || env.GH_TOKEN)) {
         await execFileAsync(
           ghBin,
           ['workflow', 'run', 'ci.yml', '--repo', repoSlug, '--ref', 'main'],
           { env, timeout: 12000 },
         );
       } else {
-        const token = env.GITHUB_PAT || env.GH_TOKEN || '';
+        const token = env.GITHUB_PAT || env.GH_TOKEN || getSessionFromReq(req)?.githubAccessToken || '';
         if (!token) {
-          res.status(401).json({ ok: false, error: 'GITHUB_PAT is required to dispatch GitHub Actions workflows.' });
+          res.status(401).json({ ok: false, error: 'GITHUB_PAT or GitHub sign-in is required to dispatch workflows.' });
           return;
         }
         const dispatchRes = await fetch(
@@ -5415,15 +5737,11 @@ async function startServer() {
     res.json({ ok: true, status: rehydrateStatus });
   });
 
-  if (IS_GATEWAY_MODE) {
-    app.use((req, res, next) => {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        next();
-        return;
-      }
-      res.status(404).json({ error: 'Gateway API endpoint not found' });
-    });
-  } else if (process.env.NODE_ENV === 'production') {
+  if (IS_GATEWAY_MODE || process.env.NODE_ENV === 'production') {
+    const publicAssetsDir = path.resolve(import.meta.dirname, 'public/assets/aistudio');
+    if (fs.existsSync(publicAssetsDir)) {
+      app.use('/assets/aistudio', express.static(publicAssetsDir, { maxAge: '1d' }));
+    }
     const distDir = path.resolve(import.meta.dirname, 'dist');
     app.use(express.static(distDir));
     app.use((req, res, next) => {
@@ -5431,7 +5749,21 @@ async function startServer() {
         next();
         return;
       }
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API endpoint not found' });
+        return;
+      }
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+        return;
+      }
+      res
+        .status(503)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(
+          '<!doctype html><html><body style="background:#020617;color:#e5e9f0;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center;max-width:420px;padding:24px"><img src="/assets/aistudio/exofactory-banner.webp" alt="ExoFactory" style="max-width:260px;height:auto;margin-bottom:16px"/><p style="font-size:14px;color:#94a3b8">Web UI bundle is syncing from GitHub Releases. Refresh in a moment.</p></div></body></html>',
+        );
     });
   } else {
     const { createServer: createViteServer } = await import('vite');

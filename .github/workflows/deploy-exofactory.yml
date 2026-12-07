@@ -11,6 +11,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   trigger-exofactory-update:
     name: trigger-exofactory-update
@@ -19,6 +22,40 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build static ExoFactory Web UI bundle
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -f dist/index.html
+          tar -czf /tmp/exofactory-dist.tar.gz -C dist .
+
+      - name: Publish static UI bundle to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh release view exofactory-dist >/dev/null 2>&1; then
+            gh release create exofactory-dist \
+              --target "$TARGET_SHA" \
+              --title "ExoFactory Web UI Bundle" \
+              --notes "Automated static UI bundle for self-hosted ExoFactory deployments." \
+              --latest=false
+          fi
+          gh release upload exofactory-dist /tmp/exofactory-dist.tar.gz --clobber
+
       - name: Trigger signed webhook on ExoFactory host
         env:
           EXOFACTORY_WEBHOOK_SECRET: ${{ secrets.EXOFACTORY_WEBHOOK_SECRET }}
