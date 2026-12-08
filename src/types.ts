@@ -406,12 +406,27 @@ export interface GitHubAuthUser {
 export interface GitHubAuthStatus {
   configured: boolean;
   oauthConfigured: boolean;
+  appOAuthConfigured: boolean;
+  deviceFlowConfigured: boolean;
+  installationTokenConfigured: boolean;
+  appWebhookConfigured: boolean;
   appConfigured: boolean;
   appSlug: string | null;
   callbackUrl: string;
   installUrl: string | null;
   authenticated: boolean;
   user: GitHubAuthUser | null;
+  installationId: string | null;
+  installationTokenPresent?: boolean;
+}
+
+export interface GitHubInstallationTokenStatus {
+  configured: boolean;
+  installationId: string | null;
+  hasToken: boolean;
+  token: string | null;
+  expiresAt: string | null;
+  expired: boolean;
 }
 
 export interface LadybugVolumeSlot {
@@ -438,8 +453,13 @@ export interface GatewaySessionStatus {
   authenticated: boolean;
   authMethod: 'bearer' | 'cookie' | 'github_oauth' | null;
   oauthConfigured: boolean;
+  appOAuthConfigured?: boolean;
+  deviceFlowConfigured?: boolean;
+  installationTokenConfigured?: boolean;
+  appWebhookConfigured?: boolean;
   appConfigured: boolean;
   installUrl: string | null;
+  installationId?: string | null;
   operatorAccess?: boolean;
 }
 

@@ -109,6 +109,9 @@ interface ServerAuthSession {
   token: string;
   user: GitHubAuthUser;
   githubAccessToken: string;
+  installationId?: string;
+  installationToken?: string;
+  installationTokenExpiresAt?: string | null;
   projects: ProjectMemoryProfile[];
   selectedProjectId: string;
   selectedLayer: MemoryLayerMode;
@@ -128,7 +131,20 @@ const BOOTSTRAP_PROJECT: ProjectMemoryProfile = {
   source: 'bootstrap',
 };
 
-const oauthPendingStates = new Map<string, { createdAt: number; openerOrigin: string }>();
+interface DeviceFlowState {
+  deviceCode: string;
+  intervalSec: number;
+  expiresAt: number;
+  openerOrigin: string;
+  clientId: string;
+  clientSecret: string;
+  mode: GitHubOAuthMode;
+  createdAt: number;
+  lastPollAt: number;
+}
+
+const oauthPendingStates = new Map<string, { createdAt: number; openerOrigin: string; mode: GitHubOAuthMode }>();
+const deviceFlowStates = new Map<string, DeviceFlowState>();
 const authSessions = new Map<string, ServerAuthSession>();
 let defaultSelection: { projectId: string; layer: MemoryLayerMode; branch: string } = {
   projectId: BOOTSTRAP_PROJECT.id,
@@ -313,25 +329,137 @@ function getSessionFromReq(req?: express.Request): ServerAuthSession | null {
   return session;
 }
 
+type GitHubOAuthMode = 'oauth' | 'app';
+
+function resolveGitHubOAuthCredentials(
+  env: NodeJS.ProcessEnv,
+  mode: GitHubOAuthMode = 'oauth',
+): { clientId: string; clientSecret: string } {
+  if (mode === 'app') {
+    return {
+      clientId: (env.GITHUB_APP_CLIENT_ID || env.GITHUB_CLIENT_ID || '').trim(),
+      clientSecret: (env.GITHUB_APP_CLIENT_SECRET || env.GITHUB_CLIENT_SECRET || '').trim(),
+    };
+  }
+  return {
+    clientId: (env.GITHUB_CLIENT_ID || env.GITHUB_APP_CLIENT_ID || '').trim(),
+    clientSecret: (env.GITHUB_CLIENT_SECRET || env.GITHUB_APP_CLIENT_SECRET || '').trim(),
+  };
+}
+
+function normalizeInstallationId(raw: unknown): string {
+  const value = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  return /^\d{1,20}$/.test(value) ? value : '';
+}
+
+function hasGitHubAppPrivateKeyConfig(env: NodeJS.ProcessEnv): boolean {
+  return Boolean((env.GITHUB_APP_PRIVATE_KEY_PATH || '').trim() || (env.GITHUB_APP_PRIVATE_KEY || '').trim());
+}
+
+function resolveGitHubAppPrivateKeyPem(env: NodeJS.ProcessEnv = loadFactoryEnv()): string {
+  const pathValue = (env.GITHUB_APP_PRIVATE_KEY_PATH || '').trim();
+  const inlineValue = (env.GITHUB_APP_PRIVATE_KEY || '').trim();
+  const isPem = inlineValue.includes('-----BEGIN');
+  const raw = pathValue || inlineValue;
+  if (!raw) return '';
+  if (!pathValue && isPem) return raw.replace(/\\n/g, '\n');
+
+  const resolved = path.isAbsolute(raw) ? raw : path.resolve(FACTORY_HOME, raw);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error('GitHub App private key file is not readable.');
+  }
+  if (!stat.isFile()) throw new Error('GitHub App private key path is not a file.');
+  if (stat.mode & 0o077) {
+    throw new Error('GitHub App private key file must be readable only by its owner (mode 0600).');
+  }
+  let pem: string;
+  try {
+    pem = fs.readFileSync(resolved, 'utf8');
+  } catch {
+    throw new Error('GitHub App private key file is not readable.');
+  }
+  if (!pem.includes('-----BEGIN')) throw new Error('GitHub App private key file does not contain a PEM key.');
+  return pem;
+}
+
+function createGitHubAppJwt(env: NodeJS.ProcessEnv = loadFactoryEnv()): string {
+  const issuer = (env.GITHUB_APP_ID || env.GITHUB_APP_CLIENT_ID || '').trim();
+  const pem = resolveGitHubAppPrivateKeyPem(env);
+  if (!issuer || !pem) throw new Error('GitHub App JWT issuer or private key is not configured.');
+  const now = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ iat: now - 60, exp: now + 9 * 60, iss: issuer }),
+  ).toString('base64url');
+  const signingInput = `${header}.${payload}`;
+  const signature = crypto.sign('RSA-SHA256', Buffer.from(signingInput), pem);
+  return `${signingInput}.${signature.toString('base64url')}`;
+}
+
+async function mintGitHubInstallationToken(
+  installationId: string,
+  env: NodeJS.ProcessEnv = loadFactoryEnv(),
+): Promise<{ token: string; expiresAt: string | null }> {
+  const jwt = createGitHubAppJwt(env);
+  const tokenRes = await fetch(
+    `https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${jwt}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'ExoFactory',
+        'X-GitHub-Api-Version': '2026-03-10',
+      },
+      body: '{}',
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!tokenRes.ok) throw new Error(`GitHub installation token request returned HTTP ${tokenRes.status}`);
+  const payload = (await tokenRes.json()) as { token?: string; expires_at?: string };
+  const token = (payload.token || '').trim();
+  if (!token) throw new Error('GitHub installation token response did not include a token.');
+  return { token, expiresAt: payload.expires_at || null };
+}
+
 function getGitHubAuthStatus(req?: express.Request): GitHubAuthStatus {
   const env = loadFactoryEnv();
   const clientId = (env.GITHUB_CLIENT_ID || '').trim();
   const clientSecret = (env.GITHUB_CLIENT_SECRET || '').trim();
+  const appOAuth = resolveGitHubOAuthCredentials(env, 'app');
   const appSlug = (env.GITHUB_APP_SLUG || '').trim();
   const oauthConfigured = Boolean(clientId && clientSecret);
+  const appOAuthConfigured = Boolean(appOAuth.clientId && appOAuth.clientSecret);
+  const deviceCreds = resolveGitHubOAuthCredentials(env);
+  const deviceFlowConfigured = Boolean(deviceCreds.clientId && deviceCreds.clientSecret);
+  const installationTokenConfigured = Boolean(
+    ((env.GITHUB_APP_ID || '').trim() || (env.GITHUB_APP_CLIENT_ID || '').trim()) &&
+      hasGitHubAppPrivateKeyConfig(env),
+  );
+  const appWebhookConfigured = Boolean((env.GITHUB_APP_WEBHOOK_SECRET || '').trim());
   const appConfigured = Boolean(appSlug);
   const callbackUrl = `${resolveAppPublicOrigin(req)}/api/auth/github/callback`;
   const installUrl = appSlug ? `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new` : null;
   const session = getSessionFromReq(req);
   return {
-    configured: oauthConfigured || appConfigured,
+    configured: oauthConfigured || appOAuthConfigured || appConfigured || installationTokenConfigured,
     oauthConfigured,
+    appOAuthConfigured,
+    deviceFlowConfigured,
+    installationTokenConfigured,
+    appWebhookConfigured,
     appConfigured,
     appSlug: appSlug || null,
     callbackUrl,
     installUrl,
     authenticated: Boolean(session),
     user: session?.user ?? null,
+    installationId: session?.installationId ?? null,
+    installationTokenPresent: Boolean(session?.installationToken),
   };
 }
 
@@ -1922,8 +2050,23 @@ function syncRepoFromApplet(): void {
 }
 
 function withGitAuthEnv(baseEnv: NodeJS.ProcessEnv, req?: express.Request): NodeJS.ProcessEnv {
-  const sessionToken = req ? getSessionFromReq(req)?.githubAccessToken || '' : '';
-  const token = (baseEnv.GITHUB_PAT || baseEnv.GH_TOKEN || baseEnv.GITHUB_TOKEN || sessionToken || '').trim();
+  const session = req ? getSessionFromReq(req) : null;
+  const storedInstallationToken = session?.installationToken || '';
+  const installationExpiresAt = session?.installationTokenExpiresAt || null;
+  const installationToken =
+    storedInstallationToken &&
+    (!installationExpiresAt || Date.parse(installationExpiresAt) > Date.now() + 60_000)
+      ? storedInstallationToken
+      : '';
+  const sessionToken = session?.githubAccessToken || '';
+  const token = (
+    baseEnv.GITHUB_PAT ||
+    baseEnv.GH_TOKEN ||
+    baseEnv.GITHUB_TOKEN ||
+    installationToken ||
+    sessionToken ||
+    ''
+  ).trim();
   const nextEnv: NodeJS.ProcessEnv = {
     ...baseEnv,
     GIT_TERMINAL_PROMPT: '0',
@@ -3987,6 +4130,9 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/auth/github/url',
   '/api/auth/github/callback',
   '/api/auth/github/callback/',
+  '/api/auth/github/device/start',
+  '/api/auth/github/device/poll',
+  '/api/auth/github/installation-token',
   '/api/auth/github/logout',
   '/api/projects/select',
   '/api/memory/health',
@@ -4701,6 +4847,12 @@ async function startServer() {
       if (p === '/api/auth/gateway-session' && (req.method === 'GET' || req.method === 'POST')) return true;
       if (p === '/api/auth/gateway-logout' && req.method === 'POST') return true;
       if (
+        req.method === 'POST' &&
+        (p === '/api/auth/github/device/start' || p === '/api/auth/github/device/poll')
+      ) {
+        return true;
+      }
+      if (
         req.method === 'GET' &&
         (p === '/api/auth/github/config' ||
           p === '/api/auth/github/url' ||
@@ -4836,8 +4988,11 @@ async function startServer() {
       '/api/github/webhook',
       express.raw({ type: 'application/json', limit: '2mb' }),
       (req, res) => {
-        const expectedSecret = (loadFactoryEnv().GITHUB_WEBHOOK_SECRET || '').trim();
-        if (!expectedSecret) {
+        const env = loadFactoryEnv();
+        const secrets = [env.GITHUB_WEBHOOK_SECRET, env.GITHUB_APP_WEBHOOK_SECRET]
+          .map((value) => (value || '').trim())
+          .filter(Boolean);
+        if (secrets.length === 0) {
           res.status(503).json({ error: 'GitHub webhook secret not configured (fail-closed).' });
           return;
         }
@@ -4846,21 +5001,53 @@ async function startServer() {
           res.status(401).json({ error: 'Invalid or missing webhook signature.' });
           return;
         }
-        const expectedSig = `sha256=${crypto.createHmac('sha256', expectedSecret).update(req.body).digest('hex')}`;
         const actualBuf = Buffer.from(sigHeader, 'utf-8');
-        const expectedBuf = Buffer.from(expectedSig, 'utf-8');
-        if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+        const signatureMatches = secrets.some((secret) => {
+          const expectedBuf = Buffer.from(
+            `sha256=${crypto.createHmac('sha256', secret).update(req.body as Buffer).digest('hex')}`,
+            'utf-8',
+          );
+          return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+        });
+        if (!signatureMatches) {
           res.status(401).json({ error: 'Webhook signature mismatch.' });
           return;
         }
-        let payload: { ref?: string } = {};
+        let payload: {
+          ref?: string;
+          action?: string;
+          installation?: { id?: number };
+          sender?: { id?: number };
+        } = {};
         try {
-          payload = JSON.parse(req.body.toString('utf-8')) as { ref?: string };
+          payload = JSON.parse(req.body.toString('utf-8')) as typeof payload;
         } catch {
           res.status(400).json({ error: 'Malformed JSON payload.' });
           return;
         }
         const event = String(req.headers['x-github-event'] || '');
+        if (event === 'installation') {
+          const installationId = normalizeInstallationId(payload.installation?.id);
+          const senderId = normalizeInstallationId(payload.sender?.id);
+          if (installationId && senderId) {
+            let updatedSessions = 0;
+            for (const session of authSessions.values()) {
+              if (String(session.user.id) !== senderId) continue;
+              updatedSessions += 1;
+              if (payload.action === 'deleted') {
+                delete session.installationId;
+                delete session.installationToken;
+                delete session.installationTokenExpiresAt;
+              } else {
+                session.installationId = installationId;
+                session.installationToken = '';
+                session.installationTokenExpiresAt = null;
+              }
+            }
+            res.status(200).json({ ok: true, event, installationId, updatedSessions });
+            return;
+          }
+        }
         if (event === 'ping') {
           res.status(200).json({ ok: true, pong: true });
           return;
@@ -4965,8 +5152,13 @@ async function startServer() {
         authenticated: true,
         authMethod: 'bearer',
         oauthConfigured: ghStatus.oauthConfigured,
+        appOAuthConfigured: ghStatus.appOAuthConfigured,
+        deviceFlowConfigured: ghStatus.deviceFlowConfigured,
+        installationTokenConfigured: ghStatus.installationTokenConfigured,
+        appWebhookConfigured: ghStatus.appWebhookConfigured,
         appConfigured: ghStatus.appConfigured,
         installUrl: ghStatus.installUrl,
+        installationId: ghStatus.installationId,
         operatorAccess: true,
       };
       res.json(payload);
@@ -4991,8 +5183,13 @@ async function startServer() {
       authenticated: Boolean(authMethod),
       authMethod,
       oauthConfigured: ghStatus.oauthConfigured,
+      appOAuthConfigured: ghStatus.appOAuthConfigured,
+      deviceFlowConfigured: ghStatus.deviceFlowConfigured,
+      installationTokenConfigured: ghStatus.installationTokenConfigured,
+      appWebhookConfigured: ghStatus.appWebhookConfigured,
       appConfigured: ghStatus.appConfigured,
       installUrl: ghStatus.installUrl,
+      installationId: ghStatus.installationId,
       operatorAccess: hasBearer || hasOperatorCookie,
     };
     res.setHeader('Cache-Control', 'no-store');
@@ -5111,8 +5308,12 @@ async function startServer() {
 
   app.get('/api/auth/github/url', (req, res) => {
     const env = loadFactoryEnv();
-    const clientId = (env.GITHUB_CLIENT_ID || '').trim();
-    if (!clientId) {
+    const rawMode = String(req.query.mode || '').trim().toLowerCase();
+    const appFlag = String(req.query.app || '').trim().toLowerCase();
+    const mode: GitHubOAuthMode =
+      rawMode === 'app' || appFlag === '1' || appFlag === 'true' ? 'app' : 'oauth';
+    const creds = resolveGitHubOAuthCredentials(env, mode);
+    if (!creds.clientId) {
       res.status(503).json({ error: 'GitHub OAuth Client ID is not configured on the server.' });
       return;
     }
@@ -5123,32 +5324,206 @@ async function startServer() {
     const state = crypto.randomBytes(24).toString('hex');
     const rawOrigin = String(req.headers.origin || req.query.openerOrigin || '').trim();
     const openerOrigin = isAllowedOpenerOrigin(rawOrigin, req) ? rawOrigin : resolveAppPublicOrigin(req);
-    oauthPendingStates.set(state, { createdAt: now, openerOrigin });
+    oauthPendingStates.set(state, { createdAt: now, openerOrigin, mode });
 
     const redirectUri = `${resolveAppPublicOrigin(req)}/api/auth/github/callback`;
     const params = new URLSearchParams({
-      client_id: clientId,
+      client_id: creds.clientId,
       redirect_uri: redirectUri,
-      scope: 'read:user user:email repo',
       state,
     });
-    res.json({ url: `https://github.com/login/oauth/authorize?${params.toString()}` });
+    if (mode === 'oauth') params.set('scope', 'read:user user:email repo');
+    res.json({ url: `https://github.com/login/oauth/authorize?${params.toString()}`, mode });
   });
+
+  interface GitHubSessionInput {
+    accessToken: string;
+    mode: GitHubOAuthMode;
+    requestedInstallationId: string;
+    openerOrigin: string;
+  }
+
+  async function createGitHubSession(
+    req: express.Request,
+    res: express.Response,
+    input: GitHubSessionInput,
+  ): Promise<{ token: string; user: GitHubAuthUser; installationId: string | null }> {
+    const env = loadFactoryEnv();
+    const ghHeaders = {
+      Authorization: `Bearer ${input.accessToken}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ExoFactory',
+    };
+    const [userRes, reposRes, instRes] = await Promise.all([
+      fetch('https://api.github.com/user', { headers: ghHeaders, signal: AbortSignal.timeout(8000) }),
+      fetch('https://api.github.com/user/repos?per_page=40&sort=updated', {
+        headers: ghHeaders,
+        signal: AbortSignal.timeout(8000),
+      }),
+      fetch('https://api.github.com/user/installations?per_page=20', {
+        headers: ghHeaders,
+        signal: AbortSignal.timeout(8000),
+      }),
+    ]);
+    if (!userRes.ok) throw new Error(`GitHub user fetch returned HTTP ${userRes.status}`);
+    const ghUser = (await userRes.json()) as {
+      id: number;
+      login: string;
+      name: string | null;
+      avatar_url: string;
+    };
+    const rawRepos = reposRes.ok
+      ? ((await reposRes.json()) as Array<{
+          id: number;
+          name: string;
+          full_name: string;
+          default_branch?: string;
+          permissions?: { push?: boolean; maintain?: boolean; admin?: boolean };
+        }>)
+      : [];
+    const instPayload = instRes.ok
+      ? ((await instRes.json()) as {
+          total_count?: number;
+          installations?: Array<{
+            id: number;
+            app_slug?: string;
+            repository_selection?: 'all' | 'selected';
+            html_url?: string;
+          }>;
+        })
+      : { total_count: 0, installations: [] };
+
+    const appSlug = (env.GITHUB_APP_SLUG || '').trim();
+    const matchedInst = (instPayload.installations || []).find((i) => !appSlug || i.app_slug === appSlug) || null;
+    const authMode: GitHubAuthUser['authMode'] =
+      input.mode === 'app' || matchedInst ? 'github_app' : 'oauth';
+    const installationId = input.requestedInstallationId || (matchedInst ? String(matchedInst.id) : '');
+    const projectsMap = new Map<string, ProjectMemoryProfile>();
+    projectsMap.set(BOOTSTRAP_PROJECT.id, { ...BOOTSTRAP_PROJECT });
+
+    if (matchedInst && matchedInst.repository_selection === 'selected') {
+      const instReposRes = await fetch(
+        `https://api.github.com/user/installations/${matchedInst.id}/repositories?per_page=40`,
+        { headers: ghHeaders, signal: AbortSignal.timeout(8000) },
+      ).catch(() => null);
+      const instReposData =
+        instReposRes && instReposRes.ok
+          ? ((await instReposRes.json()) as { repositories?: typeof rawRepos })
+          : { repositories: [] };
+      for (const r of instReposData.repositories || []) {
+        const slug = r.full_name.toLowerCase();
+        const id = `repo-${r.id}`;
+        projectsMap.set(id, {
+          id,
+          name: r.name,
+          repoSlug: r.full_name,
+          githubRepoId: String(r.id),
+          defaultBranch: r.default_branch || 'main',
+          ladybugDb: `repo-${r.id}/canonical.lbug`,
+          cbmDbPath: `${sanitizeVolumeSegment(slug, id)}.db`,
+          canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
+          source: 'github_app',
+        });
+      }
+    } else {
+      for (const r of rawRepos) {
+        if (r.full_name.toLowerCase() === BOOTSTRAP_PROJECT.repoSlug.toLowerCase()) {
+          projectsMap.set(BOOTSTRAP_PROJECT.id, {
+            ...BOOTSTRAP_PROJECT,
+            githubRepoId: String(r.id),
+            canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
+          });
+          continue;
+        }
+        const id = `repo-${r.id}`;
+        projectsMap.set(id, {
+          id,
+          name: r.name,
+          repoSlug: r.full_name,
+          githubRepoId: String(r.id),
+          defaultBranch: r.default_branch || 'main',
+          ladybugDb: `repo-${r.id}/canonical.lbug`,
+          cbmDbPath: `${sanitizeVolumeSegment(r.full_name, id)}.db`,
+          canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
+          source: matchedInst ? 'github_app' : 'oauth',
+        });
+      }
+    }
+
+    let installationToken = '';
+    let installationTokenExpiresAt: string | null = null;
+    const jwtConfigured = Boolean(
+      ((env.GITHUB_APP_ID || '').trim() || (env.GITHUB_APP_CLIENT_ID || '').trim()) &&
+        hasGitHubAppPrivateKeyConfig(env),
+    );
+    if (installationId && jwtConfigured) {
+      try {
+        const minted = await mintGitHubInstallationToken(installationId, env);
+        installationToken = minted.token;
+        installationTokenExpiresAt = minted.expiresAt;
+      } catch (err) {
+        console.error('GitHub installation token mint failed:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    const user: GitHubAuthUser = {
+      id: ghUser.id,
+      login: ghUser.login,
+      name: ghUser.name,
+      avatarUrl: ghUser.avatar_url,
+      authMode,
+      installationsCount: instPayload.total_count || 0,
+      repoGrantScope: matchedInst?.repository_selection || 'oauth',
+      manageReposUrl:
+        matchedInst?.html_url ||
+        (appSlug ? `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new` : null),
+    };
+    const sessionToken = crypto.randomBytes(32).toString('hex');
+    authSessions.set(sessionToken, {
+      token: sessionToken,
+      user,
+      githubAccessToken: input.accessToken,
+      installationId: installationId || undefined,
+      installationToken: installationToken || undefined,
+      installationTokenExpiresAt,
+      projects: Array.from(projectsMap.values()),
+      selectedProjectId: BOOTSTRAP_PROJECT.id,
+      selectedLayer: 'canonical',
+      selectedBranch: 'main',
+      createdAt: Date.now(),
+    });
+
+    const ghCookieVal = signCookiePayload({
+      t: 'gh',
+      s: sessionToken,
+      exp: Date.now() + 12 * 60 * 60 * 1000,
+    });
+    appendSetCookie(
+      res,
+      buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, 12 * 60 * 60, isSecureCookieRequest(req)),
+    );
+    return { token: sessionToken, user, installationId: installationId || null };
+  }
 
   const handleGitHubCallback = async (req: express.Request, res: express.Response): Promise<void> => {
     const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
     const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+    const installationIdFromQuery = normalizeInstallationId(req.query.installation_id);
     const pending = state ? oauthPendingStates.get(state) : undefined;
-    if (!code || !pending) {
+    const installCallback = !state && Boolean(code) && Boolean(installationIdFromQuery);
+    if (!code || (!pending && !installCallback)) {
       res.status(400).send('<html><body><p>Invalid or expired GitHub authorization state.</p></body></html>');
       return;
     }
-    oauthPendingStates.delete(state);
+    if (pending) oauthPendingStates.delete(state);
 
+    const rawOrigin = String(req.headers.origin || req.query.openerOrigin || '').trim();
+    const openerOrigin =
+      pending?.openerOrigin || (isAllowedOpenerOrigin(rawOrigin, req) ? rawOrigin : resolveAppPublicOrigin(req));
+    const mode: GitHubOAuthMode = pending?.mode === 'app' || installCallback ? 'app' : 'oauth';
     const env = loadFactoryEnv();
-    const clientId = (env.GITHUB_CLIENT_ID || '').trim();
-    const clientSecret = (env.GITHUB_CLIENT_SECRET || '').trim();
-    if (!clientId || !clientSecret) {
+    const creds = resolveGitHubOAuthCredentials(env, mode);
+    if (!creds.clientId || !creds.clientSecret) {
       res.status(503).send('<html><body><p>GitHub OAuth credentials missing on server.</p></body></html>');
       return;
     }
@@ -5161,8 +5536,8 @@ async function startServer() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          client_id: clientId,
-          client_secret: clientSecret,
+          client_id: creds.clientId,
+          client_secret: creds.clientSecret,
           code,
           redirect_uri: `${resolveAppPublicOrigin(req)}/api/auth/github/callback`,
         }),
@@ -5174,139 +5549,16 @@ async function startServer() {
         throw new Error(tokenPayload.error_description || 'Token exchange failed');
       }
 
-      const ghHeaders = {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'ExoFactory',
-      };
-      const [userRes, reposRes, instRes] = await Promise.all([
-        fetch('https://api.github.com/user', { headers: ghHeaders, signal: AbortSignal.timeout(8000) }),
-        fetch('https://api.github.com/user/repos?per_page=40&sort=updated', {
-          headers: ghHeaders,
-          signal: AbortSignal.timeout(8000),
-        }),
-        fetch('https://api.github.com/user/installations?per_page=20', {
-          headers: ghHeaders,
-          signal: AbortSignal.timeout(8000),
-        }),
-      ]);
-      if (!userRes.ok) throw new Error(`GitHub user fetch returned HTTP ${userRes.status}`);
-      const ghUser = (await userRes.json()) as {
-        id: number;
-        login: string;
-        name: string | null;
-        avatar_url: string;
-      };
-      const rawRepos = reposRes.ok
-        ? ((await reposRes.json()) as Array<{
-            id: number;
-            name: string;
-            full_name: string;
-            default_branch?: string;
-            permissions?: { push?: boolean; maintain?: boolean; admin?: boolean };
-          }>)
-        : [];
-      const instPayload = instRes.ok
-        ? ((await instRes.json()) as {
-            total_count?: number;
-            installations?: Array<{
-              id: number;
-              app_slug?: string;
-              repository_selection?: 'all' | 'selected';
-              html_url?: string;
-            }>;
-          })
-        : { total_count: 0, installations: [] };
-
-      const appSlug = (env.GITHUB_APP_SLUG || '').trim();
-      const matchedInst = (instPayload.installations || []).find((i) => !appSlug || i.app_slug === appSlug) || null;
-      const projectsMap = new Map<string, ProjectMemoryProfile>();
-      projectsMap.set(BOOTSTRAP_PROJECT.id, { ...BOOTSTRAP_PROJECT });
-
-      if (matchedInst && matchedInst.repository_selection === 'selected') {
-        const instReposRes = await fetch(
-          `https://api.github.com/user/installations/${matchedInst.id}/repositories?per_page=40`,
-          { headers: ghHeaders, signal: AbortSignal.timeout(8000) },
-        ).catch(() => null);
-        const instReposData =
-          instReposRes && instReposRes.ok
-            ? ((await instReposRes.json()) as { repositories?: typeof rawRepos })
-            : { repositories: [] };
-        for (const r of instReposData.repositories || []) {
-          const slug = r.full_name.toLowerCase();
-          const id = `repo-${r.id}`;
-          projectsMap.set(id, {
-            id,
-            name: r.name,
-            repoSlug: r.full_name,
-            githubRepoId: String(r.id),
-            defaultBranch: r.default_branch || 'main',
-            ladybugDb: `repo-${r.id}/canonical.lbug`,
-            cbmDbPath: `${sanitizeVolumeSegment(slug, id)}.db`,
-            canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
-            source: 'github_app',
-          });
-        }
-      } else {
-        for (const r of rawRepos) {
-          if (r.full_name.toLowerCase() === BOOTSTRAP_PROJECT.repoSlug.toLowerCase()) {
-            projectsMap.set(BOOTSTRAP_PROJECT.id, {
-              ...BOOTSTRAP_PROJECT,
-              githubRepoId: String(r.id),
-              canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
-            });
-            continue;
-          }
-          const id = `repo-${r.id}`;
-          projectsMap.set(id, {
-            id,
-            name: r.name,
-            repoSlug: r.full_name,
-            githubRepoId: String(r.id),
-            defaultBranch: r.default_branch || 'main',
-            ladybugDb: `repo-${r.id}/canonical.lbug`,
-            cbmDbPath: `${sanitizeVolumeSegment(r.full_name, id)}.db`,
-            canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
-            source: matchedInst ? 'github_app' : 'oauth',
-          });
-        }
-      }
-
-      const sessionToken = crypto.randomBytes(32).toString('hex');
-      authSessions.set(sessionToken, {
-        token: sessionToken,
-        user: {
-          id: ghUser.id,
-          login: ghUser.login,
-          name: ghUser.name,
-          avatarUrl: ghUser.avatar_url,
-          authMode: matchedInst ? 'github_app' : 'oauth',
-          installationsCount: instPayload.total_count || 0,
-          repoGrantScope: matchedInst?.repository_selection || 'oauth',
-          manageReposUrl:
-            matchedInst?.html_url ||
-            (appSlug ? `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new` : null),
-        },
-        githubAccessToken: accessToken,
-        projects: Array.from(projectsMap.values()),
-        selectedProjectId: BOOTSTRAP_PROJECT.id,
-        selectedLayer: 'canonical',
-        selectedBranch: 'main',
-        createdAt: Date.now(),
+      const session = await createGitHubSession(req, res, {
+        accessToken,
+        mode,
+        requestedInstallationId: installationIdFromQuery,
+        openerOrigin,
       });
-
-      const ghCookieVal = signCookiePayload({
-        t: 'gh',
-        s: sessionToken,
-        exp: Date.now() + 12 * 60 * 60 * 1000,
-      });
-      appendSetCookie(
-        res,
-        buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, 12 * 60 * 60, isSecureCookieRequest(req)),
+      const safeOrigin = JSON.stringify(
+        isAllowedOpenerOrigin(openerOrigin, req) ? openerOrigin : resolveAppPublicOrigin(req),
       );
-
-      const safeOrigin = JSON.stringify(isAllowedOpenerOrigin(pending.openerOrigin, req) ? pending.openerOrigin : resolveAppPublicOrigin(req));
-      const payload = JSON.stringify({ type: 'GITHUB_OAUTH_SUCCESS', sessionToken });
+      const payload = JSON.stringify({ type: 'GITHUB_OAUTH_SUCCESS', sessionToken: session.token });
       res.setHeader('Cache-Control', 'no-store');
       res.send(`<!doctype html><html><body><script>
         if (window.opener) {
@@ -5325,6 +5577,205 @@ async function startServer() {
 
   app.get(['/api/auth/github/callback', '/api/auth/github/callback/'], (req, res) => {
     void handleGitHubCallback(req, res);
+  });
+
+  app.post('/api/auth/github/device/start', async (req, res) => {
+    const env = loadFactoryEnv();
+    const creds = resolveGitHubOAuthCredentials(env, 'oauth');
+    if (!creds.clientId) {
+      res.status(503).json({ error: 'GitHub device flow client ID is not configured on the server.' });
+      return;
+    }
+    const now = Date.now();
+    for (const [key, flow] of deviceFlowStates.entries()) {
+      if (flow.expiresAt <= now || now - flow.createdAt > 30 * 60 * 1000) deviceFlowStates.delete(key);
+    }
+    const mode: GitHubOAuthMode = (env.GITHUB_CLIENT_ID || '').trim() ? 'oauth' : 'app';
+    const params = new URLSearchParams({ client_id: creds.clientId });
+    if (mode === 'oauth') params.set('scope', 'read:user user:email repo');
+    try {
+      const codeRes = await fetch('https://github.com/login/device/code', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': 'ExoFactory',
+        },
+        body: params.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const payload = (await codeRes.json()) as {
+        device_code?: string;
+        user_code?: string;
+        verification_uri?: string;
+        expires_in?: number;
+        interval?: number;
+        error?: string;
+        error_description?: string;
+      };
+      if (!codeRes.ok || payload.error || !payload.device_code || !payload.user_code) {
+        throw new Error(payload.error_description || payload.error || `GitHub device code HTTP ${codeRes.status}`);
+      }
+      const rawOrigin = String(req.headers.origin || req.query?.openerOrigin || '').trim();
+      const openerOrigin = isAllowedOpenerOrigin(rawOrigin, req) ? rawOrigin : resolveAppPublicOrigin(req);
+      const state = crypto.randomBytes(24).toString('hex');
+      const expiresIn = Number(payload.expires_in) || 900;
+      deviceFlowStates.set(state, {
+        deviceCode: payload.device_code,
+        intervalSec: Math.max(1, Number(payload.interval) || 5),
+        expiresAt: now + expiresIn * 1000,
+        openerOrigin,
+        clientId: creds.clientId,
+        clientSecret: creds.clientSecret,
+        mode,
+        createdAt: now,
+        lastPollAt: 0,
+      });
+      res.json({
+        state,
+        userCode: payload.user_code,
+        verificationUri: payload.verification_uri || 'https://github.com/login/device',
+        expiresIn,
+        interval: Math.max(1, Number(payload.interval) || 5),
+        mode,
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'GitHub device flow failed.' });
+    }
+  });
+
+  app.post('/api/auth/github/device/poll', async (req, res) => {
+    const body = (req.body ?? {}) as { state?: unknown; installation_id?: unknown };
+    const state = typeof body.state === 'string' ? body.state.trim() : '';
+    const flow = state ? deviceFlowStates.get(state) : undefined;
+    if (!flow) {
+      res.status(400).json({ error: 'Unknown or expired device authorization.' });
+      return;
+    }
+    if (flow.expiresAt <= Date.now()) {
+      deviceFlowStates.delete(state);
+      res.status(410).json({ status: 'expired_token', error: 'Device authorization expired. Start again.' });
+      return;
+    }
+    const waitMs = flow.intervalSec * 1000 - (Date.now() - flow.lastPollAt);
+    if (flow.lastPollAt && waitMs > 0) {
+      res.json({ status: 'authorization_pending', interval: Math.ceil(waitMs / 1000) });
+      return;
+    }
+    flow.lastPollAt = Date.now();
+    const params = new URLSearchParams({
+      client_id: flow.clientId,
+      device_code: flow.deviceCode,
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+    });
+    if (flow.clientSecret) params.set('client_secret', flow.clientSecret);
+    try {
+      const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': 'ExoFactory',
+        },
+        body: params.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const payload = (await tokenRes.json()) as {
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      const error = (payload.error || '').trim();
+      if (error === 'authorization_pending') {
+        res.json({ status: 'authorization_pending', interval: flow.intervalSec });
+        return;
+      }
+      if (error === 'slow_down') {
+        flow.intervalSec += 5;
+        res.json({ status: 'slow_down', interval: flow.intervalSec });
+        return;
+      }
+      if (error === 'expired_token' || error === 'access_denied') {
+        deviceFlowStates.delete(state);
+        res.status(error === 'access_denied' ? 403 : 410).json({
+          status: error,
+          error: payload.error_description || error,
+        });
+        return;
+      }
+      const accessToken = (payload.access_token || '').trim();
+      if (!accessToken) throw new Error(payload.error_description || error || 'GitHub device token exchange failed.');
+      deviceFlowStates.delete(state);
+      const session = await createGitHubSession(req, res, {
+        accessToken,
+        mode: flow.mode,
+        requestedInstallationId: normalizeInstallationId(body.installation_id),
+        openerOrigin: flow.openerOrigin,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        status: 'success',
+        sessionToken: session.token,
+        installationId: session.installationId,
+        user: { id: session.user.id, login: session.user.login, authMode: session.user.authMode },
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'GitHub device token exchange failed.' });
+    }
+  });
+
+  app.get('/api/auth/github/installation-token', (req, res) => {
+    const session = getSessionFromReq(req);
+    if (!session) {
+      res.status(401).json({ error: 'GitHub sign-in is required.' });
+      return;
+    }
+    const env = loadFactoryEnv();
+    const configured = Boolean(
+      ((env.GITHUB_APP_ID || '').trim() || (env.GITHUB_APP_CLIENT_ID || '').trim()) &&
+        hasGitHubAppPrivateKeyConfig(env),
+    );
+    const expiresAt = session.installationTokenExpiresAt || null;
+    const valid = Boolean(
+      session.installationToken && (!expiresAt || Date.parse(expiresAt) > Date.now() + 60_000),
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured,
+      installationId: session.installationId || null,
+      hasToken: valid,
+      token: valid ? session.installationToken : null,
+      expiresAt: valid ? expiresAt : null,
+      expired: Boolean(session.installationToken && !valid),
+    });
+  });
+
+  app.post('/api/auth/github/installation-token', async (req, res) => {
+    const session = getSessionFromReq(req);
+    if (!session) {
+      res.status(401).json({ error: 'GitHub sign-in is required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { installationId?: unknown };
+    const installationId =
+      normalizeInstallationId(body.installationId) ||
+      normalizeInstallationId(req.query?.installationId) ||
+      session.installationId ||
+      '';
+    if (!installationId) {
+      res.status(400).json({ error: 'No GitHub App installation ID is associated with this session.' });
+      return;
+    }
+    try {
+      const minted = await mintGitHubInstallationToken(installationId);
+      session.installationId = installationId;
+      session.installationToken = minted.token;
+      session.installationTokenExpiresAt = minted.expiresAt;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ installationId, token: minted.token, expiresAt: minted.expiresAt });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Installation token minting failed.' });
+    }
   });
 
   app.post('/api/auth/github/logout', (req, res) => {
