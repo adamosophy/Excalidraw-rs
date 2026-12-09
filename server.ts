@@ -1941,6 +1941,7 @@ function listRepoDocuments(): RepoDocItem[] {
 
 const REPO_SYNC_FILES = [
   '.env.example',
+  '.env.exosystems.example',
   '.gitignore',
   '.ignore',
   'AGENTS.md',
@@ -1955,6 +1956,8 @@ const REPO_SYNC_FILES = [
   'metadata.json',
   'package.json',
   'public/assets/aistudio/exofactory-banner.webp',
+  'public/assets/aistudio/exofactory-icon.png',
+  'public/assets/aistudio/exofactory-icon.svg',
   'server.ts',
   'tsconfig.json',
   'vite.config.ts',
@@ -4310,7 +4313,7 @@ function proxyToArchon(req: express.Request, res: express.Response, targetPath: 
   }
 }
 
-type SseClient = { res: express.Response; id: number };
+type SseClient = { res: express.Response; id: number; req: express.Request };
 let sseSeq = 0;
 const sseClients = new Set<SseClient>();
 let lastRemoteSnapshot: { state: WorkspaceState; memoryHealth?: MemoryHealth } | null = null;
@@ -4330,6 +4333,21 @@ function decorateRemoteState(state: WorkspaceState, req?: express.Request): Work
     hostMode: 'remote',
     remoteHost: REMOTE_CONFIG.host,
     remoteConnected: remoteSseConnected,
+  };
+}
+
+function projectWorkspaceStateForReq(state: WorkspaceState, req?: express.Request): WorkspaceState {
+  if (REMOTE_CONFIG) return decorateRemoteState(state, req);
+  if (!req) return state;
+  const volCtx = resolveActiveVolumeContext(req);
+  const githubAuth = getGitHubAuthStatus(req);
+  return {
+    ...state,
+    activeProject: volCtx.activeProject,
+    projects: volCtx.projects,
+    memoryLayer: volCtx.layer,
+    activeBranch: volCtx.branch,
+    githubAuth,
   };
 }
 
@@ -4505,15 +4523,17 @@ function startRemoteSseRelay(): void {
                   memoryHealth?: MemoryHealth;
                 };
                 if (parsed.state) {
-                  const snapshot = {
-                    state: decorateRemoteState(parsed.state),
+                  lastRemoteSnapshot = {
+                    state: parsed.state,
                     memoryHealth: parsed.memoryHealth,
                   };
-                  lastRemoteSnapshot = snapshot;
-                  const payload = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
                   for (const client of sseClients) {
                     if (!client.res.writableEnded) {
-                      client.res.write(payload);
+                      const clientSnapshot = {
+                        state: projectWorkspaceStateForReq(parsed.state, client.req),
+                        memoryHealth: parsed.memoryHealth,
+                      };
+                      client.res.write(`event: snapshot\ndata: ${JSON.stringify(clientSnapshot)}\n\n`);
                     }
                   }
                 }
@@ -4612,10 +4632,10 @@ async function broadcastLiveSnapshot(): Promise<void> {
         buildWorkspaceState(false),
         readMemoryHealthPayload(),
       ]);
-      const payload = `event: snapshot\ndata: ${JSON.stringify({ state, memoryHealth })}\n\n`;
       for (const client of sseClients) {
         if (!client.res.writableEnded) {
-          client.res.write(payload);
+          const clientState = projectWorkspaceStateForReq(state, client.req);
+          client.res.write(`event: snapshot\ndata: ${JSON.stringify({ state: clientState, memoryHealth })}\n\n`);
         }
       }
     } catch {
@@ -5193,6 +5213,7 @@ async function startServer() {
       installUrl: ghStatus.installUrl,
       installationId: ghStatus.installationId,
       operatorAccess: hasBearer || hasOperatorCookie,
+      user: ghStatus.user,
     };
     res.setHeader('Cache-Control', 'no-store');
     res.json(payload);
@@ -5259,12 +5280,16 @@ async function startServer() {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const client: SseClient = { id: ++sseSeq, res };
+    const client: SseClient = { id: ++sseSeq, res, req };
     sseClients.add(client);
 
     if (REMOTE_CONFIG) {
       if (lastRemoteSnapshot) {
-        res.write(`event: snapshot\ndata: ${JSON.stringify(lastRemoteSnapshot)}\n\n`);
+        const snapshot = {
+          state: projectWorkspaceStateForReq(lastRemoteSnapshot.state, req),
+          memoryHealth: lastRemoteSnapshot.memoryHealth,
+        };
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
       } else {
         void Promise.all([
           fetchRemoteJson<WorkspaceState>('/api/state'),
@@ -5272,18 +5297,21 @@ async function startServer() {
         ])
           .then(([st, mh]) => {
             if (!res.writableEnded && st.status < 400) {
-              const snapshot = {
-                state: decorateRemoteState(st.data),
+              lastRemoteSnapshot = {
+                state: st.data,
                 memoryHealth: mh.status < 400 ? mh.data : undefined,
               };
-              lastRemoteSnapshot = snapshot;
+              const snapshot = {
+                state: projectWorkspaceStateForReq(st.data, req),
+                memoryHealth: lastRemoteSnapshot.memoryHealth,
+              };
               res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
             }
           })
           .catch(() => undefined);
       }
     } else {
-      void Promise.all([buildWorkspaceState(false), readMemoryHealthPayload()])
+      void Promise.all([buildWorkspaceState(false, req), readMemoryHealthPayload(req)])
         .then(([state, memoryHealth]) => {
           if (!res.writableEnded) {
             res.write(`event: snapshot\ndata: ${JSON.stringify({ state, memoryHealth })}\n\n`);
@@ -5335,6 +5363,13 @@ async function startServer() {
       state,
     });
     if (mode === 'oauth') params.set('scope', 'read:user user:email repo');
+    const switchAccount = String(req.query.switchAccount || '').trim();
+    const rawLoginHint = String(req.query.loginHint || '').trim();
+    if (switchAccount === '1' || switchAccount === 'true') {
+      params.set('prompt', 'select_account');
+    } else if (/^[a-zA-Z0-9-]{1,39}$/.test(rawLoginHint)) {
+      params.set('login', rawLoginHint);
+    }
     res.json({ url: `https://github.com/login/oauth/authorize?${params.toString()}`, mode });
   });
 
@@ -5396,14 +5431,47 @@ async function startServer() {
       : { total_count: 0, installations: [] };
 
     const appSlug = (env.GITHUB_APP_SLUG || '').trim();
-    const matchedInst = (instPayload.installations || []).find((i) => !appSlug || i.app_slug === appSlug) || null;
+    const jwtConfigured = Boolean(
+      ((env.GITHUB_APP_ID || '').trim() || (env.GITHUB_APP_CLIENT_ID || '').trim()) &&
+        hasGitHubAppPrivateKeyConfig(env),
+    );
+    type MatchedInst = {
+      id: number;
+      app_slug?: string;
+      repository_selection?: 'all' | 'selected';
+      html_url?: string;
+    };
+    let matchedInst: MatchedInst | null =
+      (instPayload.installations || []).find((i) => !appSlug || i.app_slug === appSlug) || null;
+    if (!matchedInst && jwtConfigured && ghUser.login) {
+      try {
+        const appJwt = createGitHubAppJwt(env);
+        const userInstRes = await fetch(
+          `https://api.github.com/users/${encodeURIComponent(ghUser.login)}/installation`,
+          {
+            headers: {
+              Authorization: `Bearer ${appJwt}`,
+              Accept: 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+              'User-Agent': 'ExoFactory',
+            },
+            signal: AbortSignal.timeout(5000),
+          },
+        );
+        if (userInstRes.ok) {
+          matchedInst = (await userInstRes.json()) as MatchedInst;
+        }
+      } catch {
+        // User has not installed the GitHub App or App lookup timed out
+      }
+    }
     const authMode: GitHubAuthUser['authMode'] =
       input.mode === 'app' || matchedInst ? 'github_app' : 'oauth';
     const installationId = input.requestedInstallationId || (matchedInst ? String(matchedInst.id) : '');
     const projectsMap = new Map<string, ProjectMemoryProfile>();
     projectsMap.set(BOOTSTRAP_PROJECT.id, { ...BOOTSTRAP_PROJECT });
 
-    if (matchedInst && matchedInst.repository_selection === 'selected') {
+    if (matchedInst && matchedInst.repository_selection === 'selected' && input.mode === 'app') {
       const instReposRes = await fetch(
         `https://api.github.com/user/installations/${matchedInst.id}/repositories?per_page=40`,
         { headers: ghHeaders, signal: AbortSignal.timeout(8000) },
@@ -5454,10 +5522,6 @@ async function startServer() {
 
     let installationToken = '';
     let installationTokenExpiresAt: string | null = null;
-    const jwtConfigured = Boolean(
-      ((env.GITHUB_APP_ID || '').trim() || (env.GITHUB_APP_CLIENT_ID || '').trim()) &&
-        hasGitHubAppPrivateKeyConfig(env),
-    );
     if (installationId && jwtConfigured) {
       try {
         const minted = await mintGitHubInstallationToken(installationId, env);
@@ -5474,10 +5538,11 @@ async function startServer() {
       name: ghUser.name,
       avatarUrl: ghUser.avatar_url,
       authMode,
-      installationsCount: instPayload.total_count || 0,
+      installationsCount: instPayload.total_count || (matchedInst ? 1 : 0),
       repoGrantScope: matchedInst?.repository_selection || 'oauth',
       manageReposUrl:
         matchedInst?.html_url ||
+        (installationId ? `https://github.com/settings/installations/${encodeURIComponent(installationId)}` : null) ||
         (appSlug ? `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new` : null),
     };
     const sessionToken = crypto.randomBytes(32).toString('hex');

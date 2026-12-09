@@ -44,6 +44,7 @@ Chosen option: "Single-engine `server.ts` operating as an authenticated remote G
 * Good, because `POST /api/github/webhook` verifies `X-Hub-Signature-256` against raw request bytes with `crypto.timingSafeEqual` (fail-closed `503` when `GITHUB_WEBHOOK_SECRET` is unset), ignores non-`main` refs, and starts `exofactory-update.service` non-blocking outside the gateway cgroup so `exofactory-gateway.service` can safely restart itself.
 * Good, because `rehydrate.sh --low-ram` runs Phases 1 and 2 sequentially with throttled concurrency (`UV_CONCURRENT_DOWNLOADS=2`, `BUN_CONFIG_MAX_HTTP_REQUESTS=4`, `RANGE_WORKERS=4`) so hydration never OOMs a 2 GB host.
 * Neutral, because **Overview**, **Self-Healing & Environment**, and **Archon Console** surface a compact `hostMode` indicator (`Remote`, `Thin Standby`, `Local Runtime`, or direct self-hosted `Gateway`) while keeping client secrets exclusively server-side (`FACTORY_REMOTE_TOKEN` never uses `VITE_`).
+* Good, because `.env.example` declares only the interactive AI Studio variables (`GITHUB_PAT`, `OPENCODE_API_KEY`, `GEMINI_API_KEY`, `FACTORY_REMOTE_URL`, `FACTORY_REMOTE_TOKEN`), while VPS gateway and WASM deployment variables reside in `.env.exosystems.example`, and the browser tab uses the **ExoFactory** title and logo icon with a top-right signed-in user avatar/profile menu and Gear-triggered **Settings** modal housing repository configuration and persistent user preferences.
 
 ### Confirmation
 
@@ -56,4 +57,4 @@ Chosen option: "Single-engine `server.ts` operating as an authenticated remote G
   * `005-factory/002-coding-memory.md`
   * `005-factory/003-decision-model.md`
   * `005-factory/004-oauth-tenancy.md`
-* Related files: `server.ts`, `src/App.tsx`, `src/components/GitActivitySectionHeader.tsx`, `src/types.ts`, `.github/workflows/deploy-exofactory.yml`, `scripts/factory/setup-exosystems-host.sh`, `scripts/factory/rehydrate.sh`, `scripts/factory/record_tool_inventory.py`, `docs/tool-inventory.md`, `.env.example`
+* Related files: `server.ts`, `src/App.tsx`, `src/components/GitActivitySectionHeader.tsx`, `src/types.ts`, `.github/workflows/deploy-exofactory.yml`, `scripts/factory/setup-exosystems-host.sh`, `scripts/factory/rehydrate.sh`, `scripts/factory/record_tool_inventory.py`, `docs/tool-inventory.md`, `.env.example`, `.env.exosystems.example`, `index.html`

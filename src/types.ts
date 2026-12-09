@@ -461,6 +461,7 @@ export interface GatewaySessionStatus {
   installUrl: string | null;
   installationId?: string | null;
   operatorAccess?: boolean;
+  user?: GitHubAuthUser | null;
 }
 
 export interface WorkspaceState {

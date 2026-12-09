@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  Settings,
   Terminal,
   Upload,
   User,
@@ -143,6 +144,9 @@ const GITHUB_PUSHES_EXPANDED_KEY = 'mc.github.pushesExpanded';
 const GITHUB_COMMITS_EXPANDED_KEY = 'mc.github.commitsExpanded';
 const GITHUB_PULLS_EXPANDED_KEY = 'mc.github.pullsExpanded';
 const GITHUB_WORKFLOWS_EXPANDED_KEY = 'mc.github.workflowsExpanded';
+const REMEMBERED_USER_KEY = 'exofactory.rememberedUser';
+const REMEMBER_ACCOUNT_PREF_KEY = 'exofactory.rememberAccount';
+const DEFAULT_LAYER_PREF_KEY = 'exofactory.defaultMemoryLayer';
 const DEFAULT_SIDEBAR_WIDTH = 288;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 520;
@@ -227,31 +231,40 @@ function readInitialArchonSrc(): string {
   return '/archon-ui/';
 }
 
-type AuthConfigFlags = {
-  oauthConfigured?: boolean;
-  appOAuthConfigured?: boolean;
-  deviceFlowConfigured?: boolean;
-  installationTokenConfigured?: boolean;
-  appWebhookConfigured?: boolean;
-};
+interface RememberedGitHubUser {
+  id: number;
+  login: string;
+  name: string | null;
+  avatarUrl: string;
+  lastMode: 'oauth' | 'app';
+  lastSeenAt: string;
+}
 
-function GitHubConfigFlags({ flags }: { flags: AuthConfigFlags }) {
-  const entries: Array<[string, boolean]> = [
-    ['OAuth', Boolean(flags.oauthConfigured)],
-    ['App', Boolean(flags.appOAuthConfigured)],
-    ['Device', Boolean(flags.deviceFlowConfigured)],
-    ['Token', Boolean(flags.installationTokenConfigured)],
-    ['Webhook', Boolean(flags.appWebhookConfigured)],
-  ];
-  return (
-    <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-slate-500" aria-label="GitHub configuration">
-      {entries.map(([label, enabled]) => (
-        <span key={label} className={enabled ? 'text-emerald-400' : 'text-slate-600'}>
-          {label}
-        </span>
-      ))}
-    </div>
-  );
+function readRememberedGitHubUser(): RememberedGitHubUser | null {
+  try {
+    const raw = window.localStorage.getItem(REMEMBERED_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RememberedGitHubUser>;
+    if (typeof parsed?.login !== 'string' || !parsed.login) return null;
+    return {
+      id: typeof parsed.id === 'number' ? parsed.id : 0,
+      login: parsed.login,
+      name: typeof parsed.name === 'string' ? parsed.name : null,
+      avatarUrl: typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : '',
+      lastMode: parsed.lastMode === 'app' ? 'app' : 'oauth',
+      lastSeenAt: typeof parsed.lastSeenAt === 'string' ? parsed.lastSeenAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readDefaultMemoryLayerPref(): MemoryLayerMode {
+  try {
+    return window.localStorage.getItem(DEFAULT_LAYER_PREF_KEY) === 'overlay' ? 'overlay' : 'canonical';
+  } catch {
+    return 'canonical';
+  }
 }
 
 export default function App() {
@@ -326,6 +339,14 @@ export default function App() {
   const [devicePolling, setDevicePolling] = useState(false);
   const [installationBusy, setInstallationBusy] = useState(false);
   const [switchingProject, setSwitchingProject] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const [rememberAccountPref, setRememberAccountPref] = useState<boolean>(() =>
+    readInitialFlag(REMEMBER_ACCOUNT_PREF_KEY, true),
+  );
+  const [defaultLayerPref, setDefaultLayerPref] = useState<MemoryLayerMode>(readDefaultMemoryLayerPref);
+  const [rememberedUser, setRememberedUser] = useState<RememberedGitHubUser | null>(readRememberedGitHubUser);
 
   const [pushesExpanded, setPushesExpanded] = useState<boolean>(() =>
     readInitialFlag(GITHUB_PUSHES_EXPANDED_KEY, true),
@@ -732,7 +753,81 @@ export default function App() {
     }
   };
 
+  const activeSignedInUser = state?.githubAuth?.user || gatewaySession?.user || null;
+
+  useEffect(() => {
+    if (!activeSignedInUser || !rememberAccountPref) return;
+    const nextRemembered: RememberedGitHubUser = {
+      id: activeSignedInUser.id,
+      login: activeSignedInUser.login,
+      name: activeSignedInUser.name,
+      avatarUrl: activeSignedInUser.avatarUrl,
+      lastMode: activeSignedInUser.authMode === 'github_app' ? 'app' : 'oauth',
+      lastSeenAt: new Date().toISOString(),
+    };
+    setRememberedUser(nextRemembered);
+    try {
+      window.localStorage.setItem(REMEMBERED_USER_KEY, JSON.stringify(nextRemembered));
+    } catch {
+      // ignore storage unavailability
+    }
+  }, [activeSignedInUser, rememberAccountPref]);
+
+  useEffect(() => {
+    if (!profileMenuOpen && !settingsOpen) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(ev.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setProfileMenuOpen(false);
+        setSettingsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen, settingsOpen]);
+
+  const handleForgetRememberedUser = () => {
+    setRememberedUser(null);
+    try {
+      window.localStorage.removeItem(REMEMBERED_USER_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleRememberAccount = (enabled: boolean) => {
+    setRememberAccountPref(enabled);
+    try {
+      window.localStorage.setItem(REMEMBER_ACCOUNT_PREF_KEY, enabled ? '1' : '0');
+      if (!enabled) {
+        window.localStorage.removeItem(REMEMBERED_USER_KEY);
+        setRememberedUser(null);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetDefaultLayerPref = (layer: MemoryLayerMode) => {
+    setDefaultLayerPref(layer);
+    try {
+      window.localStorage.setItem(DEFAULT_LAYER_PREF_KEY, layer);
+    } catch {
+      // ignore
+    }
+  };
+
   const handleGatewayLogout = async () => {
+    setProfileMenuOpen(false);
+    setSettingsOpen(false);
     const token = githubSessionRef.current;
     githubSessionRef.current = null;
     setGithubSessionToken(null);
@@ -749,12 +844,21 @@ export default function App() {
     await refreshGatewaySession();
   };
 
-  const handleConnectGitHub = async (mode: 'oauth' | 'app' = 'oauth') => {
+  const handleConnectGitHub = async (
+    mode: 'oauth' | 'app' = 'oauth',
+    opts?: { loginHint?: string; switchAccount?: boolean },
+  ) => {
     setAuthNotice(null);
+    setProfileMenuOpen(false);
     try {
       const params = new URLSearchParams({
         openerOrigin: window.location.origin,
         ...(mode === 'app' ? { mode: 'app' } : {}),
+        ...(opts?.switchAccount
+          ? { switchAccount: '1' }
+          : opts?.loginHint
+            ? { loginHint: opts.loginHint }
+            : {}),
       });
       const resp = await fetch(`/api/auth/github/url?${params.toString()}`);
       const payload = (await resp.json()) as { url?: string; error?: string };
@@ -1464,6 +1568,21 @@ export default function App() {
       verified: 0,
     };
 
+  if (!gatewayChecked) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <img
+            src="/assets/aistudio/exofactory-banner.webp"
+            alt="ExoFactory"
+            className="w-44 h-auto block select-none mix-blend-screen opacity-90"
+          />
+          <p className="text-xs text-slate-400">Checking session...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (isGatewayLocked && gatewaySession) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
@@ -1475,25 +1594,95 @@ export default function App() {
               className="w-56 h-auto block select-none mix-blend-screen"
             />
             <p className="text-xs text-slate-400">
-              Sign in to access ExoFactory &amp; Archon Console on this host.
+              {rememberedUser
+                ? 'Your profile is remembered on this browser.'
+                : 'Sign in to access ExoFactory & Archon Console.'}
             </p>
           </div>
 
-          {(gatewaySession.oauthConfigured || gatewaySession.appOAuthConfigured) && (
-            <button
-              type="button"
-              onClick={() => void handleConnectGitHub()}
-              className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-sm font-medium text-[#e5e9f0] transition-colors"
-            >
-              <FolderGit2 className="w-4 h-4 text-blue-300" />
-              <span>Sign in with GitHub</span>
-            </button>
+          {rememberedUser ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3.5 py-2.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  {rememberedUser.avatarUrl ? (
+                    <img
+                      src={rememberedUser.avatarUrl}
+                      alt={rememberedUser.name || rememberedUser.login}
+                      referrerPolicy="no-referrer"
+                      className="w-9 h-9 rounded-full object-cover border border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                      <User className="w-4 h-4 text-slate-300" />
+                    </div>
+                  )}
+                  <div className="min-w-0 text-left">
+                    <p className="text-xs font-semibold text-[#e5e9f0] truncate">
+                      Welcome back, {rememberedUser.name || rememberedUser.login}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-400 truncate">
+                      @{rememberedUser.login}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleForgetRememberedUser}
+                  className="text-[11px] text-slate-500 hover:text-slate-300 shrink-0"
+                >
+                  Forget
+                </button>
+              </div>
+
+              {(gatewaySession.oauthConfigured || gatewaySession.appOAuthConfigured) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleConnectGitHub(
+                      rememberedUser.lastMode === 'app' && gatewaySession.appOAuthConfigured ? 'app' : 'oauth',
+                      { loginHint: rememberedUser.login },
+                    )
+                  }
+                  className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-sm font-medium text-[#e5e9f0] transition-colors"
+                >
+                  <FolderGit2 className="w-4 h-4 text-blue-300" />
+                  <span>Continue as {rememberedUser.name || rememberedUser.login}</span>
+                </button>
+              )}
+
+              {(gatewaySession.oauthConfigured || gatewaySession.appOAuthConfigured) && (
+                <button
+                  type="button"
+                  onClick={() => void handleConnectGitHub('oauth', { switchAccount: true })}
+                  className="w-full h-9 flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 hover:border-blue-500/50 text-xs font-medium text-slate-300 transition-colors"
+                >
+                  <User className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Use a different GitHub account</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            (gatewaySession.oauthConfigured || gatewaySession.appOAuthConfigured) && (
+              <button
+                type="button"
+                onClick={() => void handleConnectGitHub()}
+                className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-sm font-medium text-[#e5e9f0] transition-colors"
+              >
+                <FolderGit2 className="w-4 h-4 text-blue-300" />
+                <span>Sign in with GitHub</span>
+              </button>
+            )
           )}
 
           {gatewaySession.appOAuthConfigured && (
             <button
               type="button"
-              onClick={() => void handleConnectGitHub('app')}
+              onClick={() =>
+                void handleConnectGitHub(
+                  'app',
+                  rememberedUser ? { loginHint: rememberedUser.login } : undefined,
+                )
+              }
               className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 hover:border-blue-500/50 text-sm font-medium text-slate-200 transition-colors"
             >
               <FolderGit2 className="w-4 h-4 text-emerald-300" />
@@ -1537,8 +1726,6 @@ export default function App() {
             </div>
           )}
 
-          <GitHubConfigFlags flags={gatewaySession} />
-
           {authNotice && (
             <p className="text-xs text-amber-300 text-center">{authNotice}</p>
           )}
@@ -1571,6 +1758,18 @@ export default function App() {
       </div>
     );
   }
+
+  const manageReposUrl =
+    activeSignedInUser?.manageReposUrl ||
+    state?.githubAuth?.installUrl ||
+    gatewaySession?.installUrl ||
+    null;
+  const isUserSignedIn = Boolean(
+    activeSignedInUser || (gatewaySession?.gatewayRequired && gatewaySession.authenticated),
+  );
+  const displayProfileName = activeSignedInUser
+    ? activeSignedInUser.name?.trim() || `@${activeSignedInUser.login}`
+    : 'Host Operator';
 
   return (
     <div className="min-h-screen h-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
@@ -1630,7 +1829,7 @@ export default function App() {
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+        <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
           {state?.monitor?.selfHealingActive && state.monitor.healingAction ? (
             <span className="text-amber-300 truncate max-w-xs">
               Self-healing: {state.monitor.healingAction}
@@ -1648,16 +1847,137 @@ export default function App() {
               )}
             </span>
           )}
-          {gatewaySession?.gatewayRequired && gatewaySession.authenticated && (
-            <button
-              type="button"
-              onClick={() => void handleGatewayLogout()}
-              title="Lock session"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 text-slate-400 hover:text-rose-300 hover:border-slate-700 font-sans text-[11px] transition-colors"
-            >
-              <LogOut className="w-3 h-3" />
-              <span>Sign Out</span>
-            </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileMenuOpen(false);
+              setSettingsOpen(true);
+            }}
+            title="ExoFactory Settings & Repositories"
+            aria-label="Open Settings"
+            className="p-1.5 rounded border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 hover:bg-slate-900 transition-colors shrink-0"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
+
+          {isUserSignedIn && (
+            <div ref={profileMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                aria-expanded={profileMenuOpen}
+                aria-haspopup="menu"
+                className="inline-flex items-center gap-2 pl-1.5 pr-2 py-0.5 rounded-full border border-slate-800 bg-slate-900/80 hover:border-slate-700 hover:bg-slate-900 text-slate-200 font-sans text-xs transition-colors whitespace-nowrap shrink-0"
+              >
+                {activeSignedInUser?.avatarUrl ? (
+                  <img
+                    src={activeSignedInUser.avatarUrl}
+                    alt={displayProfileName}
+                    referrerPolicy="no-referrer"
+                    className="w-5 h-5 rounded-full object-cover border border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <span className="w-5 h-5 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                    <User className="w-3 h-3 text-slate-300" />
+                  </span>
+                )}
+                <span className="font-medium max-w-[140px] truncate">{displayProfileName}</span>
+                <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+              </button>
+
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-64 rounded-xl border border-slate-800 bg-slate-950/95 shadow-2xl py-2 z-50 font-sans backdrop-blur"
+                >
+                  <div className="px-3.5 py-2 border-b border-slate-800/80 flex items-center gap-2.5">
+                    {activeSignedInUser?.avatarUrl ? (
+                      <img
+                        src={activeSignedInUser.avatarUrl}
+                        alt={displayProfileName}
+                        referrerPolicy="no-referrer"
+                        className="w-8 h-8 rounded-full object-cover border border-slate-700 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                        <User className="w-4 h-4 text-slate-300" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#e5e9f0] truncate">
+                        {displayProfileName}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400 truncate">
+                        {activeSignedInUser
+                          ? `@${activeSignedInUser.login}`
+                          : 'Operator Access Session'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="py-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-900 flex items-center gap-2.5"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Settings &amp; Preferences</span>
+                    </button>
+
+                    {manageReposUrl && manageReposUrl.startsWith('https://github.com/') && (
+                      <a
+                        role="menuitem"
+                        href={manageReposUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => setProfileMenuOpen(false)}
+                        className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-900 flex items-center justify-between gap-2"
+                      >
+                        <span className="inline-flex items-center gap-2.5">
+                          <FolderGit2 className="w-3.5 h-3.5 text-blue-400" />
+                          <span>Configure GitHub Repositories</span>
+                        </span>
+                        <ExternalLink className="w-3 h-3 text-slate-500" />
+                      </a>
+                    )}
+
+                    {(gatewaySession?.oauthConfigured || gatewaySession?.appOAuthConfigured || state?.githubAuth?.oauthConfigured) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleConnectGitHub('oauth', { switchAccount: true })}
+                        className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-900 flex items-center gap-2.5"
+                      >
+                        <User className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Switch GitHub Account</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="pt-1 border-t border-slate-800/80">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        void (gatewaySession?.gatewayRequired
+                          ? handleGatewayLogout()
+                          : handleLogoutGitHub())
+                      }
+                      className="w-full px-3.5 py-2 text-left text-xs text-rose-300 hover:bg-rose-950/30 flex items-center gap-2.5"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -1798,76 +2118,28 @@ export default function App() {
                         </button>
                       </div>
 
-                      {state?.githubAuth?.authenticated && state.githubAuth.user ? (
-                        <>
-                          <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <User className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                              <span className="font-mono text-slate-200 truncate">
-                                @{state.githubAuth.user.login}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {(() => {
-                                const targetUrl = state.githubAuth.user.manageReposUrl || state.githubAuth.installUrl || '';
-                                return targetUrl.startsWith('https://github.com/') ? (
-                                  <a
-                                    href={targetUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    title="Configure All or Selected GitHub Repositories"
-                                    className="p-1 rounded text-slate-400 hover:text-blue-300"
-                                  >
-                                    <ExternalLink className="w-3 h-3" />
-                                  </a>
-                                ) : null;
-                              })()}
-                              <button
-                                type="button"
-                                onClick={() => void handleLogoutGitHub()}
-                                title="Sign out of GitHub"
-                                className="p-1 rounded text-slate-400 hover:text-rose-300"
-                              >
-                                <LogOut className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                          {state.githubAuth.installationTokenConfigured && state.githubAuth.installationId && (
-                            <button
-                              type="button"
-                              onClick={() => void handleMintInstallationToken()}
-                              disabled={installationBusy}
-                              title="Mint a GitHub App installation access token"
-                              className="w-full h-6 mt-1 flex items-center justify-center gap-1.5 rounded-md border border-slate-700/90 bg-slate-900/80 hover:border-emerald-500/50 text-[10px] text-slate-300 disabled:opacity-50"
-                            >
-                              <RefreshCw className={`w-3 h-3 text-emerald-400 ${installationBusy ? 'animate-spin' : ''}`} />
-                              <span>Refresh App token</span>
-                            </button>
-                          )}
-                        </>
-                      ) : (
+                      {!isUserSignedIn && state?.githubAuth && (
                         <div className="space-y-1">
-                          {state?.githubAuth?.oauthConfigured && (
+                          {(state.githubAuth.oauthConfigured || state.githubAuth.appOAuthConfigured) && (
                             <button
                               type="button"
-                              onClick={() => void handleConnectGitHub()}
+                              onClick={() =>
+                                void handleConnectGitHub(
+                                  'oauth',
+                                  rememberedUser ? { loginHint: rememberedUser.login } : undefined,
+                                )
+                              }
                               className="w-full h-7 flex items-center justify-center gap-1.5 rounded-md border border-slate-700/90 bg-slate-900/90 hover:border-blue-500/60 hover:text-white text-[11px] font-medium text-slate-200 transition-colors whitespace-nowrap"
                             >
                               <FolderGit2 className="w-3.5 h-3.5 text-blue-400" />
-                              <span>Sign in with GitHub</span>
+                              <span>
+                                {rememberedUser
+                                  ? `Continue as ${rememberedUser.name || rememberedUser.login}`
+                                  : 'Sign in with GitHub'}
+                              </span>
                             </button>
                           )}
-                          {state?.githubAuth?.appOAuthConfigured && (
-                            <button
-                              type="button"
-                              onClick={() => void handleConnectGitHub('app')}
-                              className="w-full h-7 flex items-center justify-center gap-1.5 rounded-md border border-slate-700/90 bg-slate-900/90 hover:border-emerald-500/60 hover:text-white text-[11px] font-medium text-slate-200 transition-colors whitespace-nowrap"
-                            >
-                              <FolderGit2 className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>Authorize GitHub App</span>
-                            </button>
-                          )}
-                          {state?.githubAuth?.deviceFlowConfigured && (
+                          {state.githubAuth.deviceFlowConfigured && (
                             <button
                               type="button"
                               onClick={() => void handleStartDeviceFlow()}
@@ -1877,20 +2149,10 @@ export default function App() {
                               <span>Use device code</span>
                             </button>
                           )}
-                          {state?.githubAuth?.installUrl?.startsWith('https://github.com/') && (
-                            <a
-                              href={state.githubAuth.installUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block text-[11px] text-blue-400 hover:text-blue-300 truncate"
-                            >
-                              Configure GitHub Repositories
-                            </a>
-                          )}
                         </div>
                       )}
 
-                      {deviceFlow && (
+                      {deviceFlow && !gatewaySession?.gatewayRequired && (
                         <div className="mt-1 rounded-md border border-slate-700 bg-slate-950/70 p-2 space-y-1 text-[10px]">
                           <p className="text-slate-300 leading-snug">
                             Enter <span className="font-mono font-bold text-amber-300">{deviceFlow.userCode}</span> at{' '}
@@ -1924,8 +2186,6 @@ export default function App() {
                           </div>
                         </div>
                       )}
-
-                      <GitHubConfigFlags flags={state?.githubAuth || gatewaySession || {}} />
 
                       {authNotice && (
                         <p className="text-[10px] text-amber-300 leading-snug">{authNotice}</p>
@@ -3363,6 +3623,221 @@ export default function App() {
         ladybugStats={memoryHealth?.ladybug ?? null}
         sessionToken={githubSessionToken}
       />
+
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="exofactory-settings-title"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-blue-400" />
+                <h2 id="exofactory-settings-title" className="text-sm font-semibold text-[#e5e9f0]">
+                  ExoFactory Settings
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="Close Settings"
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5 text-xs">
+              {/* Account & GitHub Repositories */}
+              <section className="space-y-3">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  GitHub Account &amp; Repositories
+                </h3>
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {activeSignedInUser?.avatarUrl ? (
+                        <img
+                          src={activeSignedInUser.avatarUrl}
+                          alt={displayProfileName}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-full object-cover border border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                          <User className="w-4 h-4 text-slate-300" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#e5e9f0] truncate">
+                          {activeSignedInUser ? displayProfileName : 'Not signed in with GitHub'}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-400 truncate">
+                          {activeSignedInUser
+                            ? `@${activeSignedInUser.login} · ${
+                                activeSignedInUser.repoGrantScope === 'all'
+                                  ? 'All repositories'
+                                  : activeSignedInUser.repoGrantScope === 'selected'
+                                    ? 'Selected repositories'
+                                    : 'OAuth user access'
+                              }`
+                            : 'Operator Token or local standby session'}
+                        </p>
+                      </div>
+                    </div>
+                    {(gatewaySession?.oauthConfigured || state?.githubAuth?.oauthConfigured) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          void handleConnectGitHub('oauth', { switchAccount: true });
+                        }}
+                        className="px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-900 hover:border-blue-500/60 text-slate-200 whitespace-nowrap shrink-0"
+                      >
+                        {activeSignedInUser ? 'Switch account' : 'Sign in'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">
+                    {manageReposUrl && manageReposUrl.startsWith('https://github.com/') && (
+                      <a
+                        href={manageReposUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-slate-100 font-medium whitespace-nowrap"
+                      >
+                        <FolderGit2 className="w-3.5 h-3.5 text-blue-300" />
+                        <span>Configure GitHub Repositories</span>
+                        <ExternalLink className="w-3 h-3 text-blue-300" />
+                      </a>
+                    )}
+
+                    {(gatewaySession?.appOAuthConfigured || state?.githubAuth?.appOAuthConfigured) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          void handleConnectGitHub(
+                            'app',
+                            activeSignedInUser ? { loginHint: activeSignedInUser.login } : undefined,
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-700 bg-slate-900 hover:border-emerald-500/50 text-slate-200 whitespace-nowrap"
+                      >
+                        <FolderGit2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Authorize GitHub App</span>
+                      </button>
+                    )}
+
+                    {state?.githubAuth?.installationTokenConfigured && state.githubAuth.installationId && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMintInstallationToken()}
+                        disabled={installationBusy}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-700 bg-slate-900 hover:border-emerald-500/50 text-slate-200 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${installationBusy ? 'animate-spin' : ''}`} />
+                        <span>Refresh App token</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Persisted Workspace Preferences */}
+              <section className="space-y-3">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Browser Preferences
+                </h3>
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 divide-y divide-slate-800/80">
+                  <div className="px-3.5 py-3 flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-medium text-slate-200">Remember GitHub profile after Sign Out</p>
+                      <p className="text-[11px] text-slate-400">
+                        Keeps your name and avatar on this browser to speed up returning sign-in.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={rememberAccountPref}
+                      onClick={() => handleToggleRememberAccount(!rememberAccountPref)}
+                      className={`px-3 py-1 rounded-md border text-[11px] font-medium transition-colors shrink-0 ${
+                        rememberAccountPref
+                          ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {rememberAccountPref ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+
+                  <div className="px-3.5 py-3 flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-medium text-slate-200">Default Memory Scope</p>
+                      <p className="text-[11px] text-slate-400">
+                        Preferred layer when switching projects or starting sessions.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 p-0.5 rounded-md border border-slate-800 bg-slate-900 gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSetDefaultLayerPref('canonical');
+                          void handleSelectProject(state?.activeProject?.id || 'excalidraw-rs', 'canonical');
+                        }}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                          defaultLayerPref === 'canonical'
+                            ? 'bg-slate-800 text-[#e5e9f0]'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Shared
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSetDefaultLayerPref('overlay');
+                          void handleSelectProject(state?.activeProject?.id || 'excalidraw-rs', 'overlay');
+                        }}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                          defaultLayerPref === 'overlay'
+                            ? 'bg-slate-800 text-emerald-300'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Personal
+                      </button>
+                    </div>
+                  </div>
+
+                  {rememberedUser && (
+                    <div className="px-3.5 py-2.5 flex items-center justify-between gap-4">
+                      <p className="text-[11px] text-slate-400">
+                        Remembered profile: <span className="font-mono text-slate-200">@{rememberedUser.login}</span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleForgetRememberedUser}
+                        className="text-[11px] text-rose-300 hover:text-rose-200"
+                      >
+                        Forget profile
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

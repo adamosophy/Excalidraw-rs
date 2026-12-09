@@ -19,6 +19,7 @@ harness/.results/
 .env
 .env.*
 !.env.example
+!.env.exosystems.example
 *.pem
 secrets.json
 credentials.json

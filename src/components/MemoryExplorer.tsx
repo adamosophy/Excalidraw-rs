@@ -1238,8 +1238,8 @@ export function MemoryExplorer({
                 return (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
                     {/* Chart 1 (Row 1 Left): Dual-Memory Footprint (LadybugDB Graph + Codebase Memory AST) */}
-                    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
-                      <div className="flex items-center justify-between gap-3">
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 flex flex-col gap-4 h-full">
+                      <div className="flex items-center justify-between gap-3 shrink-0">
                         <div>
                           <h4 className="text-xs font-semibold text-[#e5e9f0]">
                             Dual-Memory Footprint &amp; Coverage
@@ -1254,108 +1254,132 @@ export function MemoryExplorer({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 min-h-0">
                         {/* LadybugDB Coverage */}
-                        <div className="space-y-2.5">
-                          <div className="flex items-center justify-between text-[11px] font-medium text-emerald-300">
+                        <div className="flex flex-col gap-3 min-h-0 h-full">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-emerald-300 shrink-0">
                             <span>LadybugDB Knowledge Graph</span>
                             <span className="font-mono text-slate-400 tabular-nums">
                               {docsList.length} docs · {graph?.lessons?.length ?? 0} lessons
                             </span>
                           </div>
-                          <div className="space-y-1.5">
+                          <div
+                            className="flex flex-col gap-2 min-h-0"
+                            style={{ flexGrow: Math.max(1, edgeTotals.length), flexBasis: 0 }}
+                          >
                             {edgeTotals.map((edge) => (
-                              <div key={edge.label} className="space-y-0.5">
-                                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                              <div key={edge.label} className="flex-1 flex flex-col gap-1 min-h-[24px]">
+                                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
                                   <span className={edge.labelClass}>{edge.label}</span>
                                   <span className={`font-semibold ${edge.valueClass}`}>{edge.count}</span>
                                 </div>
-                                <div className="h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                                <div className="flex-1 min-h-[8px] rounded-md bg-slate-900 overflow-hidden">
                                   <div
-                                    className={`h-full rounded-full ${edge.color}`}
+                                    className={`h-full rounded-md transition-all ${edge.color}`}
                                     style={{ width: `${Math.max(4, Math.round((edge.count / maxEdgeCount) * 100))}%` }}
                                   />
                                 </div>
                               </div>
                             ))}
                           </div>
-                          {docBars.length > 0 && (
-                            <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
-                              <div className="text-[10px] font-mono text-emerald-300/80">
-                                Document Kinds Indexed
-                              </div>
-                              {docBars.slice(0, 5).map(([kind, count]) => (
-                                <div key={kind} className="flex items-center gap-2 text-[10px] font-mono">
-                                  <span className="w-20 text-emerald-300 truncate">{kind}</span>
-                                  <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                                    <div
-                                      className="h-full rounded-full bg-emerald-400/85"
-                                      style={{ width: `${Math.round((count / maxDocCount) * 100)}%` }}
-                                    />
-                                  </div>
-                                  <span className="w-5 text-right text-emerald-200 font-semibold tabular-nums">{count}</span>
+                          {docBars.length > 0 && (() => {
+                            const visibleDocBars = docBars.slice(0, 5);
+                            return (
+                              <div
+                                className="pt-2 border-t border-slate-800/70 flex flex-col gap-2 min-h-0"
+                                style={{ flexGrow: visibleDocBars.length, flexBasis: 0 }}
+                              >
+                                <div className="text-[10px] font-mono text-emerald-300/80 shrink-0">
+                                  Document Kinds Indexed
                                 </div>
-                              ))}
-                            </div>
-                          )}
+                                {visibleDocBars.map(([kind, count]) => (
+                                  <div key={kind} className="flex-1 flex flex-col gap-1 min-h-[24px]">
+                                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
+                                      <span className="text-emerald-300 truncate">{kind}</span>
+                                      <span className="text-emerald-200 font-semibold">{count}</span>
+                                    </div>
+                                    <div className="flex-1 min-h-[8px] rounded-md bg-slate-900 overflow-hidden">
+                                      <div
+                                        className="h-full rounded-md bg-emerald-400/85 transition-all"
+                                        style={{ width: `${Math.round((count / maxDocCount) * 100)}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         {/* Codebase Memory AST Footprint */}
-                        <div className="space-y-2.5">
-                          <div className="flex items-center justify-between text-[11px] font-medium text-blue-300">
+                        <div className="flex flex-col gap-3 min-h-0 h-full">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-blue-300 shrink-0">
                             <span>Codebase Memory AST Index</span>
                             <span className="font-mono text-slate-400 tabular-nums">
                               {cbmRepos.reduce((acc, r) => acc + r.files, 0).toLocaleString()} files
                             </span>
                           </div>
                           {cbmRepos.length > 0 ? (
-                            <div className="space-y-2.5">
-                              {cbmRepos.map((repo) => (
-                                <div key={repo.name} className="space-y-1">
-                                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                    <span className="text-slate-200 truncate">{repo.name}</span>
-                                    <span className="text-slate-400 shrink-0">
-                                      {repo.nodes.toLocaleString()}n · {repo.edges.toLocaleString()}e
-                                    </span>
-                                  </div>
-                                  <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
-                                    <div
-                                      className={`h-full rounded-full ${
-                                        repo.name.includes('Excalidraw-rs') ? 'bg-blue-500' : 'bg-cyan-500/75'
-                                      }`}
-                                      style={{ width: `${Math.max(6, Math.round((repo.nodes / maxCbmNodes) * 100))}%` }}
-                                    />
-                                  </div>
-                                </div>
-                              ))}
-
-                              {rsRepo && rsRepo.nodeLabels.length > 0 && (
-                                <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
-                                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
-                                    <span>Excalidraw-rs Symbols</span>
-                                    <span>
-                                      {rsRepo.vectors} vecs{upstreamRepo ? ` · ${(upstreamRepo.vectors || 0).toLocaleString()} ref` : ''}
-                                    </span>
-                                  </div>
-                                  {rsRepo.nodeLabels.slice(0, 5).map((nl) => (
-                                    <div key={nl.label} className="flex items-center gap-2 text-[10px] font-mono">
-                                      <span className="w-20 text-blue-300 truncate">{nl.label}</span>
-                                      <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                                        <div
-                                          className="h-full rounded-full bg-blue-400/85"
-                                          style={{
-                                            width: `${Math.max(
-                                              6,
-                                              Math.round((nl.count / Math.max(1, rsRepo.nodeLabels[0].count)) * 100),
-                                            )}%`,
-                                          }}
-                                        />
-                                      </div>
-                                      <span className="w-8 text-right text-blue-200 font-semibold tabular-nums">{nl.count}</span>
+                            <div className="flex-1 flex flex-col gap-3 min-h-0">
+                              <div
+                                className="flex flex-col gap-2 min-h-0"
+                                style={{ flexGrow: Math.max(1, cbmRepos.length), flexBasis: 0 }}
+                              >
+                                {cbmRepos.map((repo) => (
+                                  <div key={repo.name} className="flex-1 flex flex-col gap-1 min-h-[28px]">
+                                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
+                                      <span className="text-slate-200 truncate">{repo.name}</span>
+                                      <span className="text-slate-400 shrink-0">
+                                        {repo.nodes.toLocaleString()}n · {repo.edges.toLocaleString()}e
+                                      </span>
                                     </div>
-                                  ))}
-                                </div>
-                              )}
+                                    <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-md transition-all ${
+                                          repo.name.includes('Excalidraw-rs') ? 'bg-blue-500' : 'bg-cyan-500/75'
+                                        }`}
+                                        style={{ width: `${Math.max(6, Math.round((repo.nodes / maxCbmNodes) * 100))}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+
+                              {rsRepo && rsRepo.nodeLabels.length > 0 && (() => {
+                                const visibleLabels = rsRepo.nodeLabels.slice(0, 5);
+                                return (
+                                  <div
+                                    className="pt-2 border-t border-slate-800/70 flex flex-col gap-2 min-h-0"
+                                    style={{ flexGrow: visibleLabels.length, flexBasis: 0 }}
+                                  >
+                                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 shrink-0">
+                                      <span>Excalidraw-rs Symbols</span>
+                                      <span>
+                                        {rsRepo.vectors} vecs{upstreamRepo ? ` · ${(upstreamRepo.vectors || 0).toLocaleString()} ref` : ''}
+                                      </span>
+                                    </div>
+                                    {visibleLabels.map((nl) => (
+                                      <div key={nl.label} className="flex-1 flex flex-col gap-1 min-h-[24px]">
+                                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
+                                          <span className="text-blue-300 truncate">{nl.label}</span>
+                                          <span className="text-blue-200 font-semibold">{nl.count}</span>
+                                        </div>
+                                        <div className="flex-1 min-h-[8px] rounded-md bg-slate-900 overflow-hidden">
+                                          <div
+                                            className="h-full rounded-md bg-blue-400/85 transition-all"
+                                            style={{
+                                              width: `${Math.max(
+                                                6,
+                                                Math.round((nl.count / Math.max(1, rsRepo.nodeLabels[0].count)) * 100),
+                                              )}%`,
+                                            }}
+                                          />
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           ) : (
                             <p className="text-[11px] text-slate-500">
