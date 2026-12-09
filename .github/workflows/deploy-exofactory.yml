@@ -58,6 +58,17 @@ jobs:
               --latest=false
           fi
           gh release upload exofactory-dist /tmp/exofactory-dist.tar.gz --clobber
+          EXPECTED_SHA="$(sha256sum /tmp/exofactory-dist.tar.gz | awk '{print $1}')"
+          ASSET_URL="https://github.com/${{ github.repository }}/releases/download/exofactory-dist/exofactory-dist.tar.gz"
+          for attempt in 1 2 3 4 5 6; do
+            sleep 3
+            ACTUAL_SHA="$(curl -fsSL "$ASSET_URL" | sha256sum | awk '{print $1}' || true)"
+            if [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ]; then
+              echo "Verified release asset CDN matches SHA-256 $EXPECTED_SHA (attempt $attempt)"
+              break
+            fi
+            echo "Waiting for release CDN propagation (attempt $attempt: got $ACTUAL_SHA, want $EXPECTED_SHA)"
+          done
 
       - name: Trigger ExoFactory host update
         env:
