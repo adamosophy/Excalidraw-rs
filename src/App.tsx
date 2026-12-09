@@ -676,14 +676,7 @@ export default function App() {
 
   useEffect(() => {
     const handleOAuthMessage = (event: MessageEvent) => {
-      const origin = event.origin || '';
-      if (
-        origin !== window.location.origin &&
-        !origin.endsWith('.run.app') &&
-        !origin.endsWith('.exosystems.net') &&
-        !origin.includes('localhost') &&
-        !origin.includes('127.0.0.1')
-      ) {
+      if (event.origin !== window.location.origin) {
         return;
       }
       const data = event.data as { type?: string; sessionToken?: string } | null;

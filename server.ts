@@ -435,7 +435,9 @@ function getGitHubAuthStatus(req?: express.Request): GitHubAuthStatus {
   const oauthConfigured = Boolean(clientId && clientSecret);
   const appOAuthConfigured = Boolean(appOAuth.clientId && appOAuth.clientSecret);
   const deviceCreds = resolveGitHubOAuthCredentials(env);
-  const deviceFlowConfigured = Boolean(deviceCreds.clientId && deviceCreds.clientSecret);
+  const deviceFlowConfigured = Boolean(
+    oauthConfigured || appOAuthConfigured || (deviceCreds.clientId && deviceCreds.clientSecret),
+  );
   const installationTokenConfigured = Boolean(
     ((env.GITHUB_APP_ID || '').trim() || (env.GITHUB_APP_CLIENT_ID || '').trim()) &&
       hasGitHubAppPrivateKeyConfig(env),
@@ -5543,10 +5545,14 @@ async function startServer() {
         }),
         signal: AbortSignal.timeout(10_000),
       });
-      const tokenPayload = (await tokenRes.json()) as { access_token?: string; error_description?: string };
+      const tokenPayload = (await tokenRes.json()) as {
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+      };
       const accessToken = (tokenPayload.access_token || '').trim();
       if (!accessToken) {
-        throw new Error(tokenPayload.error_description || 'Token exchange failed');
+        throw new Error(tokenPayload.error_description || tokenPayload.error || 'Token exchange failed');
       }
 
       const session = await createGitHubSession(req, res, {
@@ -5569,7 +5575,7 @@ async function startServer() {
         }
       </script><p>GitHub connected. You may close this window.</p></body></html>`);
     } catch (err) {
-      res.status(502).send(
+      res.status(500).send(
         `<!doctype html><html><body><p>GitHub login failed: ${err instanceof Error ? err.message.replace(/[<>&]/g, '') : 'Unknown error'}</p></body></html>`,
       );
     }
@@ -5581,19 +5587,38 @@ async function startServer() {
 
   app.post('/api/auth/github/device/start', async (req, res) => {
     const env = loadFactoryEnv();
-    const creds = resolveGitHubOAuthCredentials(env, 'oauth');
-    if (!creds.clientId) {
+    const rawMode = String(req.body?.mode || req.query?.mode || '').trim().toLowerCase();
+    const explicitMode: GitHubOAuthMode | null =
+      rawMode === 'app' ? 'app' : rawMode === 'oauth' ? 'oauth' : null;
+    const primaryMode: GitHubOAuthMode =
+      explicitMode || ((env.GITHUB_CLIENT_ID || '').trim() ? 'oauth' : 'app');
+    const primaryCreds = resolveGitHubOAuthCredentials(env, primaryMode);
+    if (!primaryCreds.clientId) {
       res.status(503).json({ error: 'GitHub device flow client ID is not configured on the server.' });
       return;
     }
+
     const now = Date.now();
     for (const [key, flow] of deviceFlowStates.entries()) {
       if (flow.expiresAt <= now || now - flow.createdAt > 30 * 60 * 1000) deviceFlowStates.delete(key);
     }
-    const mode: GitHubOAuthMode = (env.GITHUB_CLIENT_ID || '').trim() ? 'oauth' : 'app';
-    const params = new URLSearchParams({ client_id: creds.clientId });
-    if (mode === 'oauth') params.set('scope', 'read:user user:email repo');
-    try {
+
+    type DeviceCodePayload = {
+      device_code?: string;
+      user_code?: string;
+      verification_uri?: string;
+      expires_in?: number;
+      interval?: number;
+      error?: string;
+      error_description?: string;
+    };
+
+    const requestDeviceCode = async (
+      attemptMode: GitHubOAuthMode,
+      creds: { clientId: string; clientSecret: string },
+    ): Promise<{ status: number; payload: DeviceCodePayload }> => {
+      const params = new URLSearchParams({ client_id: creds.clientId });
+      if (attemptMode === 'oauth') params.set('scope', 'read:user user:email repo');
       const codeRes = await fetch('https://github.com/login/device/code', {
         method: 'POST',
         headers: {
@@ -5604,18 +5629,50 @@ async function startServer() {
         body: params.toString(),
         signal: AbortSignal.timeout(10_000),
       });
-      const payload = (await codeRes.json()) as {
-        device_code?: string;
-        user_code?: string;
-        verification_uri?: string;
-        expires_in?: number;
-        interval?: number;
-        error?: string;
-        error_description?: string;
-      };
-      if (!codeRes.ok || payload.error || !payload.device_code || !payload.user_code) {
-        throw new Error(payload.error_description || payload.error || `GitHub device code HTTP ${codeRes.status}`);
+      const rawText = await codeRes.text();
+      let payload: DeviceCodePayload = {};
+      try {
+        payload = (rawText ? JSON.parse(rawText) : {}) as DeviceCodePayload;
+      } catch {
+        payload = { error: `HTTP ${codeRes.status}` };
       }
+      return { status: codeRes.status, payload };
+    };
+
+    try {
+      let chosenMode = primaryMode;
+      let chosenCreds = primaryCreds;
+      let result = await requestDeviceCode(chosenMode, chosenCreds);
+
+      // Intentional fallback: when OAuth App has Device Flow disabled and caller did not pin mode='oauth',
+      // retry once using configured GitHub App credentials (which commonly enable Device Flow independently).
+      if (
+        !explicitMode &&
+        chosenMode === 'oauth' &&
+        (result.payload.error === 'device_flow_disabled' ||
+          result.payload.error === 'unauthorized_client' ||
+          result.payload.error === 'unsupported_grant_type')
+      ) {
+        const appCreds = resolveGitHubOAuthCredentials(env, 'app');
+        if (appCreds.clientId && appCreds.clientId !== chosenCreds.clientId) {
+          chosenMode = 'app';
+          chosenCreds = appCreds;
+          result = await requestDeviceCode('app', appCreds);
+        }
+      }
+
+      const { status, payload } = result;
+      if (status === 404) {
+        const keyName = chosenMode === 'app' ? 'GITHUB_APP_CLIENT_ID' : 'GITHUB_CLIENT_ID';
+        res.status(502).json({
+          error: `GitHub rejected ${keyName} (HTTP 404 Not Found). Verify the Client ID configured on the server.`,
+        });
+        return;
+      }
+      if (status >= 400 || payload.error || !payload.device_code || !payload.user_code) {
+        throw new Error(payload.error_description || payload.error || `GitHub device code HTTP ${status}`);
+      }
+
       const rawOrigin = String(req.headers.origin || req.query?.openerOrigin || '').trim();
       const openerOrigin = isAllowedOpenerOrigin(rawOrigin, req) ? rawOrigin : resolveAppPublicOrigin(req);
       const state = crypto.randomBytes(24).toString('hex');
@@ -5625,9 +5682,9 @@ async function startServer() {
         intervalSec: Math.max(1, Number(payload.interval) || 5),
         expiresAt: now + expiresIn * 1000,
         openerOrigin,
-        clientId: creds.clientId,
-        clientSecret: creds.clientSecret,
-        mode,
+        clientId: chosenCreds.clientId,
+        clientSecret: chosenCreds.clientSecret,
+        mode: chosenMode,
         createdAt: now,
         lastPollAt: 0,
       });
@@ -5637,7 +5694,7 @@ async function startServer() {
         verificationUri: payload.verification_uri || 'https://github.com/login/device',
         expiresIn,
         interval: Math.max(1, Number(payload.interval) || 5),
-        mode,
+        mode: chosenMode,
       });
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'GitHub device flow failed.' });

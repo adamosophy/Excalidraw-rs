@@ -1,7 +1,7 @@
 ---
 status: "accepted"
 date: 2026-12-06
-updated: 2026-12-08
+updated: 2026-12-09
 decision-makers: owner (adamosophy@gmail.com)
 ---
 
@@ -14,7 +14,7 @@ decision-makers: owner (adamosophy@gmail.com)
 ## Decision Drivers
 
 * Follow the **All of the Above (AOTA)** principle for GitHub authentication and repository scoping: support both **GitHub OAuth App** user identity (`All repositories` user scope) and **GitHub App** installation grants (`All repositories` or `Only select repositories` with deep-link reconfiguration), mirroring GitHub's native authorization UX.
-* Work seamlessly inside the AI Studio preview iframe by using direct-provider popup OAuth (`GET /api/auth/github/url` -> `https://github.com/login/oauth/authorize` -> `/api/auth/github/callback` -> `postMessage` + `SameSite=None; Secure; HttpOnly; Partitioned` / server-verified in-memory bearer session tokens).
+* Work seamlessly inside the AI Studio preview iframe by using direct-provider popup OAuth (`GET /api/auth/github/url` -> `https://github.com/login/oauth/authorize` -> `/api/auth/github/callback` -> exact-origin `postMessage` + `SameSite=Lax; Secure; HttpOnly` session cookies and server-verified bearer session tokens).
 * Share high-value repository intelligence across authorized collaborators on the same repository while preventing cross-tenant private-repo leakage, branch state clobbering, and indirect memory poisoning (OWASP ASI06).
 * Bound memory footprint on `2 GB` hosts (`exosystems.net`) using deterministic **LRU automatic idle unloading** for dormant repository and overlay databases.
 
@@ -35,11 +35,11 @@ Chosen option: "**Two-Layer Memory Tenancy (`Canonical Shared Repo Memory` + `Pe
    * **Callback & Origin Resolution:** `resolveAppPublicOrigin(req)` supports `APP_URL` or trusted proxy headers (`Host`, `X-Forwarded-Proto`), allowing the same GitHub App to register up to 10 callback URLs—with `https://exofactory.exosystems.net/api/auth/github/callback` as the primary custom-domain callback alongside preview URLs.
    * **OAuth App flow** (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`): the default popup flow exchanges the authorization code, verifies GitHub user identity (`githubUserId`, `login`), and lists repositories the user can access. `GET /api/auth/github/url` keeps CSRF `state` validation for this flow.
    * **GitHub App install-time OAuth flow** (`GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`): `GET /api/auth/github/url?app=1` or `?mode=app` authorizes the App's client ID and requests no OAuth scopes. The callback accepts `installation_id`, including install-time redirects that carry a `code` without a `state`, and stores the installation ID in the server session. `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` remain the fallback credentials when App credentials are absent.
-   * **Device flow** (`POST /api/auth/github/device/start`, `POST /api/auth/github/device/poll`): headless sign-in uses the GitHub App client ID when `GITHUB_CLIENT_ID` is absent and the App client secret when `GITHUB_CLIENT_SECRET` is absent. The server keeps the device code, enforces GitHub's polling interval, maps GitHub's `authorization_pending`, `slow_down`, `expired_token`, and `access_denied` responses, and creates the same server session on success.
+   * **Device flow** (`POST /api/auth/github/device/start`, `POST /api/auth/github/device/poll`): headless sign-in accepts an explicit `mode` (`oauth` or `app`), defaults to `oauth` when `GITHUB_CLIENT_ID` is set, and falls back intentionally to `app` (`GITHUB_APP_CLIENT_ID`) when no explicit mode was requested and GitHub reports `device_flow_disabled` on the OAuth App. Unrecognized `client_id` HTTP `404` responses map directly to credential-verification diagnostics. The server keeps the device code, enforces GitHub's polling interval, maps GitHub's `authorization_pending`, `slow_down`, `expired_token`, and `access_denied` responses, and creates the same server session on success.
    * **Installation access tokens** (`GITHUB_APP_ID` or `GITHUB_APP_CLIENT_ID` as the JWT `issuer`, `GITHUB_APP_PRIVATE_KEY` as inline PEM or PEM path, `GITHUB_APP_PRIVATE_KEY_PATH` as an owner-only PEM file path): the server signs a short-lived RS256 JWT and calls `POST /app/installations/{installation_id}/access_tokens`. `GET /api/auth/github/installation-token` reports the stored token status; `POST` mints a token for the session's installation and stores it in the session. `withGitAuthEnv` uses the stored installation token for git operations when one is available.
    * **Webhook verification:** `POST /api/github/webhook` compares `X-Hub-Signature-256` in constant time against HMAC-SHA256 digests made with `GITHUB_WEBHOOK_SECRET` and `GITHUB_APP_WEBHOOK_SECRET`, accepting either configured secret. Installation events record the installation ID on sessions belonging to the event's sender.
    * **Capability reporting:** `GET /api/auth/github/config` and `GET /api/auth/gateway-session` report `oauthConfigured`, `appOAuthConfigured`, `deviceFlowConfigured`, `installationTokenConfigured`, `appWebhookConfigured`, `appConfigured`, `appSlug`, `installUrl`, `callbackUrl`, and the session's `installationId`.
-   * Private OAuth secrets, private keys, and tokens remain strictly server-side (`process.env`, a server memory session map, and HMAC-signed `HttpOnly; Secure; SameSite=Lax` cookies on top-level custom domains or opaque `X-GitHub-Session` headers in iframe previews). The PEM path is owner-readable only; the server rejects a key file with group or world permissions.
+   * Private OAuth secrets, private keys, and tokens remain strictly server-side (`process.env`, a server memory session map, and HMAC-signed `HttpOnly; Secure; SameSite=Lax` cookies on top-level custom domains or opaque `X-GitHub-Session` headers in iframe previews). Callback failures return `400`/`500` rather than `502`–`504`, and the frontend accepts `postMessage` completions strictly from `window.location.origin`. The PEM path is owner-readable only; the server rejects a key file with group or world permissions.
 
 2. **Two-Layer Memory Isolation (UI: `Shared` vs `Personal`)**
    * **Layer 1 — Shared Repository Memory (UI label: `Shared`, storage: `repos/<github_repo_id>/canonical/`):**
