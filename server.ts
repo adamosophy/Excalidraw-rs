@@ -1860,6 +1860,167 @@ function extractTitle(filePath: string, fallback: string): string {
   return fallback;
 }
 
+const ALLOWED_DOC_STATUSES = new Set([
+  'proposed',
+  'accepted',
+  'active',
+  'draft',
+  'review',
+  'deprecated',
+  'superseded',
+  'rejected',
+  'archived',
+]);
+
+type DocStatusOverrideEntry = { status: string; statusChangedAt: string };
+
+function readDocStatusOverrides(): Record<string, DocStatusOverrideEntry> {
+  const merged: Record<string, DocStatusOverrideEntry> = {};
+  for (const base of [path.resolve(import.meta.dirname), path.resolve(REPO_DIR)]) {
+    const target = path.join(base, 'docs', 'doc-status.json');
+    if (!fs.existsSync(target)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(target, 'utf-8')) as Record<
+        string,
+        Partial<DocStatusOverrideEntry>
+      >;
+      if (!parsed || typeof parsed !== 'object') continue;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof k === 'string' && v && typeof v === 'object') {
+          const st = typeof v.status === 'string' ? v.status.trim().toLowerCase() : '';
+          const dt = typeof v.statusChangedAt === 'string' ? v.statusChangedAt.trim() : '';
+          if (st || dt) {
+            merged[k] = {
+              status: st || 'active',
+              statusChangedAt: dt,
+            };
+          }
+        }
+      }
+    } catch {
+      // ignore malformed override file
+    }
+  }
+  return merged;
+}
+
+function parseDocFrontmatterMeta(text: string): Record<string, string> {
+  const lines = text.split(/\r?\n/);
+  if (!lines.length || lines[0].trim() !== '---') return {};
+  const meta: Record<string, string> = {};
+  for (let i = 1; i < Math.min(lines.length, 40); i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed === '---') return meta;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const key = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    let val = trimmed.slice(colonIdx + 1).trim();
+    if (
+      val.length >= 2 &&
+      ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+    ) {
+      val = val.slice(1, -1).trim();
+    }
+    if (key && val) meta[key] = val;
+  }
+  return {};
+}
+
+function extractDocStatusAndDate(
+  relPath: string,
+  content?: string,
+  overrides?: Record<string, DocStatusOverrideEntry>,
+): { status: string; statusChangedAt: string } {
+  const fullPath = resolveDocFile(relPath);
+  const text =
+    typeof content === 'string'
+      ? content
+      : fullPath
+        ? readFileSafe(fullPath, 8000)
+        : '';
+  const fm = parseDocFrontmatterMeta(text);
+  const ovMap = overrides ?? readDocStatusOverrides();
+  const ov = ovMap[relPath];
+
+  const status = (fm.status || ov?.status || 'active').trim().toLowerCase() || 'active';
+
+  let statusChangedAt = '';
+  for (const cand of [fm.updated, fm.status_changed, fm.statuschangedat, ov?.statusChangedAt, fm.date]) {
+    const s = (cand || '').trim();
+    if (s && s.toUpperCase() !== 'YYYY-MM-DD') {
+      statusChangedAt = s;
+      break;
+    }
+  }
+
+  if (!statusChangedAt && fullPath) {
+    try {
+      const mtime = fs.statSync(fullPath).mtime;
+      statusChangedAt = mtime.toISOString().slice(0, 10);
+    } catch {
+      // ignore stat failure
+    }
+  }
+  if (!statusChangedAt) {
+    statusChangedAt = new Date().toISOString().slice(0, 10);
+  }
+
+  return { status, statusChangedAt };
+}
+
+function writeDocStatusOverride(relPath: string, status: string, statusChangedAt: string): void {
+  const relMeta = 'docs/doc-status.json';
+  const current = readDocStatusOverrides();
+  current[relPath] = { status, statusChangedAt };
+  const sorted: Record<string, DocStatusOverrideEntry> = {};
+  for (const k of Object.keys(current).sort()) {
+    sorted[k] = current[k];
+  }
+  const serialized = JSON.stringify(sorted, null, 2) + '\n';
+  const appletMeta = path.resolve(import.meta.dirname, relMeta);
+  fs.mkdirSync(path.dirname(appletMeta), { recursive: true });
+  fs.writeFileSync(appletMeta, serialized, 'utf-8');
+  if (fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    const repoBase = path.resolve(REPO_DIR);
+    const repoMeta = path.resolve(repoBase, relMeta);
+    if (repoMeta.startsWith(repoBase + path.sep)) {
+      fs.mkdirSync(path.dirname(repoMeta), { recursive: true });
+      fs.writeFileSync(repoMeta, serialized, 'utf-8');
+    }
+  }
+}
+
+function updateFrontmatterStatusAndDate(rawText: string, nextStatus: string, dateIso: string): string | null {
+  const match = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/);
+  if (!match) return null;
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const body = rawText.slice(match[0].length);
+  const fmLines = match[1].split(/\r?\n/);
+  let foundStatus = false;
+  let foundUpdated = false;
+  const updatedLines = fmLines.map((line) => {
+    if (/^\s*status\s*:/.test(line)) {
+      foundStatus = true;
+      return `status: "${nextStatus}"`;
+    }
+    if (/^\s*updated\s*:/.test(line)) {
+      foundUpdated = true;
+      return `updated: ${dateIso}`;
+    }
+    return line;
+  });
+  if (!foundStatus) {
+    updatedLines.unshift(`status: "${nextStatus}"`);
+  }
+  if (!foundUpdated) {
+    const statusIdx = updatedLines.findIndex((l) => /^\s*status\s*:/.test(l));
+    const dateIdx = updatedLines.findIndex((l) => /^\s*date\s*:/.test(l));
+    const insertAt = dateIdx >= 0 ? dateIdx + 1 : statusIdx >= 0 ? statusIdx + 1 : updatedLines.length;
+    updatedLines.splice(insertAt, 0, `updated: ${dateIso}`);
+  }
+  return `---${eol}${updatedLines.join(eol)}${eol}---${match[2] || eol}${body}`;
+}
+
 function resolveDocFile(relPath: string): string | null {
   const roots = [path.resolve(import.meta.dirname), path.resolve(REPO_DIR)];
   for (const base of roots) {
@@ -2043,6 +2204,7 @@ function syncRepoFromApplet(): void {
     'public/assets/aistudio/image_7ac8f7aa.png',
     'public/assets/aistudio/image_886fd110.png',
     'public/assets/aistudio/image_db7a2763.png',
+    'public/assets/aistudio/image_7a15c242.png',
     'bun.lock',
   ];
   for (const relFile of staleFiles) {
@@ -3172,16 +3334,19 @@ function buildLocalFallbackGraphPayload(mainCiGreen: boolean): MemoryGraphPayloa
   });
 
   const repoDocs = listRepoDocuments();
+  const overrides = readDocStatusOverrides();
   const docs: MemoryDocSummary[] = [];
   const governs: MemoryGovernsEdge[] = [];
   for (const doc of repoDocs) {
     const fullPath = resolveDocFile(doc.path);
     const content = fullPath ? readFileSafe(fullPath, 32000) : '';
+    const meta = extractDocStatusAndDate(doc.path, content, overrides);
     docs.push({
       path: doc.path,
       kind: doc.kind,
       title: doc.title,
-      status: 'active',
+      status: meta.status,
+      statusChangedAt: meta.statusChangedAt,
       excerpt: content.replace(/\s+/g, ' ').trim().slice(0, 220),
     });
     const lowered = content.toLowerCase();
@@ -4146,6 +4311,7 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/memory/graph',
   '/api/memory/activity',
   '/api/documents/file',
+  '/api/documents/status',
   '/api/documents/asset',
   '/api/archon/models/refresh',
   '/api/archon/config',
@@ -4932,6 +5098,7 @@ async function startServer() {
       '/api/tools/upgrade',
       '/api/gateway/update',
       '/api/documents/file',
+      '/api/documents/status',
     ]);
 
     app.use((req, res, next) => {
@@ -6185,6 +6352,18 @@ async function startServer() {
         const { status, data } = await fetchRemoteJson<MemoryGraphPayload>('/api/memory/graph', {
           headers: buildRemoteVolumeHeaders(volCtx),
         });
+        if (status >= 200 && status < 300 && data && Array.isArray(data.docs)) {
+          const overrides = readDocStatusOverrides();
+          data.docs = data.docs.map((d) => {
+            if (d.statusChangedAt) return d;
+            const meta = extractDocStatusAndDate(d.path, undefined, overrides);
+            return {
+              ...d,
+              status: meta.status || d.status || 'active',
+              statusChangedAt: meta.statusChangedAt || null,
+            };
+          });
+        }
         res.status(status).json(data);
       } catch (err) {
         res.status(502).json({
@@ -6208,7 +6387,16 @@ async function startServer() {
             status,
           };
         });
-        res.json({ ...data, crates });
+        const overrides = readDocStatusOverrides();
+        const docs = (data.docs || []).map((d) => {
+          const meta = extractDocStatusAndDate(d.path, undefined, overrides);
+          return {
+            ...d,
+            status: meta.status || d.status || 'active',
+            statusChangedAt: meta.statusChangedAt || d.statusChangedAt || null,
+          };
+        });
+        res.json({ ...data, crates, docs });
         return;
       }
     } catch {
@@ -6303,6 +6491,89 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to save document',
+      });
+    }
+  });
+
+  app.patch('/api/documents/status', async (req, res) => {
+    const { path: rawPath, status: rawStatus } = (req.body || {}) as {
+      path?: string;
+      status?: string;
+    };
+    if (typeof rawPath !== 'string' || typeof rawStatus !== 'string') {
+      res.status(400).json({ error: 'Path and status strings are required' });
+      return;
+    }
+    const resolved = resolveEditableDocTarget(rawPath);
+    if (!resolved) {
+      res.status(400).json({ error: 'Document path is not editable or invalid' });
+      return;
+    }
+    const nextStatus = rawStatus.trim().toLowerCase();
+    if (!ALLOWED_DOC_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: `Unsupported document status: ${rawStatus}` });
+      return;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    try {
+      const sourcePath = resolveDocFile(resolved.rel);
+      const currentText = sourcePath
+        ? fs.readFileSync(sourcePath, 'utf-8')
+        : fs.existsSync(resolved.appletTarget)
+          ? fs.readFileSync(resolved.appletTarget, 'utf-8')
+          : '';
+      const updatedFrontmatterText = currentText
+        ? updateFrontmatterStatusAndDate(currentText, nextStatus, today)
+        : null;
+
+      if (updatedFrontmatterText !== null) {
+        fs.mkdirSync(path.dirname(resolved.appletTarget), { recursive: true });
+        fs.writeFileSync(resolved.appletTarget, updatedFrontmatterText, 'utf-8');
+        if (!REMOTE_CONFIG && fs.existsSync(path.join(REPO_DIR, '.git'))) {
+          const repoBase = path.resolve(REPO_DIR);
+          const repoTarget = path.resolve(repoBase, resolved.rel);
+          if (repoTarget.startsWith(repoBase + path.sep)) {
+            fs.mkdirSync(path.dirname(repoTarget), { recursive: true });
+            fs.writeFileSync(repoTarget, updatedFrontmatterText, 'utf-8');
+          }
+        }
+      } else {
+        writeDocStatusOverride(resolved.rel, nextStatus, today);
+      }
+
+      if (REMOTE_CONFIG) {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          '/api/documents/status',
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ path: resolved.rel, status: nextStatus }),
+          },
+        );
+        res.status(status).json(data);
+        return;
+      }
+
+      recordLocalActivity('doc', 1);
+      cachedHeatmap = null;
+      const [syncRes] = await Promise.all([
+        triggerLadybugSync(),
+        triggerCodebaseMemoryReindex().then((ok) => {
+          if (ok) recordLocalActivity('mcp', 1);
+          return ok;
+        }),
+      ]);
+      void broadcastLiveSnapshot();
+      res.json({
+        ok: true,
+        path: resolved.rel,
+        status: nextStatus,
+        statusChangedAt: today,
+        synced: syncRes.ok,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update document status',
       });
     }
   });

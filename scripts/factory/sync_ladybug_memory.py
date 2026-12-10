@@ -169,8 +169,123 @@ def ensure_schema(conn: lb.Connection) -> None:
         pass
 
 
-def collect_docs() -> list[tuple[str, str, str, str]]:
-    docs: list[tuple[str, str, str, str]] = []
+def _load_doc_status_overrides() -> dict[str, dict[str, str]]:
+    merged: dict[str, dict[str, str]] = {}
+    for root in (APPLET_ROOT, REPO_DIR):
+        p = root / "docs" / "doc-status.json"
+        if not p.is_file():
+            continue
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, dict):
+                status_val = str(v.get("status", "")).strip().lower()
+                date_val = str(v.get("statusChangedAt", "")).strip()
+                if status_val or date_val:
+                    merged[k] = {
+                        "status": status_val or "active",
+                        "statusChangedAt": date_val,
+                    }
+    return merged
+
+
+def _strip_yaml_quotes(val: str) -> str:
+    val = val.strip()
+    if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+        return val[1:-1].strip()
+    return val
+
+
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    meta: dict[str, str] = {}
+    for line in lines[1:40]:
+        stripped = line.strip()
+        if stripped == "---":
+            return meta
+        if ":" not in stripped:
+            continue
+        key, raw_val = stripped.split(":", 1)
+        k = key.strip().lower()
+        v = _strip_yaml_quotes(raw_val)
+        if k and v:
+            meta[k] = v
+    return {}
+
+
+def extract_doc_status_and_date(
+    path: Path,
+    rel: str,
+    text: str | None = None,
+    overrides: dict[str, dict[str, str]] | None = None,
+) -> tuple[str, str]:
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")[:8000]
+        except OSError:
+            text = ""
+    fm = _parse_frontmatter(text)
+    ov_map = overrides if overrides is not None else _load_doc_status_overrides()
+    ov = ov_map.get(rel, {})
+
+    raw_status = fm.get("status") or ov.get("status") or "active"
+    status = raw_status.strip().lower() or "active"
+
+    raw_date = ""
+    for candidate in (
+        fm.get("updated"),
+        fm.get("status_changed"),
+        fm.get("statuschangedat"),
+        ov.get("statusChangedAt"),
+        fm.get("date"),
+    ):
+        cand = (candidate or "").strip()
+        if cand and cand.upper() != "YYYY-MM-DD":
+            raw_date = cand
+            break
+
+    if not raw_date:
+        try:
+            raw_date = datetime.date.fromtimestamp(path.stat().st_mtime).isoformat()
+        except OSError:
+            raw_date = datetime.date.today().isoformat()
+
+    return status, raw_date
+
+
+def resolve_doc_path_on_disk(rel: str) -> Path | None:
+    for root in (APPLET_ROOT, REPO_DIR):
+        p = root / rel
+        if p.is_file():
+            return p
+    return None
+
+
+def enrich_doc_rows(docs: list[dict]) -> list[dict]:
+    overrides = _load_doc_status_overrides()
+    for doc in docs:
+        rel = str(doc.get("path", ""))
+        disk_path = resolve_doc_path_on_disk(rel)
+        if disk_path is not None:
+            status, changed_at = extract_doc_status_and_date(disk_path, rel, overrides=overrides)
+            doc["status"] = status
+            doc["statusChangedAt"] = changed_at
+        elif not doc.get("statusChangedAt"):
+            ov = overrides.get(rel, {})
+            if ov.get("status"):
+                doc["status"] = ov["status"]
+            doc["statusChangedAt"] = ov.get("statusChangedAt") or None
+    return docs
+
+
+def collect_docs() -> list[tuple[str, str, str, str, str]]:
+    docs: list[tuple[str, str, str, str, str]] = []
     candidates: list[tuple[str, str, Path]] = []
 
     doc_specs = [
@@ -211,6 +326,7 @@ def collect_docs() -> list[tuple[str, str, str, str]]:
                 if p.is_file():
                     candidates.append((str(p.relative_to(root)), "guide", p))
 
+    overrides = _load_doc_status_overrides()
     seen: set[str] = set()
     for rel, kind, path in candidates:
         if rel in seen:
@@ -223,7 +339,8 @@ def collect_docs() -> list[tuple[str, str, str, str]]:
             if stripped.startswith("#"):
                 title = stripped.lstrip("# ").strip() or title
                 break
-        docs.append((rel, kind, title, text))
+        status, _changed = extract_doc_status_and_date(path, rel, text=text, overrides=overrides)
+        docs.append((rel, kind, title, status, text))
     return docs
 
 
@@ -271,13 +388,13 @@ def sync_connection(conn: lb.Connection) -> dict[str, int]:
         pass
 
     docs = collect_docs()
-    for path, kind, title, content in docs:
+    for path, kind, title, status, content in docs:
         conn.execute(
             """
             MERGE (d:Doc {path: $path})
-            SET d.kind = $kind, d.title = $title, d.status = 'active', d.content = $content
+            SET d.kind = $kind, d.title = $title, d.status = $status, d.content = $content
             """,
-            {"path": path, "kind": kind, "title": title, "content": content},
+            {"path": path, "kind": kind, "title": title, "status": status, "content": content},
         )
         lowered = content.lower()
         for crate_name, _, _, _, _ in WORKSPACE_CRATES:

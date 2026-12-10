@@ -200,6 +200,7 @@ export interface MemoryDocSummary {
   kind: string;
   title: string;
   status: string;
+  statusChangedAt?: string | null;
   excerpt: string;
 }
 

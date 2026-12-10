@@ -287,9 +287,11 @@ def _get_graph_payload(
                 "MATCH (d:Doc)-[:GOVERNS]->(c:Crate) RETURN d.path AS doc, d.title AS title, d.kind AS kind, c.name AS crate"
             )
         )
-        docs = _rows_to_dicts(
-            conn.execute(
-                "MATCH (d:Doc) RETURN d.path AS path, d.kind AS kind, d.title AS title, d.status AS status, left(d.content, 240) AS excerpt ORDER BY d.kind, d.path"
+        docs = sync_mod.enrich_doc_rows(
+            _rows_to_dicts(
+                conn.execute(
+                    "MATCH (d:Doc) RETURN d.path AS path, d.kind AS kind, d.title AS title, d.status AS status, left(d.content, 240) AS excerpt ORDER BY d.kind, d.path"
+                )
             )
         )
         lessons = _rows_to_dicts(

@@ -1,20 +1,32 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
+  Edit3,
+  ExternalLink,
+  Eye,
+  FileCode,
   FileText,
   GitBranch,
   Layers,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  RotateCcw,
+  Save,
   Search,
+  Server,
   ShieldAlert,
+  ChevronDown,
+  ChevronRight,
   X,
 } from 'lucide-react';
+import { CollapsibleSectionCard } from './CollapsibleSectionCard';
+import { MarkdownViewer } from './MarkdownViewer';
 import type {
   DecisionModelState,
   McpServerActivity,
@@ -35,6 +47,34 @@ interface MemoryExplorerProps {
   decision?: DecisionModelState | null;
   ladybugStats?: MemoryHealth['ladybug'] | null;
   sessionToken?: string | null;
+}
+
+const COLLAPSED_PANELS_KEY = 'mc.explorer.collapsedPanels';
+const HELP_PANELS_KEY = 'mc.explorer.helpPanels';
+const DOC_STATUS_OPTIONS = [
+  'accepted',
+  'proposed',
+  'active',
+  'draft',
+  'review',
+  'deprecated',
+  'superseded',
+  'rejected',
+  'archived',
+] as const;
+
+function getDocStatusSelectClasses(status: string): string {
+  const s = (status || '').toLowerCase();
+  if (s === 'accepted' || s === 'active') {
+    return 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300';
+  }
+  if (s === 'proposed' || s === 'draft' || s === 'review') {
+    return 'border-amber-500/40 bg-amber-950/35 text-amber-300';
+  }
+  if (s === 'deprecated' || s === 'rejected') {
+    return 'border-rose-500/40 bg-rose-950/35 text-rose-300';
+  }
+  return 'border-slate-700 bg-slate-900 text-slate-300';
 }
 
 const LAYER_ORDER: Array<{ key: string; label: string; subtitle: string; y: number }> = [
@@ -167,19 +207,32 @@ export function MemoryExplorer({
   const [pulseUntilByServer, setPulseUntilByServer] = useState<Record<string, number>>({});
   const lastSeenEventByServerRef = useRef<Record<string, string>>({});
   const activityFetchInFlightRef = useRef(false);
-  const [serversExpanded, setServersExpanded] = useState<boolean>(() => {
+  const [collapsedPanels, setCollapsedPanels] = useState<Record<string, boolean>>(() => {
     try {
-      return window.localStorage.getItem('mc.explorer.serversExpanded') !== '0';
+      const raw = window.localStorage.getItem(COLLAPSED_PANELS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, boolean>;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+      return {
+        'panel-mcp-servers': window.localStorage.getItem('mc.explorer.serversExpanded') === '0',
+        'panel-recent-ops': window.localStorage.getItem('mc.explorer.recentOpsExpanded') === '0',
+      };
     } catch {
-      return true;
+      return {};
     }
   });
-  const [recentOpsExpanded, setRecentOpsExpanded] = useState<boolean>(() => {
+  const [openHelpPanels, setOpenHelpPanels] = useState<Record<string, boolean>>(() => {
     try {
-      return window.localStorage.getItem('mc.explorer.recentOpsExpanded') !== '0';
+      const raw = window.localStorage.getItem(HELP_PANELS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, boolean>;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
     } catch {
-      return true;
+      // ignore storage errors
     }
+    return {};
   });
   const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(() => {
     try {
@@ -189,6 +242,21 @@ export function MemoryExplorer({
     }
   });
   const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
+
+  // Indexed Docs inline split-viewer & status editor state
+  const [selectedDocPath, setSelectedDocPath] = useState<string | null>(null);
+  const [docPaneOpen, setDocPaneOpen] = useState(false);
+  const [docListCollapsed, setDocListCollapsed] = useState(false);
+  const [docViewMode, setDocViewMode] = useState<'rendered' | 'raw' | 'edit'>('rendered');
+  const [docContent, setDocContent] = useState('');
+  const [loadedDocPath, setLoadedDocPath] = useState('');
+  const [docDraft, setDocDraft] = useState('');
+  const [docLoading, setDocLoading] = useState(false);
+  const [docSaving, setDocSaving] = useState(false);
+  const [docSaveNotice, setDocSaveNotice] = useState<string | null>(null);
+  const [docSaveError, setDocSaveError] = useState<string | null>(null);
+  const [updatingStatusByPath, setUpdatingStatusByPath] = useState<Record<string, boolean>>({});
+  const [statusUpdateError, setStatusUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -284,11 +352,14 @@ export function MemoryExplorer({
     }
   }, [effectiveActivity]);
 
-  const toggleServersSection = () => {
-    setServersExpanded((prev) => {
-      const next = !prev;
+  const isPanelCollapsed = (id: string) => Boolean(collapsedPanels[id]);
+  const isHelpOpen = (id: string) => Boolean(openHelpPanels[id]);
+
+  const togglePanelCollapsed = (id: string) => {
+    setCollapsedPanels((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
       try {
-        window.localStorage.setItem('mc.explorer.serversExpanded', next ? '1' : '0');
+        window.localStorage.setItem(COLLAPSED_PANELS_KEY, JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -296,11 +367,11 @@ export function MemoryExplorer({
     });
   };
 
-  const toggleRecentOpsSection = () => {
-    setRecentOpsExpanded((prev) => {
-      const next = !prev;
+  const togglePanelHelp = (id: string) => {
+    setOpenHelpPanels((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
       try {
-        window.localStorage.setItem('mc.explorer.recentOpsExpanded', next ? '1' : '0');
+        window.localStorage.setItem(HELP_PANELS_KEY, JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -324,32 +395,182 @@ export function MemoryExplorer({
     });
   };
 
+  const fetchMemoryGraph = useCallback(
+    (showSpinner = false) => {
+      if (showSpinner) setLoading(true);
+      return fetch('/api/memory/graph', {
+        headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
+      })
+        .then(async (r) => (await r.json()) as MemoryGraphPayload)
+        .then((data) => {
+          setGraph(data);
+          setSelectedCrateName((prevCrate) =>
+            data.crates?.length && !data.crates.some((c) => c.name === prevCrate)
+              ? data.crates[0].name
+              : prevCrate,
+          );
+          return data;
+        })
+        .catch(() => {
+          if (showSpinner) setGraph(null);
+          return null;
+        })
+        .finally(() => {
+          if (showSpinner) setLoading(false);
+        });
+    },
+    [sessionToken],
+  );
+
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
-    setLoading(true);
-    fetch('/api/memory/graph', {
-      headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
-    })
-      .then(async (r) => (await r.json()) as MemoryGraphPayload)
-      .then((data) => {
-        if (!cancelled) {
-          setGraph(data);
-          if (data.crates?.length && !data.crates.some((c) => c.name === selectedCrateName)) {
-            setSelectedCrateName(data.crates[0].name);
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setGraph(null);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+    void fetchMemoryGraph(!graph);
+  }, [open, fetchMemoryGraph]);
+
+  const loadInlineDocument = useCallback(
+    async (docPath: string) => {
+      setDocLoading(true);
+      setDocSaveNotice(null);
+      setDocSaveError(null);
+      try {
+        const res = await fetch(`/api/documents/file?path=${encodeURIComponent(docPath)}`, {
+          headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
+        });
+        const data = res.ok
+          ? ((await res.json()) as { content?: string })
+          : { content: 'Document unavailable.' };
+        const text = typeof data.content === 'string' ? data.content : 'Document unavailable.';
+        setLoadedDocPath(docPath);
+        setDocContent(text);
+        setDocDraft(text);
+      } catch {
+        setLoadedDocPath(docPath);
+        setDocContent('Failed to read document.');
+        setDocDraft('Failed to read document.');
+      } finally {
+        setDocLoading(false);
+      }
+    },
+    [sessionToken],
+  );
+
+  const handleCloseDocPane = () => {
+    setDocPaneOpen(false);
+    setDocListCollapsed(false);
+  };
+
+  const handleToggleDocRow = (docPath: string) => {
+    if (docPaneOpen && selectedDocPath === docPath) {
+      handleCloseDocPane();
+      return;
+    }
+    setSelectedDocPath(docPath);
+    setDocPaneOpen(true);
+    setDocViewMode('rendered');
+    void loadInlineDocument(docPath);
+  };
+
+  const handleSaveInlineDoc = async () => {
+    if (!selectedDocPath) return;
+    setDocSaving(true);
+    setDocSaveError(null);
+    setDocSaveNotice(null);
+    try {
+      const resp = await fetch('/api/documents/file', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { 'X-GitHub-Session': sessionToken } : {}),
+        },
+        body: JSON.stringify({ path: selectedDocPath, content: docDraft }),
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, selectedCrateName, sessionToken]);
+      const payload = (await resp.json()) as { ok?: boolean; synced?: boolean; error?: string };
+      if (!resp.ok || !payload.ok) {
+        setDocSaveError(payload.error || 'Failed to save document');
+        return;
+      }
+      setDocContent(docDraft);
+      setDocSaveNotice(
+        payload.synced ? 'Saved & synced to memory graph' : 'Saved; memory watcher will sync shortly',
+      );
+      void fetchMemoryGraph(false);
+    } catch (err) {
+      setDocSaveError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setDocSaving(false);
+    }
+  };
+
+  const handleDocStatusChange = async (docPath: string, nextStatus: string) => {
+    const normalized = nextStatus.trim().toLowerCase();
+    if (!normalized) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    setStatusUpdateError(null);
+    setUpdatingStatusByPath((prev) => ({ ...prev, [docPath]: true }));
+    setGraph((prev) =>
+      prev
+        ? {
+            ...prev,
+            docs: prev.docs.map((d) =>
+              d.path === docPath
+                ? { ...d, status: normalized, statusChangedAt: todayIso }
+                : d,
+            ),
+          }
+        : prev,
+    );
+
+    try {
+      const resp = await fetch('/api/documents/status', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { 'X-GitHub-Session': sessionToken } : {}),
+        },
+        body: JSON.stringify({ path: docPath, status: normalized }),
+      });
+      const payload = (await resp.json()) as {
+        ok?: boolean;
+        status?: string;
+        statusChangedAt?: string;
+        error?: string;
+      };
+      if (!resp.ok || !payload.ok) {
+        setStatusUpdateError(payload.error || `Failed to update status for ${docPath}`);
+        void fetchMemoryGraph(false);
+        return;
+      }
+      setGraph((prev) =>
+        prev
+          ? {
+              ...prev,
+              docs: prev.docs.map((d) =>
+                d.path === docPath
+                  ? {
+                      ...d,
+                      status: payload.status || normalized,
+                      statusChangedAt: payload.statusChangedAt || todayIso,
+                    }
+                  : d,
+              ),
+            }
+          : prev,
+      );
+      if (docPaneOpen && selectedDocPath === docPath) {
+        void loadInlineDocument(docPath);
+      }
+      void fetchMemoryGraph(false);
+    } catch (err) {
+      setStatusUpdateError(err instanceof Error ? err.message : 'Status update failed');
+      void fetchMemoryGraph(false);
+    } finally {
+      setUpdatingStatusByPath((prev) => {
+        const next = { ...prev };
+        delete next[docPath];
+        return next;
+      });
+    }
+  };
 
   const layout = useMemo(() => {
     const crates = graph?.crates || [];
@@ -514,7 +735,9 @@ export function MemoryExplorer({
         {/* Body */}
         <div
           className={`flex-1 min-h-0 p-5 ${
-            tab === 'graph' ? 'lg:overflow-hidden overflow-y-auto' : 'overflow-y-auto'
+            tab === 'graph' || (tab === 'docs' && docPaneOpen && Boolean(selectedDocPath))
+              ? 'lg:overflow-hidden overflow-y-auto flex flex-col'
+              : 'overflow-y-auto'
           }`}
         >
           {loading && !graph ? (
@@ -832,83 +1055,397 @@ export function MemoryExplorer({
             </div>
           )}
 
-          {tab === 'docs' && graph && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative flex-1 min-w-[220px]">
-                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={docSearch}
-                    onChange={(e) => setDocSearch(e.target.value)}
-                    placeholder="Search indexed ADRs, specs, guides, or session log..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto">
-                  {docKinds.map((kind) => (
-                    <button
-                      key={kind}
-                      type="button"
-                      onClick={() => setDocKindFilter(kind)}
-                      className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-                        docKindFilter === kind
-                          ? 'bg-slate-800 text-[#e5e9f0]'
-                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+          {tab === 'docs' && graph && (() => {
+            const isDocDirty = docViewMode === 'edit' && docDraft !== docContent;
+            const splitActive = docPaneOpen && Boolean(selectedDocPath);
+            const showDocList = !(splitActive && docListCollapsed);
+            const useTwoColGrid = splitActive && showDocList;
+            const selectedDocSummary =
+              selectedDocPath
+                ? (graph.docs || []).find((d) => d.path === selectedDocPath) || null
+                : null;
+
+            return (
+              <div
+                className={`grid grid-cols-1 ${
+                  useTwoColGrid ? 'lg:grid-cols-2' : ''
+                } gap-4 ${splitActive ? 'lg:flex-1 lg:min-h-0' : ''}`}
+              >
+                {showDocList && (
+                  <CollapsibleSectionCard
+                    id="panel-indexed-docs"
+                    title="Indexed Documents"
+                    icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
+                    explanation="Browse, filter, preview, and update workflow statuses across all architecture ADRs, specifications, guides, and session notes indexed by LadybugDB. Click any row to open it beside this list, and click that row again to close it."
+                    collapsed={isPanelCollapsed('panel-indexed-docs')}
+                    helpOpen={isHelpOpen('panel-indexed-docs')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-indexed-docs')}
+                    onToggleHelp={() => togglePanelHelp('panel-indexed-docs')}
+                    className={splitActive ? 'lg:min-h-0' : ''}
+                    rightMeta={
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {filteredDocs.length} of {graph.docs.length} docs
+                      </span>
+                    }
+                  >
+                    <div className="px-4 py-3 border-b border-slate-800/80 bg-slate-950/35 space-y-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="relative flex-1 min-w-[200px]">
+                          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={docSearch}
+                            onChange={(e) => setDocSearch(e.target.value)}
+                            placeholder="Search indexed ADRs, specs, guides, or session log..."
+                            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 overflow-x-auto">
+                          {docKinds.map((kind) => (
+                            <button
+                              key={kind}
+                              type="button"
+                              onClick={() => setDocKindFilter(kind)}
+                              className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                docKindFilter === kind
+                                  ? 'bg-slate-800 text-[#e5e9f0]'
+                                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                              }`}
+                            >
+                              {kind}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {statusUpdateError && (
+                        <p className="text-[11px] text-rose-300">{statusUpdateError}</p>
+                      )}
+                    </div>
+
+                    <div
+                      className={`divide-y divide-slate-800/80 ${
+                        splitActive ? 'flex-1 min-h-0 overflow-y-auto' : ''
                       }`}
                     >
-                      {kind}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      {filteredDocs.map((doc) => {
+                        const isOpenRow = docPaneOpen && selectedDocPath === doc.path;
+                        const currentStatus = (doc.status || 'active').toLowerCase();
+                        const statusOptions = DOC_STATUS_OPTIONS.includes(
+                          currentStatus as (typeof DOC_STATUS_OPTIONS)[number],
+                        )
+                          ? [...DOC_STATUS_OPTIONS]
+                          : [currentStatus, ...DOC_STATUS_OPTIONS];
+                        const isUpdatingStatus = Boolean(updatingStatusByPath[doc.path]);
 
-              <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/50">
-                {filteredDocs.map((doc) => (
-                  <div
-                    key={doc.path}
-                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-800/30"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
-                        <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="text-sm font-medium text-[#e5e9f0] truncate">
-                          {doc.title}
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                          {doc.kind}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400 line-clamp-1">
-                        {doc.excerpt.replace(/\s+/g, ' ').trim()}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500">{doc.path}</p>
+                        return (
+                          <div
+                            key={doc.path}
+                            role="button"
+                            tabIndex={0}
+                            aria-pressed={isOpenRow}
+                            onClick={(e) => {
+                              if ((e.target as HTMLElement).closest('select, option, button, a')) {
+                                return;
+                              }
+                              handleToggleDocRow(doc.path);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleToggleDocRow(doc.path);
+                              }
+                            }}
+                            className={`p-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 ${
+                              isOpenRow
+                                ? 'bg-blue-950/35 border-l-2 border-l-blue-400'
+                                : 'hover:bg-slate-800/35'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center gap-2">
+                                <FileText
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    isOpenRow ? 'text-blue-300' : 'text-slate-400'
+                                  }`}
+                                />
+                                <span
+                                  className={`text-sm font-medium truncate ${
+                                    isOpenRow ? 'text-blue-200' : 'text-[#e5e9f0]'
+                                  }`}
+                                >
+                                  {doc.title}
+                                </span>
+                                <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                                  {doc.kind}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-400 line-clamp-1">
+                                {doc.excerpt.replace(/\s+/g, ' ').trim()}
+                              </p>
+                              <p className="text-[11px] font-mono text-slate-500 truncate">
+                                {doc.path}
+                              </p>
+                            </div>
+
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              className="flex flex-col items-end gap-1 shrink-0"
+                            >
+                              <select
+                                aria-label={`Status for ${doc.title}`}
+                                value={currentStatus}
+                                disabled={isUpdatingStatus}
+                                onChange={(e) => void handleDocStatusChange(doc.path, e.target.value)}
+                                className={`px-2 py-1 rounded border text-[11px] font-mono capitalize cursor-pointer focus:outline-none focus:border-blue-400 disabled:opacity-50 ${getDocStatusSelectClasses(
+                                  currentStatus,
+                                )}`}
+                              >
+                                {statusOptions.map((st) => (
+                                  <option
+                                    key={st}
+                                    value={st}
+                                    className="bg-slate-900 text-slate-200 capitalize"
+                                  >
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                              <span
+                                className="text-[10px] font-mono text-slate-400 tabular-nums"
+                                title="Date status was last changed"
+                              >
+                                {isUpdatingStatus ? 'Updating...' : doc.statusChangedAt || '—'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {filteredDocs.length === 0 && (
+                        <p className="p-4 text-xs text-slate-400">
+                          No indexed documents match that filter.
+                        </p>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenDocument(doc.path);
-                        onClose();
-                      }}
-                      className="px-3 py-1.5 rounded-md border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-                    >
-                      Open Document
-                    </button>
-                  </div>
-                ))}
-                {filteredDocs.length === 0 && (
-                  <p className="p-4 text-xs text-slate-400">No indexed documents match that filter.</p>
+                  </CollapsibleSectionCard>
+                )}
+
+                {splitActive && selectedDocPath && (
+                  <CollapsibleSectionCard
+                    id="panel-indexed-doc-viewer"
+                    title={selectedDocPath}
+                    titleClassName="font-mono"
+                    explanation="Inline document viewer and editor. Toggle between formatted Rendered Markdown, Raw text, or Edit mode to save changes directly to the workspace and re-sync LadybugDB memory without leaving Explorer."
+                    collapsed={isPanelCollapsed('panel-indexed-doc-viewer')}
+                    helpOpen={isHelpOpen('panel-indexed-doc-viewer')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-indexed-doc-viewer')}
+                    onToggleHelp={() => togglePanelHelp('panel-indexed-doc-viewer')}
+                    className="lg:min-h-0"
+                    leftControls={
+                      <div
+                        className="flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setDocListCollapsed((prev) => !prev)}
+                          title={
+                            docListCollapsed
+                              ? 'Show Indexed Docs list'
+                              : 'Collapse Indexed Docs list'
+                          }
+                          aria-label={
+                            docListCollapsed
+                              ? 'Show Indexed Docs list'
+                              : 'Collapse Indexed Docs list'
+                          }
+                          aria-expanded={!docListCollapsed}
+                          className="p-1.5 rounded-md border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors"
+                        >
+                          {docListCollapsed ? (
+                            <PanelLeftOpen className="w-3.5 h-3.5" />
+                          ) : (
+                            <PanelLeftClose className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCloseDocPane}
+                          title="Close document viewer"
+                          aria-label="Close document viewer"
+                          className="p-1.5 rounded-md border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors"
+                        >
+                          <PanelRightClose className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    }
+                    rightMeta={
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {selectedDocSummary && (
+                          <span className="hidden sm:inline text-[11px] font-mono text-slate-400 capitalize tabular-nums">
+                            {selectedDocSummary.status}
+                          </span>
+                        )}
+                        {isDocDirty && (
+                          <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap">
+                            · Unsaved
+                          </span>
+                        )}
+                        <div className="inline-flex items-center p-0.5 rounded-md border border-slate-800 bg-slate-950">
+                          {(
+                            [
+                              { id: 'rendered', label: 'Rendered', icon: Eye },
+                              { id: 'raw', label: 'Raw', icon: FileCode },
+                              { id: 'edit', label: 'Edit', icon: Edit3 },
+                            ] as const
+                          ).map((item) => {
+                            const ModeIcon = item.icon;
+                            const active = docViewMode === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  if (item.id === 'edit' && !isDocDirty) {
+                                    setDocDraft(docContent);
+                                  }
+                                  setDocViewMode(item.id);
+                                }}
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'bg-slate-800 text-[#e5e9f0]'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                <ModeIcon className="w-3 h-3" />
+                                <span>{item.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {docViewMode === 'edit' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!isDocDirty || docSaving}
+                              onClick={() => {
+                                setDocDraft(docContent);
+                                setDocSaveNotice(null);
+                                setDocSaveError(null);
+                              }}
+                              title="Discard unsaved changes"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Discard</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!isDocDirty || docSaving}
+                              onClick={() => void handleSaveInlineDoc()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-40 whitespace-nowrap"
+                            >
+                              <Save className="w-3 h-3" />
+                              <span>{docSaving ? 'Saving...' : 'Save'}</span>
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenDocument(selectedDocPath);
+                            onClose();
+                          }}
+                          title="Open in full Specs & Log editor"
+                          aria-label="Open in full Specs & Log editor"
+                          className="p-1.5 rounded border border-slate-800 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </div>
+                    }
+                  >
+                    {docSaveNotice && (
+                      <div className="px-4 py-2 border-b border-emerald-500/30 bg-emerald-950/25 flex items-center gap-2 text-xs text-emerald-300 shrink-0">
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>{docSaveNotice}</span>
+                      </div>
+                    )}
+                    {docSaveError && (
+                      <div className="px-4 py-2 border-b border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 shrink-0">
+                        {docSaveError}
+                      </div>
+                    )}
+                    <div className="p-5 flex-1 min-h-0 overflow-y-auto flex flex-col">
+                      {docLoading || loadedDocPath !== selectedDocPath ? (
+                        <p className="text-xs text-slate-400">Loading document...</p>
+                      ) : docViewMode === 'edit' ? (
+                        <div className="space-y-2 flex-1 flex flex-col min-h-0">
+                          <textarea
+                            value={docDraft}
+                            onChange={(e) => {
+                              setDocDraft(e.target.value);
+                              setDocSaveNotice(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                                e.preventDefault();
+                                if (isDocDirty && !docSaving) void handleSaveInlineDoc();
+                              }
+                            }}
+                            spellCheck={false}
+                            aria-label={`Edit ${selectedDocPath}`}
+                            className="w-full flex-1 min-h-[20rem] p-3.5 rounded-lg border border-slate-800 bg-slate-950 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none focus:border-blue-500 resize-y"
+                          />
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums shrink-0">
+                            <span>Saving updates workspace &amp; re-syncs LadybugDB automatically.</span>
+                            <span>{docDraft.split('\n').length} lines · Ctrl/Cmd+S to save</span>
+                          </div>
+                        </div>
+                      ) : docViewMode === 'raw' ? (
+                        <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap leading-relaxed">
+                          {docContent}
+                        </pre>
+                      ) : (
+                        <MarkdownViewer
+                          content={docContent}
+                          docPath={loadedDocPath || selectedDocPath}
+                          onNavigateDoc={(nextPath) => {
+                            setSelectedDocPath(nextPath);
+                            setDocPaneOpen(true);
+                            void loadInlineDocument(nextPath);
+                          }}
+                        />
+                      )}
+                    </div>
+                  </CollapsibleSectionCard>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {tab === 'lessons' && graph && (
-            <div className="space-y-3">
-              <p className="text-xs text-slate-400">
-                Operational guardrails and engineering rules carried automatically across every coding session.
-              </p>
-              <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/50">
+            <CollapsibleSectionCard
+              id="panel-lessons"
+              title="Lessons & Operational Guardrails"
+              icon={<ShieldAlert className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+              explanation="Verified engineering constraints and operational rules carried automatically across every coding session so mistakes are never repeated."
+              collapsed={isPanelCollapsed('panel-lessons')}
+              helpOpen={isHelpOpen('panel-lessons')}
+              onToggleCollapse={() => togglePanelCollapsed('panel-lessons')}
+              onToggleHelp={() => togglePanelHelp('panel-lessons')}
+              rightMeta={
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {graph.lessons.length} recorded
+                </span>
+              }
+            >
+              <div className="divide-y divide-slate-800/80">
                 {graph.lessons.map((lesson) => (
                   <div key={lesson.id} className="p-4 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -929,334 +1466,369 @@ export function MemoryExplorer({
                   </div>
                 ))}
               </div>
-            </div>
+            </CollapsibleSectionCard>
           )}
 
-          {tab === 'activity' && (
-            <div className="space-y-4">
-              {/* Top Row: Collapsible MCP Servers (left, drives height) + Recent Memory Operations (right, matches MCP Servers height) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-              {/* Collapsible MCP Servers Summary List */}
-              <div className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={toggleServersSection}
-                  aria-expanded={serversExpanded}
-                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors"
-                >
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#e5e9f0]">
-                    {serversExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                    )}
-                    <span>MCP Servers</span>
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {(effectiveActivity?.servers || []).length} configured
-                  </span>
-                </button>
+          {tab === 'activity' && (() => {
+            const serversCollapsed = isPanelCollapsed('panel-mcp-servers');
+            const recentOpsCollapsed = isPanelCollapsed('panel-recent-ops');
+            const bothTopExpanded = !serversCollapsed && !recentOpsCollapsed;
 
-                {serversExpanded && (
-                  <div className="divide-y divide-slate-800/70 border-t border-slate-800">
-                    {(effectiveActivity?.servers || []).map((srv) => {
-                      const isExpanded = Boolean(expandedServers[srv.name]);
-                      const isConnected = srv.status === 'connected';
-                      const isWarning =
-                        srv.status === 'starting' ||
-                        srv.status === 'warming' ||
-                        srv.status === 'pending';
-                      const hasRecentEvent = srv.lastEvent?.ts
-                        ? nowMs - Date.parse(srv.lastEvent.ts) < 6000
-                        : false;
-                      const isPulsing =
-                        Boolean(srv.activeOp) ||
-                        hasRecentEvent ||
-                        (pulseUntilByServer[srv.name] || 0) > nowMs;
-                      const meta = getServerMeta(srv, graph, ladybugStats, decision);
-                      const statusLabel = srv.activeOp
-                        ? `${srv.name}: active (${srv.activeOp.op})`
-                        : isPulsing
-                          ? `${srv.name}: recent MCP operation`
-                          : `${srv.name}: ${srv.status}`;
+            const events = effectiveActivity?.events || [];
+            const cbmRepos = effectiveActivity?.codebaseStats || [];
+            const docsList = graph?.docs || [];
+            const docKindCounts = new Map<string, number>();
+            for (const d of docsList) {
+              docKindCounts.set(d.kind, (docKindCounts.get(d.kind) || 0) + 1);
+            }
+            const docBars = Array.from(docKindCounts.entries()).sort((a, b) => b[1] - a[1]);
+            const maxDocCount = Math.max(1, ...docBars.map((b) => b[1]));
 
-                      return (
-                        <div key={srv.name}>
-                          <button
-                            type="button"
-                            onClick={() => toggleServerRow(srv.name)}
-                            aria-expanded={isExpanded}
-                            className="w-full px-4 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-slate-900/60 transition-colors"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {isExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              ) : (
-                                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              )}
-                              <span className="font-mono text-xs font-semibold text-[#e5e9f0] shrink-0">
-                                {srv.name}
-                              </span>
-                              <span className="text-xs text-slate-400 truncate">
-                                {srv.stateLabel}
-                              </span>
-                            </div>
+            const edgeTotals = [
+              {
+                label: 'DEPENDS_ON',
+                count: graph?.dependsOn.length ?? 0,
+                color: 'bg-blue-500',
+                labelClass: 'text-blue-300',
+                valueClass: 'text-blue-200',
+              },
+              {
+                label: 'GOVERNS',
+                count: graph?.governs.length ?? 0,
+                color: 'bg-emerald-500',
+                labelClass: 'text-emerald-300',
+                valueClass: 'text-emerald-200',
+              },
+              {
+                label: 'MAPS_FROM',
+                count: graph?.mapsFrom.length ?? 0,
+                color: 'bg-amber-500',
+                labelClass: 'text-amber-300',
+                valueClass: 'text-amber-200',
+              },
+            ];
+            const maxEdgeCount = Math.max(1, ...edgeTotals.map((e) => e.count));
 
-                            <div className="flex items-center gap-3 shrink-0">
-                              {srv.lastEvent && (
-                                <span className="hidden sm:inline text-[11px] font-mono text-slate-500 tabular-nums">
-                                  {srv.lastEvent.op} · {formatRelativeTime(srv.lastEvent.ts)}
+            const visibleDocBars = docBars.slice(0, 5);
+            const rsRepo =
+              cbmRepos.find((r) => r.name.includes('Excalidraw-rs')) || cbmRepos[0] || null;
+            const upstreamRepo =
+              cbmRepos.find((r) => r.name.includes('upstream')) || null;
+            const maxCbmNodes = Math.max(1, ...cbmRepos.map((r) => r.nodes || 0));
+
+            const baseLeftRows = edgeTotals.length + visibleDocBars.length;
+            const targetSymbolCount = Math.max(4, baseLeftRows - cbmRepos.length);
+            const visibleLabels = rsRepo ? rsRepo.nodeLabels.slice(0, targetSymbolCount) : [];
+            const rightActualRows = cbmRepos.length + visibleLabels.length;
+            const totalColumnBarRows = Math.max(baseLeftRows, rightActualRows, 6);
+
+            const leftBottomSlots = Math.max(1, totalColumnBarRows - edgeTotals.length);
+            const leftPadCount = Math.max(0, leftBottomSlots - visibleDocBars.length);
+
+            const rightTopSlots = Math.max(1, cbmRepos.length);
+            const rightBottomSlots = Math.max(1, totalColumnBarRows - rightTopSlots);
+            const rightTopPadCount = Math.max(0, rightTopSlots - cbmRepos.length);
+            const rightBottomPadCount = Math.max(0, rightBottomSlots - visibleLabels.length);
+
+            const chartEvents = [...events].slice(0, 24).reverse();
+            const maxLatency = Math.max(10, ...chartEvents.map((e) => Math.max(1, e.durationMs || 0)));
+            const avgLatency = events.length
+              ? Math.round(events.reduce((s, e) => s + (e.durationMs || 0), 0) / events.length)
+              : 0;
+            const peakLatency = events.length
+              ? Math.max(...events.map((e) => e.durationMs || 0))
+              : 0;
+
+            let readOps = 0;
+            let writeOps = 0;
+            let decideOps = 0;
+            let controlOps = 0;
+            for (const ev of events) {
+              const op = (ev.op || '').toLowerCase();
+              if (ev.server === 'decision-model' || op.includes('decide')) {
+                decideOps += 1;
+              } else if (
+                op.includes('write') ||
+                op.includes('sync') ||
+                op.includes('index') ||
+                op.includes('update') ||
+                op.includes('add')
+              ) {
+                writeOps += 1;
+              } else if (
+                op.includes('read') ||
+                op.includes('search') ||
+                op.includes('get') ||
+                op.includes('graph') ||
+                op.includes('list') ||
+                op.includes('orient') ||
+                op.includes('trace')
+              ) {
+                readOps += 1;
+              } else {
+                controlOps += 1;
+              }
+            }
+            const totalMix = Math.max(1, readOps + writeOps + decideOps + controlOps);
+
+            const coverageRows =
+              effectiveActivity?.moduleCoverage && effectiveActivity.moduleCoverage.length > 0
+                ? effectiveActivity.moduleCoverage
+                : (graph?.crates || []).map((c) => ({
+                    name: c.name,
+                    status: c.status,
+                    governsDocs: (graph?.governs || []).filter((g) => g.crate === c.name).length,
+                    upstreamRefs: (graph?.mapsFrom || []).filter((m) => m.crate === c.name).length,
+                    astFiles: 0,
+                    astNodes: 0,
+                    astEdges: 0,
+                  }));
+            const maxSpecs = Math.max(
+              1,
+              ...coverageRows.map((m) => m.governsDocs + m.upstreamRefs),
+            );
+            const maxAst = Math.max(1, ...coverageRows.map((m) => m.astNodes));
+            const writtenOrVerified = coverageRows.filter(
+              (m) => m.status === 'written' || m.status === 'verified',
+            ).length;
+
+            const rm = effectiveActivity?.retrievalMetrics;
+            const memTotal = rm?.totalMemoryCalls ?? 0;
+            const memOk = rm?.successfulCalls ?? 0;
+            const memErr = rm?.failedCalls ?? 0;
+            const hitPct = rm?.hitRatePct ?? null;
+            const decisionCalls = rm?.decisionCalls ?? 0;
+            const decisionAvgMs = rm?.decisionAvgMs ?? null;
+            const avgLookupMs = rm?.avgLookupMs ?? null;
+            const totalObserved = memTotal + decisionCalls;
+            const offloadPct =
+              totalObserved > 0 ? Math.round((decisionCalls / totalObserved) * 100) : 0;
+
+            return (
+              <div className="space-y-4">
+                {/* Row 1: MCP Servers + Recent Memory Operations */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+                  <CollapsibleSectionCard
+                    id="panel-mcp-servers"
+                    title="MCP Servers"
+                    icon={<Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    explanation="Shows the real-time connection health, transport endpoints, and indexed scopes of ExoFactory's three background intelligence services: LadybugDB Operational Memory, Codebase Memory AST search, and the local Julia-1-ONNX Decision Model. Expand any server row to inspect its latest operations."
+                    collapsed={serversCollapsed}
+                    helpOpen={isHelpOpen('panel-mcp-servers')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-mcp-servers')}
+                    onToggleHelp={() => togglePanelHelp('panel-mcp-servers')}
+                    rightMeta={
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {(effectiveActivity?.servers || []).length} configured
+                      </span>
+                    }
+                  >
+                    <div className="divide-y divide-slate-800/70">
+                      {(effectiveActivity?.servers || []).map((srv) => {
+                        const isExpanded = Boolean(expandedServers[srv.name]);
+                        const isConnected = srv.status === 'connected';
+                        const isWarning =
+                          srv.status === 'starting' ||
+                          srv.status === 'warming' ||
+                          srv.status === 'pending';
+                        const hasRecentEvent = srv.lastEvent?.ts
+                          ? nowMs - Date.parse(srv.lastEvent.ts) < 6000
+                          : false;
+                        const isPulsing =
+                          Boolean(srv.activeOp) ||
+                          hasRecentEvent ||
+                          (pulseUntilByServer[srv.name] || 0) > nowMs;
+                        const meta = getServerMeta(srv, graph, ladybugStats, decision);
+                        const statusLabel = srv.activeOp
+                          ? `${srv.name}: active (${srv.activeOp.op})`
+                          : isPulsing
+                            ? `${srv.name}: recent MCP operation`
+                            : `${srv.name}: ${srv.status}`;
+
+                        return (
+                          <div key={srv.name}>
+                            <button
+                              type="button"
+                              onClick={() => toggleServerRow(srv.name)}
+                              aria-expanded={isExpanded}
+                              className="w-full px-4 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-slate-900/60 transition-colors"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                )}
+                                <span className="font-mono text-xs font-semibold text-[#e5e9f0] shrink-0">
+                                  {srv.name}
                                 </span>
-                              )}
-                              <LiveStatusLight
-                                pulsing={isPulsing}
-                                healthy={isConnected}
-                                warning={isWarning}
-                                label={statusLabel}
-                              />
-                            </div>
-                          </button>
-
-                          {isExpanded && (
-                            <div className="px-4 py-3.5 bg-slate-900/45 border-t border-slate-800/60 space-y-3">
-                              <p className="text-xs text-slate-300 leading-relaxed">{meta.role}</p>
-
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-                                <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
-                                  <div className="text-[11px] font-medium text-slate-400">
-                                    Transport &amp; Endpoint
-                                  </div>
-                                  <div className="font-mono text-[11px] text-slate-200 break-words">
-                                    {meta.transport}
-                                  </div>
-                                </div>
-                                <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
-                                  <div className="text-[11px] font-medium text-slate-400">
-                                    {meta.scopeLabel}
-                                  </div>
-                                  <div className="text-[11px] text-slate-200 break-words">
-                                    {meta.scopeValue}
-                                  </div>
-                                </div>
-                                <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
-                                  <div className="text-[11px] font-medium text-slate-400">
-                                    Last Operation
-                                  </div>
-                                  <div className="font-mono text-[11px] text-slate-200 tabular-nums">
-                                    {srv.lastEvent
-                                      ? `${srv.lastEvent.op} · ${srv.lastEvent.target} (${srv.lastEvent.durationMs}ms · ${formatRelativeTime(srv.lastEvent.ts)})`
-                                      : 'No operations recorded yet'}
-                                  </div>
-                                </div>
+                                <span className="text-xs text-slate-400 truncate">
+                                  {srv.stateLabel}
+                                </span>
                               </div>
 
-                              {srv.recentEvents.length > 0 && (
-                                <div className="space-y-1">
-                                  <div className="text-[11px] font-medium text-slate-400">
-                                    Recent Calls on {srv.name}
+                              <div className="flex items-center gap-3 shrink-0">
+                                {srv.lastEvent && (
+                                  <span className="hidden sm:inline text-[11px] font-mono text-slate-500 tabular-nums">
+                                    {srv.lastEvent.op} · {formatRelativeTime(srv.lastEvent.ts)}
+                                  </span>
+                                )}
+                                <LiveStatusLight
+                                  pulsing={isPulsing}
+                                  healthy={isConnected}
+                                  warning={isWarning}
+                                  label={statusLabel}
+                                />
+                              </div>
+                            </button>
+
+                            {isExpanded && (
+                              <div className="px-4 py-3.5 bg-slate-900/45 border-t border-slate-800/60 space-y-3">
+                                <p className="text-xs text-slate-300 leading-relaxed">{meta.role}</p>
+
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                                  <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
+                                    <div className="text-[11px] font-medium text-slate-400">
+                                      Transport &amp; Endpoint
+                                    </div>
+                                    <div className="font-mono text-[11px] text-slate-200 break-words">
+                                      {meta.transport}
+                                    </div>
                                   </div>
-                                  <div className="divide-y divide-slate-800/50 rounded border border-slate-800/80 bg-slate-950/50">
-                                    {srv.recentEvents.slice(0, 4).map((ev) => (
-                                      <div
-                                        key={ev.id}
-                                        className="px-3 py-1.5 flex items-center justify-between gap-3 text-[11px]"
-                                      >
-                                        <div className="flex items-center gap-2.5 min-w-0">
-                                          <span className="font-mono text-blue-300 shrink-0">
-                                            {ev.op}
-                                          </span>
-                                          <span className="text-slate-300 truncate">
-                                            {ev.target}
-                                          </span>
-                                        </div>
-                                        <span className="font-mono text-slate-500 shrink-0 tabular-nums">
-                                          {ev.durationMs}ms · {formatRelativeTime(ev.ts)}
-                                        </span>
-                                      </div>
-                                    ))}
+                                  <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
+                                    <div className="text-[11px] font-medium text-slate-400">
+                                      {meta.scopeLabel}
+                                    </div>
+                                    <div className="text-[11px] text-slate-200 break-words">
+                                      {meta.scopeValue}
+                                    </div>
+                                  </div>
+                                  <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
+                                    <div className="text-[11px] font-medium text-slate-400">
+                                      Last Operation
+                                    </div>
+                                    <div className="font-mono text-[11px] text-slate-200 tabular-nums">
+                                      {srv.lastEvent
+                                        ? `${srv.lastEvent.op} · ${srv.lastEvent.target} (${srv.lastEvent.durationMs}ms · ${formatRelativeTime(srv.lastEvent.ts)})`
+                                        : 'No operations recorded yet'}
+                                    </div>
                                   </div>
                                 </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
 
-              {/* Collapsible Recent Memory Operations (matches MCP Servers height on desktop without stretching collapsed headers) */}
-              <div className={serversExpanded && recentOpsExpanded ? 'lg:relative lg:h-full' : ''}>
-                <div
-                  className={`rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden flex flex-col ${
-                    serversExpanded && recentOpsExpanded ? 'lg:absolute lg:inset-0' : ''
-                  }`}
-                >
-                <button
-                  type="button"
-                  onClick={toggleRecentOpsSection}
-                  aria-expanded={recentOpsExpanded}
-                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/50 transition-colors shrink-0"
-                >
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#e5e9f0]">
-                    {recentOpsExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                    )}
-                    <span>Recent Memory Operations</span>
-                  </span>
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {effectiveActivity?.events.length ?? 0} recent events
-                  </span>
-                </button>
+                                {srv.recentEvents.length > 0 && (
+                                  <div className="space-y-1">
+                                    <div className="text-[11px] font-medium text-slate-400">
+                                      Recent Calls on {srv.name}
+                                    </div>
+                                    <div className="divide-y divide-slate-800/50 rounded border border-slate-800/80 bg-slate-950/50">
+                                      {srv.recentEvents.slice(0, 4).map((ev) => (
+                                        <div
+                                          key={ev.id}
+                                          className="px-3 py-1.5 flex items-center justify-between gap-3 text-[11px]"
+                                        >
+                                          <div className="flex items-center gap-2.5 min-w-0">
+                                            <span className="font-mono text-blue-300 shrink-0">
+                                              {ev.op}
+                                            </span>
+                                            <span className="text-slate-300 truncate">
+                                              {ev.target}
+                                            </span>
+                                          </div>
+                                          <span className="font-mono text-slate-500 shrink-0 tabular-nums">
+                                            {ev.durationMs}ms · {formatRelativeTime(ev.ts)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </CollapsibleSectionCard>
 
-                {recentOpsExpanded && (
-                  <div
-                    className={`divide-y divide-slate-800/70 border-t border-slate-800 overflow-y-auto ${
-                      serversExpanded ? 'max-h-60 lg:max-h-none lg:flex-1 lg:min-h-0' : 'max-h-48'
-                    }`}
-                  >
-                    {(effectiveActivity?.events || []).map((ev) => (
-                      <div
-                        key={ev.id}
-                        className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <GitBranch className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span className="font-mono text-slate-400 w-28 shrink-0 truncate">
-                            {ev.server}
-                          </span>
-                          <span className="font-mono font-medium text-blue-300 shrink-0">
-                            {ev.op}
-                          </span>
-                          <span className="text-slate-300 truncate">{ev.target}</span>
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
-                          <span>{ev.durationMs}ms</span>
-                          <span className="inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {formatRelativeTime(ev.ts)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                    {(!effectiveActivity || effectiveActivity.events.length === 0) && (
-                      <p className="p-4 text-xs text-slate-400">
-                        Waiting for live MCP activity events...
-                      </p>
-                    )}
-                  </div>
-                )}
-                </div>
-              </div>
-              </div>
-              {/* Dual-Memory Visual Insights: stays anchored in remaining viewport height */}
-              {(() => {
-                const events = effectiveActivity?.events || [];
-                const cbmRepos = effectiveActivity?.codebaseStats || [];
-                const docsList = graph?.docs || [];
-                const docKindCounts = new Map<string, number>();
-                for (const d of docsList) {
-                  docKindCounts.set(d.kind, (docKindCounts.get(d.kind) || 0) + 1);
-                }
-                const docBars = Array.from(docKindCounts.entries()).sort((a, b) => b[1] - a[1]);
-                const maxDocCount = Math.max(1, ...docBars.map((b) => b[1]));
-
-                const edgeTotals = [
-                  {
-                    label: 'DEPENDS_ON',
-                    count: graph?.dependsOn.length ?? 0,
-                    color: 'bg-blue-500',
-                    labelClass: 'text-blue-300',
-                    valueClass: 'text-blue-200',
-                  },
-                  {
-                    label: 'GOVERNS',
-                    count: graph?.governs.length ?? 0,
-                    color: 'bg-emerald-500',
-                    labelClass: 'text-emerald-300',
-                    valueClass: 'text-emerald-200',
-                  },
-                  {
-                    label: 'MAPS_FROM',
-                    count: graph?.mapsFrom.length ?? 0,
-                    color: 'bg-amber-500',
-                    labelClass: 'text-amber-300',
-                    valueClass: 'text-amber-200',
-                  },
-                ];
-                const maxEdgeCount = Math.max(1, ...edgeTotals.map((e) => e.count));
-
-                const chartEvents = [...events].slice(0, 24).reverse();
-                const maxLatency = Math.max(10, ...chartEvents.map((e) => Math.max(1, e.durationMs || 0)));
-                const avgLatency = events.length
-                  ? Math.round(events.reduce((s, e) => s + (e.durationMs || 0), 0) / events.length)
-                  : 0;
-                const peakLatency = events.length
-                  ? Math.max(...events.map((e) => e.durationMs || 0))
-                  : 0;
-
-                let readOps = 0;
-                let writeOps = 0;
-                let decideOps = 0;
-                let controlOps = 0;
-                for (const ev of events) {
-                  const op = (ev.op || '').toLowerCase();
-                  if (ev.server === 'decision-model' || op.includes('decide')) {
-                    decideOps += 1;
-                  } else if (
-                    op.includes('write') ||
-                    op.includes('sync') ||
-                    op.includes('index') ||
-                    op.includes('update') ||
-                    op.includes('add')
-                  ) {
-                    writeOps += 1;
-                  } else if (
-                    op.includes('read') ||
-                    op.includes('search') ||
-                    op.includes('get') ||
-                    op.includes('graph') ||
-                    op.includes('list') ||
-                    op.includes('orient') ||
-                    op.includes('trace')
-                  ) {
-                    readOps += 1;
-                  } else {
-                    controlOps += 1;
-                  }
-                }
-                const totalMix = Math.max(1, readOps + writeOps + decideOps + controlOps);
-                const rsRepo =
-                  cbmRepos.find((r) => r.name.includes('Excalidraw-rs')) || cbmRepos[0] || null;
-                const upstreamRepo =
-                  cbmRepos.find((r) => r.name.includes('upstream')) || null;
-                const maxCbmNodes = Math.max(1, ...cbmRepos.map((r) => r.nodes || 0));
-
-                return (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-                    {/* Chart 1 (Row 1 Left): Dual-Memory Footprint (LadybugDB Graph + Codebase Memory AST) */}
-                    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 flex flex-col gap-4 h-full">
-                      <div className="flex items-center justify-between gap-3 shrink-0">
-                        <div>
-                          <h4 className="text-xs font-semibold text-[#e5e9f0]">
-                            Dual-Memory Footprint &amp; Coverage
-                          </h4>
-                          <p className="text-[11px] text-slate-400">
-                            LadybugDB operational graph vs Codebase Memory structural AST SQLite indexes
-                          </p>
-                        </div>
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                          {(ladybugStats?.crates ?? totalCrates) + (ladybugStats?.docs ?? docsList.length)} graph nodes ·{' '}
-                          {cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} AST nodes
+                  <div className={bothTopExpanded ? 'lg:relative lg:h-full' : ''}>
+                    <CollapsibleSectionCard
+                      id="panel-recent-ops"
+                      title="Recent Memory Operations"
+                      icon={<Activity className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
+                      explanation="Live chronological audit trail of every read query, document sync, AST index lookup, and triage decision handled by the MCP services. This confirms active agent grounding in real time without tailing raw logs."
+                      collapsed={recentOpsCollapsed}
+                      helpOpen={isHelpOpen('panel-recent-ops')}
+                      onToggleCollapse={() => togglePanelCollapsed('panel-recent-ops')}
+                      onToggleHelp={() => togglePanelHelp('panel-recent-ops')}
+                      expandedClassName={bothTopExpanded ? 'lg:absolute lg:inset-0' : ''}
+                      rightMeta={
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          {events.length} recent events
                         </span>
+                      }
+                    >
+                      <div
+                        className={`divide-y divide-slate-800/70 overflow-y-auto ${
+                          !serversCollapsed
+                            ? 'max-h-60 lg:max-h-none lg:flex-1 lg:min-h-0'
+                            : 'max-h-48'
+                        }`}
+                      >
+                        {events.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <GitBranch className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <span className="font-mono text-slate-400 w-28 shrink-0 truncate">
+                                {ev.server}
+                              </span>
+                              <span className="font-mono font-medium text-blue-300 shrink-0">
+                                {ev.op}
+                              </span>
+                              <span className="text-slate-300 truncate">{ev.target}</span>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                              <span>{ev.durationMs}ms</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3" />
+                                {formatRelativeTime(ev.ts)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                        {events.length === 0 && (
+                          <p className="p-4 text-xs text-slate-400">
+                            Waiting for live MCP activity events...
+                          </p>
+                        )}
                       </div>
+                    </CollapsibleSectionCard>
+                  </div>
+                </div>
 
+                {/* Row 2: Dual-Memory Footprint & Coverage + Per-Module Spec-to-Code Coverage */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+                  <CollapsibleSectionCard
+                    id="panel-dual-footprint"
+                    title="Dual-Memory Footprint & Coverage"
+                    explanation="Compares high-level architecture memory in LadybugDB (dependencies, governing docs, and upstream mappings) on the left against indexed AST code symbols (files, symbols, and call graphs) on the right. Balanced equal-height bars let you spot indexing gaps at a glance."
+                    collapsed={isPanelCollapsed('panel-dual-footprint')}
+                    helpOpen={isHelpOpen('panel-dual-footprint')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-dual-footprint')}
+                    onToggleHelp={() => togglePanelHelp('panel-dual-footprint')}
+                    rightMeta={
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {(ladybugStats?.crates ?? totalCrates) + (ladybugStats?.docs ?? docsList.length)} graph nodes ·{' '}
+                        {cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} AST nodes
+                      </span>
+                    }
+                  >
+                    <div className="p-4 flex-1 min-h-0 flex flex-col">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 min-h-0">
-                        {/* LadybugDB Coverage */}
-                        <div className="flex flex-col gap-3 min-h-0 h-full">
+                        {/* Left Column: LadybugDB Knowledge Graph */}
+                        <div className="flex flex-col gap-2.5 min-h-0 h-full">
                           <div className="flex items-center justify-between text-[11px] font-medium text-emerald-300 shrink-0">
                             <span>LadybugDB Knowledge Graph</span>
                             <span className="font-mono text-slate-400 tabular-nums">
@@ -1264,55 +1836,64 @@ export function MemoryExplorer({
                             </span>
                           </div>
                           <div
-                            className="flex flex-col gap-2 min-h-0"
-                            style={{ flexGrow: Math.max(1, edgeTotals.length), flexBasis: 0 }}
+                            className="flex-1 min-h-0 grid gap-2"
+                            style={{
+                              gridTemplateRows: `repeat(${edgeTotals.length}, minmax(30px, 1fr)) auto repeat(${leftBottomSlots}, minmax(30px, 1fr))`,
+                            }}
                           >
                             {edgeTotals.map((edge) => (
-                              <div key={edge.label} className="flex-1 flex flex-col gap-1 min-h-[24px]">
-                                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
+                              <div
+                                key={edge.label}
+                                className="h-full min-h-[30px] flex flex-col justify-center gap-1"
+                              >
+                                <div className="flex items-center justify-between text-[10px] font-mono leading-tight tabular-nums shrink-0">
                                   <span className={edge.labelClass}>{edge.label}</span>
                                   <span className={`font-semibold ${edge.valueClass}`}>{edge.count}</span>
                                 </div>
-                                <div className="flex-1 min-h-[8px] rounded-md bg-slate-900 overflow-hidden">
+                                <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
                                   <div
                                     className={`h-full rounded-md transition-all ${edge.color}`}
-                                    style={{ width: `${Math.max(4, Math.round((edge.count / maxEdgeCount) * 100))}%` }}
+                                    style={{
+                                      width: `${Math.max(4, Math.round((edge.count / maxEdgeCount) * 100))}%`,
+                                    }}
                                   />
                                 </div>
                               </div>
                             ))}
-                          </div>
-                          {docBars.length > 0 && (() => {
-                            const visibleDocBars = docBars.slice(0, 5);
-                            return (
+
+                            <div className="pt-2 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono leading-tight text-emerald-300/80">
+                              <span>Document Kinds Indexed</span>
+                              <span className="text-slate-500 tabular-nums">
+                                {docBars.length} kinds
+                              </span>
+                            </div>
+
+                            {visibleDocBars.map(([kind, count]) => (
                               <div
-                                className="pt-2 border-t border-slate-800/70 flex flex-col gap-2 min-h-0"
-                                style={{ flexGrow: visibleDocBars.length, flexBasis: 0 }}
+                                key={kind}
+                                className="h-full min-h-[30px] flex flex-col justify-center gap-1"
                               >
-                                <div className="text-[10px] font-mono text-emerald-300/80 shrink-0">
-                                  Document Kinds Indexed
+                                <div className="flex items-center justify-between text-[10px] font-mono leading-tight tabular-nums shrink-0">
+                                  <span className="text-emerald-300 truncate">{kind}</span>
+                                  <span className="text-emerald-200 font-semibold">{count}</span>
                                 </div>
-                                {visibleDocBars.map(([kind, count]) => (
-                                  <div key={kind} className="flex-1 flex flex-col gap-1 min-h-[24px]">
-                                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
-                                      <span className="text-emerald-300 truncate">{kind}</span>
-                                      <span className="text-emerald-200 font-semibold">{count}</span>
-                                    </div>
-                                    <div className="flex-1 min-h-[8px] rounded-md bg-slate-900 overflow-hidden">
-                                      <div
-                                        className="h-full rounded-md bg-emerald-400/85 transition-all"
-                                        style={{ width: `${Math.round((count / maxDocCount) * 100)}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                ))}
+                                <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-md bg-emerald-400/85 transition-all"
+                                    style={{ width: `${Math.max(6, Math.round((count / maxDocCount) * 100))}%` }}
+                                  />
+                                </div>
                               </div>
-                            );
-                          })()}
+                            ))}
+
+                            {Array.from({ length: leftPadCount }).map((_, idx) => (
+                              <div key={`left-pad-${idx}`} aria-hidden="true" className="min-h-[30px]" />
+                            ))}
+                          </div>
                         </div>
 
-                        {/* Codebase Memory AST Footprint */}
-                        <div className="flex flex-col gap-3 min-h-0 h-full">
+                        {/* Right Column: Codebase Memory AST Index */}
+                        <div className="flex flex-col gap-2.5 min-h-0 h-full">
                           <div className="flex items-center justify-between text-[11px] font-medium text-blue-300 shrink-0">
                             <span>Codebase Memory AST Index</span>
                             <span className="font-mono text-slate-400 tabular-nums">
@@ -1320,249 +1901,230 @@ export function MemoryExplorer({
                             </span>
                           </div>
                           {cbmRepos.length > 0 ? (
-                            <div className="flex-1 flex flex-col gap-3 min-h-0">
-                              <div
-                                className="flex flex-col gap-2 min-h-0"
-                                style={{ flexGrow: Math.max(1, cbmRepos.length), flexBasis: 0 }}
-                              >
-                                {cbmRepos.map((repo) => (
-                                  <div key={repo.name} className="flex-1 flex flex-col gap-1 min-h-[28px]">
-                                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
-                                      <span className="text-slate-200 truncate">{repo.name}</span>
-                                      <span className="text-slate-400 shrink-0">
-                                        {repo.nodes.toLocaleString()}n · {repo.edges.toLocaleString()}e
-                                      </span>
-                                    </div>
-                                    <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
-                                      <div
-                                        className={`h-full rounded-md transition-all ${
-                                          repo.name.includes('Excalidraw-rs') ? 'bg-blue-500' : 'bg-cyan-500/75'
-                                        }`}
-                                        style={{ width: `${Math.max(6, Math.round((repo.nodes / maxCbmNodes) * 100))}%` }}
-                                      />
-                                    </div>
+                            <div
+                              className="flex-1 min-h-0 grid gap-2"
+                              style={{
+                                gridTemplateRows: `repeat(${rightTopSlots}, minmax(30px, 1fr)) auto repeat(${rightBottomSlots}, minmax(30px, 1fr))`,
+                              }}
+                            >
+                              {cbmRepos.map((repo) => (
+                                <div
+                                  key={repo.name}
+                                  className="h-full min-h-[30px] flex flex-col justify-center gap-1"
+                                >
+                                  <div className="flex items-center justify-between text-[10px] font-mono leading-tight tabular-nums shrink-0">
+                                    <span className="text-slate-200 truncate">{repo.name}</span>
+                                    <span className="text-slate-400 shrink-0">
+                                      {repo.nodes.toLocaleString()}n · {repo.edges.toLocaleString()}e
+                                    </span>
                                   </div>
-                                ))}
+                                  <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-md transition-all ${
+                                        repo.name.includes('Excalidraw-rs')
+                                          ? 'bg-blue-500'
+                                          : 'bg-cyan-500/75'
+                                      }`}
+                                      style={{
+                                        width: `${Math.max(6, Math.round((repo.nodes / maxCbmNodes) * 100))}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                              {Array.from({ length: rightTopPadCount }).map((_, idx) => (
+                                <div key={`rtop-pad-${idx}`} aria-hidden="true" className="min-h-[30px]" />
+                              ))}
+
+                              <div className="pt-2 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono leading-tight text-slate-400">
+                                <span>Excalidraw-rs Symbols</span>
+                                <span className="tabular-nums text-slate-500">
+                                  {rsRepo ? `${rsRepo.vectors} vecs` : 'Indexing...'}
+                                  {upstreamRepo ? ` · ${(upstreamRepo.vectors || 0).toLocaleString()} ref` : ''}
+                                </span>
                               </div>
 
-                              {rsRepo && rsRepo.nodeLabels.length > 0 && (() => {
-                                const visibleLabels = rsRepo.nodeLabels.slice(0, 5);
-                                return (
-                                  <div
-                                    className="pt-2 border-t border-slate-800/70 flex flex-col gap-2 min-h-0"
-                                    style={{ flexGrow: visibleLabels.length, flexBasis: 0 }}
-                                  >
-                                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 shrink-0">
-                                      <span>Excalidraw-rs Symbols</span>
-                                      <span>
-                                        {rsRepo.vectors} vecs{upstreamRepo ? ` · ${(upstreamRepo.vectors || 0).toLocaleString()} ref` : ''}
-                                      </span>
-                                    </div>
-                                    {visibleLabels.map((nl) => (
-                                      <div key={nl.label} className="flex-1 flex flex-col gap-1 min-h-[24px]">
-                                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums shrink-0">
-                                          <span className="text-blue-300 truncate">{nl.label}</span>
-                                          <span className="text-blue-200 font-semibold">{nl.count}</span>
-                                        </div>
-                                        <div className="flex-1 min-h-[8px] rounded-md bg-slate-900 overflow-hidden">
-                                          <div
-                                            className="h-full rounded-md bg-blue-400/85 transition-all"
-                                            style={{
-                                              width: `${Math.max(
-                                                6,
-                                                Math.round((nl.count / Math.max(1, rsRepo.nodeLabels[0].count)) * 100),
-                                              )}%`,
-                                            }}
-                                          />
-                                        </div>
-                                      </div>
-                                    ))}
+                              {visibleLabels.map((nl) => (
+                                <div
+                                  key={nl.label}
+                                  className="h-full min-h-[30px] flex flex-col justify-center gap-1"
+                                >
+                                  <div className="flex items-center justify-between text-[10px] font-mono leading-tight tabular-nums shrink-0">
+                                    <span className="text-blue-300 truncate">{nl.label}</span>
+                                    <span className="text-blue-200 font-semibold">{nl.count}</span>
                                   </div>
-                                );
-                              })()}
+                                  <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-md bg-blue-400/85 transition-all"
+                                      style={{
+                                        width: `${Math.max(
+                                          6,
+                                          Math.round(
+                                            (nl.count / Math.max(1, rsRepo?.nodeLabels[0]?.count ?? 1)) * 100,
+                                          ),
+                                        )}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                              {Array.from({ length: rightBottomPadCount }).map((_, idx) => (
+                                <div key={`rbot-pad-${idx}`} aria-hidden="true" className="min-h-[30px]" />
+                              ))}
                             </div>
                           ) : (
-                            <p className="text-[11px] text-slate-500">
+                            <div className="flex-1 flex items-center justify-center rounded border border-slate-800/70 bg-slate-900/30 p-4 text-[11px] text-slate-500">
                               Indexing workspace AST nodes &amp; call edges...
-                            </p>
+                            </div>
                           )}
                         </div>
                       </div>
                     </div>
+                  </CollapsibleSectionCard>
 
-                    {/* Chart 2 (Row 1 Right): Per-Module Spec-to-Code Coverage */}
-                    {(() => {
-                      const coverageRows =
-                        effectiveActivity?.moduleCoverage && effectiveActivity.moduleCoverage.length > 0
-                          ? effectiveActivity.moduleCoverage
-                          : (graph?.crates || []).map((c) => ({
-                              name: c.name,
-                              status: c.status,
-                              governsDocs: (graph?.governs || []).filter((g) => g.crate === c.name).length,
-                              upstreamRefs: (graph?.mapsFrom || []).filter((m) => m.crate === c.name).length,
-                              astFiles: 0,
-                              astNodes: 0,
-                              astEdges: 0,
-                            }));
-                      const maxSpecs = Math.max(
-                        1,
-                        ...coverageRows.map((m) => m.governsDocs + m.upstreamRefs),
-                      );
-                      const maxAst = Math.max(1, ...coverageRows.map((m) => m.astNodes));
-                      const writtenOrVerified = coverageRows.filter(
-                        (m) => m.status === 'written' || m.status === 'verified',
-                      ).length;
-
-                      return (
-                        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-3">
-                          <div className="flex items-center justify-between gap-3">
-                            <div>
-                              <h4 className="text-xs font-semibold text-[#e5e9f0]">
-                                Per-Module Spec-to-Code Coverage
-                              </h4>
-                              <p className="text-[11px] text-slate-400">
-                                Governing specs &amp; upstream references vs indexed Rust AST symbols per module
-                              </p>
+                  <CollapsibleSectionCard
+                    id="panel-module-coverage"
+                    title="Per-Module Spec-to-Code Coverage"
+                    explanation="Shows every Rust crate's journey from design spec to verified implementation. The emerald bar reflects governing ADRs and upstream JS/TS mappings; the blue bar shows indexed Rust AST code symbols extracted from implemented files."
+                    collapsed={isPanelCollapsed('panel-module-coverage')}
+                    helpOpen={isHelpOpen('panel-module-coverage')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-module-coverage')}
+                    onToggleHelp={() => togglePanelHelp('panel-module-coverage')}
+                    rightMeta={
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {writtenOrVerified}/{coverageRows.length} code active
+                      </span>
+                    }
+                  >
+                    <div className="p-4 flex-1 min-h-0 flex flex-col justify-between gap-3">
+                      <div className="space-y-2">
+                        {coverageRows.map((mod) => {
+                          const specTotal = mod.governsDocs + mod.upstreamRefs;
+                          const specPct = Math.max(
+                            specTotal > 0 ? 10 : 0,
+                            Math.round((specTotal / maxSpecs) * 100),
+                          );
+                          const astPct =
+                            mod.astNodes > 0
+                              ? Math.max(8, Math.round((mod.astNodes / maxAst) * 100))
+                              : 0;
+                          const dotColor =
+                            mod.status === 'verified'
+                              ? 'bg-emerald-400'
+                              : mod.status === 'written'
+                                ? 'bg-amber-400'
+                                : 'bg-slate-600';
+                          return (
+                            <div key={mod.name} className="space-y-1 text-[10px] font-mono">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
+                                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
+                                  <span>{mod.name}</span>
+                                </span>
+                                <span className="text-slate-400 tabular-nums shrink-0">
+                                  {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles}f/{mod.astNodes}n
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div
+                                  className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                                  title={`Spec & Upstream Blueprints: ${mod.governsDocs} governing docs, ${mod.upstreamRefs} upstream refs`}
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-emerald-500/80"
+                                    style={{ width: `${specPct}%` }}
+                                  />
+                                </div>
+                                <div
+                                  className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                                  title={`Codebase Memory Rust AST: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} edges`}
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-blue-400/85"
+                                    style={{ width: `${astPct}%` }}
+                                  />
+                                </div>
+                              </div>
                             </div>
-                            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                              {writtenOrVerified}/{coverageRows.length} code active
-                            </span>
-                          </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono pt-2 border-t border-slate-800/70 shrink-0">
+                        <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                          <span className="w-2 h-2 rounded-sm bg-emerald-500/80" />
+                          Left bar: ADRs &amp; Upstream Specs
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-blue-300">
+                          <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
+                          Right bar: Indexed Rust AST
+                        </span>
+                      </div>
+                    </div>
+                  </CollapsibleSectionCard>
+                </div>
 
-                          <div className="space-y-2">
-                            {coverageRows.map((mod) => {
-                              const specTotal = mod.governsDocs + mod.upstreamRefs;
-                              const specPct = Math.max(
-                                specTotal > 0 ? 10 : 0,
-                                Math.round((specTotal / maxSpecs) * 100),
-                              );
-                              const astPct =
-                                mod.astNodes > 0
-                                  ? Math.max(8, Math.round((mod.astNodes / maxAst) * 100))
-                                  : 0;
-                              const dotColor =
-                                mod.status === 'verified'
-                                  ? 'bg-emerald-400'
-                                  : mod.status === 'written'
-                                    ? 'bg-amber-400'
-                                    : 'bg-slate-600';
+                {/* Row 3: Live MCP Latency & Operation Mix + Cross-Session Retrieval & Decision Offload */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+                  <CollapsibleSectionCard
+                    id="panel-latency-mix"
+                    title="Live MCP Latency & Operation Mix"
+                    explanation="Displays call execution durations from oldest to newest across LadybugDB, Codebase Memory, and the local Julia-1-ONNX Decision Model, paired with the mix of reads, sync writes, local decisions, and discovery handshakes."
+                    collapsed={isPanelCollapsed('panel-latency-mix')}
+                    helpOpen={isHelpOpen('panel-latency-mix')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-latency-mix')}
+                    onToggleHelp={() => togglePanelHelp('panel-latency-mix')}
+                    rightMeta={
+                      <div className="font-mono text-[11px] text-slate-300 tabular-nums">
+                        <span>avg {avgLatency}ms</span>
+                        <span className="text-slate-600"> · </span>
+                        <span>peak {peakLatency}ms</span>
+                      </div>
+                    }
+                  >
+                    <div className="p-4 flex-1 min-h-0 flex flex-col gap-4">
+                      {/* Responsive Flexbox Latency Bar Chart (stretches to fill vertical card space) */}
+                      <div className="flex-1 min-h-[168px] rounded border border-slate-800/80 bg-slate-900/40 p-3 flex flex-col justify-between gap-2.5">
+                        {chartEvents.length > 0 ? (
+                          <div
+                            className="flex-1 min-h-[120px] relative flex items-end gap-1.5 px-1 pt-2 border-b border-slate-700/80"
+                            role="img"
+                            aria-label="Recent MCP operation latency chart"
+                          >
+                            <div className="pointer-events-none absolute inset-x-0 top-1/4 border-t border-dashed border-slate-800" />
+                            <div className="pointer-events-none absolute inset-x-0 top-2/4 border-t border-dashed border-slate-800" />
+                            <div className="pointer-events-none absolute inset-x-0 top-3/4 border-t border-dashed border-slate-800" />
+                            {chartEvents.map((ev) => {
+                              const normalized = Math.max(0.08, (ev.durationMs || 1) / maxLatency);
+                              const pct = Math.max(8, Math.round(normalized * 100));
+                              const barColorClass =
+                                ev.status === 'error'
+                                  ? 'bg-rose-400'
+                                  : ev.server === 'ladybug-memory'
+                                    ? 'bg-emerald-400'
+                                    : ev.server === 'codebase-memory'
+                                      ? 'bg-blue-400'
+                                      : 'bg-purple-400';
                               return (
-                                <div key={mod.name} className="space-y-1 text-[10px] font-mono">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
-                                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
-                                      <span>{mod.name}</span>
-                                    </span>
-                                    <span className="text-slate-400 tabular-nums shrink-0">
-                                      {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles}f/{mod.astNodes}n
-                                    </span>
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-1.5">
-                                    <div
-                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
-                                      title={`Spec & Upstream Blueprints: ${mod.governsDocs} governing docs, ${mod.upstreamRefs} upstream refs`}
-                                    >
-                                      <div
-                                        className="h-full rounded-full bg-emerald-500/80"
-                                        style={{ width: `${specPct}%` }}
-                                      />
-                                    </div>
-                                    <div
-                                      className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
-                                      title={`Codebase Memory Rust AST: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} edges`}
-                                    >
-                                      <div
-                                        className="h-full rounded-full bg-blue-400/85"
-                                        style={{ width: `${astPct}%` }}
-                                      />
-                                    </div>
-                                  </div>
+                                <div
+                                  key={ev.id}
+                                  className="relative z-10 flex-1 h-full flex items-end justify-center"
+                                  title={`${ev.server} · ${ev.op} (${ev.target}): ${ev.durationMs}ms`}
+                                >
+                                  <div
+                                    className={`w-full max-w-[14px] rounded-t transition-all opacity-90 hover:opacity-100 ${barColorClass}`}
+                                    style={{ height: `${pct}%` }}
+                                  />
                                 </div>
                               );
                             })}
                           </div>
-                          <div className="flex items-center justify-between text-[10px] font-mono pt-1 border-t border-slate-800/70">
-                            <span className="inline-flex items-center gap-1.5 text-emerald-300">
-                              <span className="w-2 h-2 rounded-sm bg-emerald-500/80" />
-                              Left bar: ADRs &amp; Upstream Specs
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 text-blue-300">
-                              <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
-                              Right bar: Indexed Rust AST
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Chart 3 (Row 2 Left): Live MCP Latency Timeline & Operation Mix */}
-                    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <h4 className="text-xs font-semibold text-[#e5e9f0]">
-                            Live MCP Latency &amp; Operation Mix
-                          </h4>
-                          <p className="text-[11px] text-slate-400">
-                            Call execution duration &amp; read/write/decision balance across memory &amp; triage servers
-                          </p>
-                        </div>
-                        <div className="text-right font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
-                          <span>avg {avgLatency}ms</span>
-                          <span className="text-slate-600"> · </span>
-                          <span>peak {peakLatency}ms</span>
-                        </div>
-                      </div>
-
-                      {/* SVG Latency Bar Chart */}
-                      <div className="rounded border border-slate-800/80 bg-slate-900/40 p-2.5">
-                        {chartEvents.length > 0 ? (
-                          <svg
-                            viewBox="0 0 360 96"
-                            className="w-full h-24"
-                            role="img"
-                            aria-label="Recent MCP operation latency chart"
-                          >
-                            <line x1="0" y1="24" x2="360" y2="24" stroke="#1e293b" strokeDasharray="3 3" />
-                            <line x1="0" y1="54" x2="360" y2="54" stroke="#1e293b" strokeDasharray="3 3" />
-                            <line x1="0" y1="84" x2="360" y2="84" stroke="#334155" />
-                            {chartEvents.map((ev, idx) => {
-                              const slotW = 360 / Math.max(chartEvents.length, 1);
-                              const barW = Math.max(4, Math.min(12, slotW * 0.68));
-                              const barX = idx * slotW + (slotW - barW) / 2;
-                              const normalized = Math.max(0.08, (ev.durationMs || 1) / maxLatency);
-                              const barH = Math.round(normalized * 72);
-                              const barY = 84 - barH;
-                              const fill =
-                                ev.status === 'error'
-                                  ? '#f87171'
-                                  : ev.server === 'ladybug-memory'
-                                    ? '#34d399'
-                                    : ev.server === 'codebase-memory'
-                                      ? '#60a5fa'
-                                      : '#c084fc';
-                              return (
-                                <rect
-                                  key={ev.id}
-                                  x={barX}
-                                  y={barY}
-                                  width={barW}
-                                  height={barH}
-                                  rx={2}
-                                  fill={fill}
-                                  fillOpacity={0.9}
-                                >
-                                  <title>{`${ev.server} · ${ev.op} (${ev.target}): ${ev.durationMs}ms`}</title>
-                                </rect>
-                              );
-                            })}
-                          </svg>
                         ) : (
-                          <div className="h-24 flex items-center justify-center text-[11px] text-slate-500">
+                          <div className="flex-1 min-h-[120px] flex items-center justify-center text-[11px] text-slate-500">
                             Awaiting live MCP telemetry samples...
                           </div>
                         )}
-                        <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono">
-                          <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono shrink-0">
+                          <div className="flex flex-wrap items-center gap-3">
                             <span className="inline-flex items-center gap-1 text-emerald-300">
                               <span className="w-2 h-2 rounded-sm bg-emerald-400" />
                               ladybug-memory
@@ -1581,7 +2143,7 @@ export function MemoryExplorer({
                       </div>
 
                       {/* Proportional Intent Stacked Bar */}
-                      <div className="space-y-2">
+                      <div className="space-y-2 shrink-0">
                         <div className="flex items-center justify-between text-[11px] text-slate-300">
                           <span>Operation Intent Share</span>
                           <span className="font-mono text-slate-400 tabular-nums">
@@ -1642,170 +2204,154 @@ export function MemoryExplorer({
                         </div>
                       </div>
                     </div>
+                  </CollapsibleSectionCard>
 
-                    {/* Chart 4: Cross-Session Retrieval Hit Rate & Decision Offload */}
-                    {(() => {
-                      const rm = effectiveActivity?.retrievalMetrics;
-                      const memTotal = rm?.totalMemoryCalls ?? 0;
-                      const memOk = rm?.successfulCalls ?? 0;
-                      const memErr = rm?.failedCalls ?? 0;
-                      const hitPct = rm?.hitRatePct ?? null;
-                      const decisionCalls = rm?.decisionCalls ?? 0;
-                      const decisionAvgMs = rm?.decisionAvgMs ?? null;
-                      const avgLookupMs = rm?.avgLookupMs ?? null;
-                      const totalObserved = memTotal + decisionCalls;
-                      const offloadPct =
-                        totalObserved > 0 ? Math.round((decisionCalls / totalObserved) * 100) : 0;
-
-                      return (
-                        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-4">
-                          <div className="flex items-center justify-between gap-3">
-                            <div>
-                              <h4 className="text-xs font-semibold text-[#e5e9f0]">
-                                Cross-Session Retrieval &amp; Decision Offload
-                              </h4>
-                              <p className="text-[11px] text-slate-400">
-                                Memory lookup reliability, persistent cross-session continuity &amp; Julia-1-ONNX offload
-                              </p>
-                            </div>
-                            <span className="text-[11px] font-mono text-emerald-400 tabular-nums shrink-0">
-                              {hitPct !== null ? `${hitPct}% hit rate` : 'Idle · ready'}
-                            </span>
+                  <CollapsibleSectionCard
+                    id="panel-retrieval-offload"
+                    title="Cross-Session Retrieval & Decision Offload"
+                    explanation="Tracks memory lookup success reliability, average retrieval speed, and how many lightweight triage checks are handled by the free local Julia-1-ONNX model instead of consuming heavier LLM or graph calls."
+                    collapsed={isPanelCollapsed('panel-retrieval-offload')}
+                    helpOpen={isHelpOpen('panel-retrieval-offload')}
+                    onToggleCollapse={() => togglePanelCollapsed('panel-retrieval-offload')}
+                    onToggleHelp={() => togglePanelHelp('panel-retrieval-offload')}
+                    rightMeta={
+                      <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                        {hitPct !== null ? `${hitPct}% hit rate` : 'Idle · ready'}
+                      </span>
+                    }
+                  >
+                    <div className="p-4 flex-1 min-h-0 flex flex-col justify-between gap-4">
+                      <div className="grid grid-cols-3 gap-2.5 text-xs">
+                        <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
+                          <div className="text-[10px] text-slate-400">Memory Hit Rate</div>
+                          <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                            {hitPct !== null ? `${hitPct}%` : '—'}
                           </div>
-
-                          <div className="grid grid-cols-3 gap-2.5 text-xs">
-                            <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
-                              <div className="text-[10px] text-slate-400">Memory Hit Rate</div>
-                              <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                {hitPct !== null ? `${hitPct}%` : '—'}
-                              </div>
-                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
-                                <span className="text-emerald-300 font-semibold">{memOk} ok</span>
-                                {' · '}
-                                <span className="text-rose-300 font-semibold">{memErr} err</span>
-                              </div>
-                            </div>
-                            <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
-                              <div className="text-[10px] text-slate-400">Avg Lookup Speed</div>
-                              <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                {avgLookupMs !== null ? `${avgLookupMs}ms` : '—'}
-                              </div>
-                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
-                                {memTotal} calls sampled
-                              </div>
-                            </div>
-                            <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
-                              <div className="text-[10px] text-slate-400">Local Triage Offload</div>
-                              <div className="font-mono text-sm font-semibold text-purple-300 tabular-nums">
-                                {decisionCalls} ops ({offloadPct}%)
-                              </div>
-                              <div className="text-[10px] font-mono text-slate-500 tabular-nums">
-                                {decisionAvgMs !== null
-                                  ? `${decisionAvgMs}ms CPU ONNX`
-                                  : decision?.warmMs
-                                    ? `warmed ${decision.warmMs}ms`
-                                    : 'Julia-1-ONNX ready'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="space-y-3">
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                <span>
-                                  <span className="text-emerald-300">Retrieval Success</span>
-                                  <span className="text-slate-500"> vs </span>
-                                  <span className="text-rose-300">Fallback Errors</span>
-                                </span>
-                                <span className="text-slate-400">{memTotal} total lookups</span>
-                              </div>
-                              <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
-                                {memOk > 0 && (
-                                  <div
-                                    className="h-full bg-emerald-500"
-                                    style={{ width: `${(memOk / Math.max(1, memTotal)) * 100}%` }}
-                                  />
-                                )}
-                                {memErr > 0 && (
-                                  <div
-                                    className="h-full bg-rose-500"
-                                    style={{ width: `${(memErr / Math.max(1, memTotal)) * 100}%` }}
-                                  />
-                                )}
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                <span className="inline-flex items-center gap-1.5 text-emerald-300">
-                                  <span className="w-2 h-2 rounded-sm bg-emerald-500 shrink-0" />
-                                  <span>Success:</span>
-                                  <span className="font-semibold text-emerald-200">{memOk}</span>
-                                </span>
-                                <span className="inline-flex items-center gap-1.5 text-rose-300">
-                                  <span className="w-2 h-2 rounded-sm bg-rose-500 shrink-0" />
-                                  <span>Errors:</span>
-                                  <span className="font-semibold text-rose-200">{memErr}</span>
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                <span>
-                                  <span className="text-purple-300">Local System-1 Triage</span>
-                                  <span className="text-slate-500"> vs </span>
-                                  <span className="text-blue-300">Heavy Memory Queries</span>
-                                </span>
-                                <span className="text-purple-300 font-semibold">{offloadPct}% offloaded</span>
-                              </div>
-                              <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
-                                {decisionCalls > 0 && (
-                                  <div
-                                    className="h-full bg-purple-400"
-                                    style={{ width: `${offloadPct}%` }}
-                                  />
-                                )}
-                                {memTotal > 0 && (
-                                  <div
-                                    className="h-full bg-blue-500"
-                                    style={{ width: `${100 - offloadPct}%` }}
-                                  />
-                                )}
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                <span className="inline-flex items-center gap-1.5 text-purple-300">
-                                  <span className="w-2 h-2 rounded-sm bg-purple-400 shrink-0" />
-                                  <span>Local Triage:</span>
-                                  <span className="font-semibold text-purple-200">
-                                    {decisionCalls} ({offloadPct}%)
-                                  </span>
-                                </span>
-                                <span className="inline-flex items-center gap-1.5 text-blue-300">
-                                  <span className="w-2 h-2 rounded-sm bg-blue-500 shrink-0" />
-                                  <span>Memory Queries:</span>
-                                  <span className="font-semibold text-blue-200">
-                                    {memTotal} ({totalObserved > 0 ? 100 - offloadPct : 0}%)
-                                  </span>
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="pt-1 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
-                              <span>
-                                Persisted Git Docs: <span className="text-slate-200">{docsList.length}</span> · Rules:{' '}
-                                <span className="text-slate-200">{graph?.lessons?.length ?? 0}</span>
-                              </span>
-                              <span>
-                                CBM Projects: <span className="text-slate-200">{cbmRepos.length}</span>
-                              </span>
-                            </div>
+                          <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            <span className="text-emerald-300 font-semibold">{memOk} ok</span>
+                            {' · '}
+                            <span className="text-rose-300 font-semibold">{memErr} err</span>
                           </div>
                         </div>
-                      );
-                    })()}
-                  </div>
-                );
-              })()}
-            </div>
-          )}
+                        <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
+                          <div className="text-[10px] text-slate-400">Avg Lookup Speed</div>
+                          <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                            {avgLookupMs !== null ? `${avgLookupMs}ms` : '—'}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            {memTotal} calls sampled
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded border border-slate-800/80 bg-slate-900/50 space-y-1">
+                          <div className="text-[10px] text-slate-400">Local Triage Offload</div>
+                          <div className="font-mono text-sm font-semibold text-purple-300 tabular-nums">
+                            {decisionCalls} ops ({offloadPct}%)
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            {decisionAvgMs !== null
+                              ? `${decisionAvgMs}ms CPU ONNX`
+                              : decision?.warmMs
+                                ? `warmed ${decision.warmMs}ms`
+                                : 'Julia-1-ONNX ready'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                            <span>
+                              <span className="text-emerald-300">Retrieval Success</span>
+                              <span className="text-slate-500"> vs </span>
+                              <span className="text-rose-300">Fallback Errors</span>
+                            </span>
+                            <span className="text-slate-400">{memTotal} total lookups</span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
+                            {memOk > 0 && (
+                              <div
+                                className="h-full bg-emerald-500"
+                                style={{ width: `${(memOk / Math.max(1, memTotal)) * 100}%` }}
+                              />
+                            )}
+                            {memErr > 0 && (
+                              <div
+                                className="h-full bg-rose-500"
+                                style={{ width: `${(memErr / Math.max(1, memTotal)) * 100}%` }}
+                              />
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                            <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                              <span className="w-2 h-2 rounded-sm bg-emerald-500 shrink-0" />
+                              <span>Success:</span>
+                              <span className="font-semibold text-emerald-200">{memOk}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 text-rose-300">
+                              <span className="w-2 h-2 rounded-sm bg-rose-500 shrink-0" />
+                              <span>Errors:</span>
+                              <span className="font-semibold text-rose-200">{memErr}</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                            <span>
+                              <span className="text-purple-300">Local System-1 Triage</span>
+                              <span className="text-slate-500"> vs </span>
+                              <span className="text-blue-300">Heavy Memory Queries</span>
+                            </span>
+                            <span className="text-purple-300 font-semibold">{offloadPct}% offloaded</span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
+                            {decisionCalls > 0 && (
+                              <div
+                                className="h-full bg-purple-400"
+                                style={{ width: `${offloadPct}%` }}
+                              />
+                            )}
+                            {memTotal > 0 && (
+                              <div
+                                className="h-full bg-blue-500"
+                                style={{ width: `${100 - offloadPct}%` }}
+                              />
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                            <span className="inline-flex items-center gap-1.5 text-purple-300">
+                              <span className="w-2 h-2 rounded-sm bg-purple-400 shrink-0" />
+                              <span>Local Triage:</span>
+                              <span className="font-semibold text-purple-200">
+                                {decisionCalls} ({offloadPct}%)
+                              </span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 text-blue-300">
+                              <span className="w-2 h-2 rounded-sm bg-blue-500 shrink-0" />
+                              <span>Memory Queries:</span>
+                              <span className="font-semibold text-blue-200">
+                                {memTotal} ({totalObserved > 0 ? 100 - offloadPct : 0}%)
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                          <span>
+                            Persisted Git Docs: <span className="text-slate-200">{docsList.length}</span> · Rules:{' '}
+                            <span className="text-slate-200">{graph?.lessons?.length ?? 0}</span>
+                          </span>
+                          <span>
+                            CBM Projects: <span className="text-slate-200">{cbmRepos.length}</span>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </CollapsibleSectionCard>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>
