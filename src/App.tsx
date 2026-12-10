@@ -1630,7 +1630,14 @@ export default function App() {
     );
   }
 
+  const isOwnerRecoveryRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/operator' ||
+      window.location.pathname === '/operator/' ||
+      new URLSearchParams(window.location.search).get('operator') === '1');
+
   if (isGatewayLocked && gatewaySession) {
+    const showOwnerTokenForm = Boolean(gatewaySession.rememberedIsOwner || isOwnerRecoveryRoute);
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
         <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900/70 p-6 space-y-5 shadow-2xl">
@@ -1641,9 +1648,11 @@ export default function App() {
               className="w-56 h-auto block select-none mix-blend-screen"
             />
             <p className="text-xs text-slate-400">
-              {rememberedUser
-                ? 'Your profile is remembered on this browser.'
-                : 'Sign in to access ExoFactory & Archon Console.'}
+              {isOwnerRecoveryRoute
+                ? 'Host owner recovery sign-in for ExoFactory.'
+                : rememberedUser
+                  ? 'Your profile is remembered on this browser.'
+                  : 'Sign in to access ExoFactory & Archon Console.'}
             </p>
           </div>
 
@@ -1719,90 +1728,43 @@ export default function App() {
             )
           )}
 
-          {gatewaySession.appOAuthConfigured && (
-            <button
-              type="button"
-              onClick={() =>
-                void handleConnectGitHub(
-                  'app',
-                  rememberedUser ? { loginHint: rememberedUser.login } : undefined,
-                )
-              }
-              className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 hover:border-blue-500/50 text-sm font-medium text-slate-200 transition-colors"
-            >
-              <FolderGit2 className="w-4 h-4 text-emerald-300" />
-              <span>Authorize GitHub App</span>
-            </button>
-          )}
-
-          {gatewaySession.deviceFlowConfigured && (
-            <button
-              type="button"
-              onClick={() => void handleStartDeviceFlow()}
-              className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 hover:border-blue-500/50 text-sm font-medium text-slate-200 transition-colors"
-            >
-              <Terminal className="w-4 h-4 text-amber-300" />
-              <span>Use device code</span>
-            </button>
-          )}
-
-          {deviceFlow && (
-            <div className="rounded-lg border border-slate-700 bg-slate-950/60 p-3 space-y-2 text-xs">
-              <p className="text-slate-300">
-                Enter <span className="font-mono font-bold text-amber-300">{deviceFlow.userCode}</span> at{' '}
-                <a
-                  href={deviceFlow.verificationUri}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-blue-400 hover:text-blue-300"
-                >
-                  {deviceFlow.verificationUri}
-                </a>
-                .
-              </p>
-              <button
-                type="button"
-                onClick={() => void handlePollDeviceFlow()}
-                disabled={devicePolling}
-                className="w-full h-8 rounded-md border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-slate-100 disabled:opacity-50"
-              >
-                {devicePolling ? 'Checking...' : 'Check authorization'}
-              </button>
-            </div>
-          )}
-
           {authNotice && (
             <p className="text-xs text-amber-300 text-center">{authNotice}</p>
           )}
 
-          {!gatewaySession.oauthConfigured &&
-            !gatewaySession.appOAuthConfigured &&
-            !gatewaySession.deviceFlowConfigured && (
-              <form onSubmit={(e) => void handleUnlockGateway(e)} className="space-y-3 pt-2 border-t border-slate-800/80">
+          {showOwnerTokenForm && (
+            <form onSubmit={(e) => void handleUnlockGateway(e)} className="space-y-3 pt-2 border-t border-slate-800/80">
+              <div className="flex items-center justify-between gap-2">
                 <label htmlFor="exofactory-gateway-token" className="block text-xs font-medium text-slate-300">
-                  Operator Access Token
+                  Owner Operator Access Token
                 </label>
-                <input
-                  id="exofactory-gateway-token"
-                  type="password"
-                  autoComplete="current-password"
-                  value={gatewayTokenInput}
-                  onChange={(e) => setGatewayTokenInput(e.target.value)}
-                  placeholder="Paste host access token"
-                  className="w-full h-9 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                />
-                {gatewayUnlockError && (
-                  <p className="text-xs text-rose-400">{gatewayUnlockError}</p>
+                {isOwnerRecoveryRoute && (
+                  <a href="/" className="text-[11px] text-blue-400 hover:text-blue-300">
+                    Standard sign-in
+                  </a>
                 )}
-                <button
-                  type="submit"
-                  disabled={gatewayUnlocking}
-                  className="w-full h-9 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-[#e5e9f0] transition-colors disabled:opacity-60"
-                >
-                  {gatewayUnlocking ? 'Verifying...' : 'Unlock ExoFactory'}
-                </button>
-              </form>
-            )}
+              </div>
+              <input
+                id="exofactory-gateway-token"
+                type="password"
+                autoComplete="current-password"
+                value={gatewayTokenInput}
+                onChange={(e) => setGatewayTokenInput(e.target.value)}
+                placeholder="Paste host owner access token"
+                className="w-full h-9 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+              />
+              {gatewayUnlockError && (
+                <p className="text-xs text-rose-400">{gatewayUnlockError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={gatewayUnlocking}
+                className="w-full h-9 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-[#e5e9f0] transition-colors disabled:opacity-60"
+              >
+                {gatewayUnlocking ? 'Verifying...' : 'Unlock as Host Owner'}
+              </button>
+            </form>
+          )}
         </div>
       </div>
     );
@@ -1823,12 +1785,12 @@ export default function App() {
   return (
     <div className="min-h-screen h-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
       {/* Top-Level Workspace Switcher Outside the Factory */}
-      <div className="h-9 px-3 border-b border-slate-800 bg-slate-950 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-1 min-w-0">
+      <div className="h-12 px-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => setAppSurface('factory')}
-            className={`px-3 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-1.5 rounded text-base font-medium transition-colors whitespace-nowrap shrink-0 ${
               appSurface === 'factory'
                 ? 'bg-slate-800 text-[#e5e9f0]'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
@@ -1848,9 +1810,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAppSurface('archon-standalone')}
-                className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1 text-xs font-medium whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 pl-3.5 pr-2 py-1.5 text-base font-medium whitespace-nowrap shrink-0"
               >
-                <Server className="w-3 h-3" />
+                <Server className="w-4 h-4" />
                 <span>Archon Console</span>
               </button>
               <button
@@ -1860,9 +1822,9 @@ export default function App() {
                   if (appSurface === 'archon-standalone') setAppSurface('factory');
                 }}
                 aria-label="Close Archon Console tab"
-                className="pr-2 pl-0.5 py-1 text-slate-500 hover:text-slate-200"
+                className="pr-2.5 pl-0.5 py-1.5 text-slate-500 hover:text-slate-200"
               >
-                <X className="w-3 h-3" />
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}
@@ -1871,22 +1833,22 @@ export default function App() {
             <button
               type="button"
               onClick={reopenArchonConsole}
-              className="px-2.5 py-1 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-900 whitespace-nowrap shrink-0"
+              className="px-3 py-1.5 rounded text-base font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-900 whitespace-nowrap shrink-0"
             >
               + Archon Console
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+        <div className="flex items-center gap-3 text-[14.5px] font-mono text-slate-400 tabular-nums shrink-0">
           {state?.monitor?.selfHealingActive && state.monitor.healingAction ? (
             <span className="text-amber-300 truncate max-w-xs">
               Self-healing: {state.monitor.healingAction}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span className="inline-flex items-center gap-2 whitespace-nowrap">
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
+                className={`w-2 h-2 rounded-full ${
                   liveConnected ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
               />
@@ -1897,19 +1859,6 @@ export default function App() {
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setProfileMenuOpen(false);
-              setSettingsOpen(true);
-            }}
-            title="ExoFactory Settings & Repositories"
-            aria-label="Open Settings"
-            className="p-1.5 rounded border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 hover:bg-slate-900 transition-colors shrink-0"
-          >
-            <Settings className="w-3.5 h-3.5" />
-          </button>
-
           {isUserSignedIn && (
             <div ref={profileMenuRef} className="relative">
               <button
@@ -1917,22 +1866,22 @@ export default function App() {
                 onClick={() => setProfileMenuOpen((v) => !v)}
                 aria-expanded={profileMenuOpen}
                 aria-haspopup="menu"
-                className="inline-flex items-center gap-2 pl-1.5 pr-2 py-0.5 rounded-full border border-slate-800 bg-slate-900/80 hover:border-slate-700 hover:bg-slate-900 text-slate-200 font-sans text-xs transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 pl-2 pr-3 py-1 rounded-full border border-slate-800 bg-slate-900/80 hover:border-slate-700 hover:bg-slate-900 text-slate-200 font-sans text-base transition-colors whitespace-nowrap shrink-0"
               >
                 {activeSignedInUser?.avatarUrl ? (
                   <img
                     src={activeSignedInUser.avatarUrl}
                     alt={displayProfileName}
                     referrerPolicy="no-referrer"
-                    className="w-5 h-5 rounded-full object-cover border border-slate-700 shrink-0"
+                    className="w-6 h-6 rounded-full object-cover border border-slate-700 shrink-0"
                   />
                 ) : (
-                  <span className="w-5 h-5 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
-                    <User className="w-3 h-3 text-slate-300" />
+                  <span className="w-6 h-6 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+                    <User className="w-3.5 h-3.5 text-slate-300" />
                   </span>
                 )}
-                <span className="font-medium max-w-[140px] truncate">{displayProfileName}</span>
-                <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+                <span className="font-medium max-w-[180px] truncate">{displayProfileName}</span>
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
 
               {profileMenuOpen && (
@@ -3857,7 +3806,7 @@ export default function App() {
                 </div>
               </section>
 
-              {gatewaySession?.gatewayRequired && (
+              {gatewaySession?.gatewayRequired && (gatewaySession.isOwner || gatewaySession.operatorAccess) && (
                 <section className="space-y-3">
                   <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Host Operator Access

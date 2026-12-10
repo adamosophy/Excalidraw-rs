@@ -462,6 +462,8 @@ export interface GatewaySessionStatus {
   installUrl: string | null;
   installationId?: string | null;
   operatorAccess?: boolean;
+  isOwner?: boolean;
+  rememberedIsOwner?: boolean;
   user?: GitHubAuthUser | null;
 }
 

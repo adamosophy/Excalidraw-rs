@@ -155,11 +155,10 @@ interface RememberedAuthGrant {
   selectedLayer: MemoryLayerMode;
   selectedBranch: string;
   updatedAt: number;
-  expiresAt: number;
+  expiresAt?: number;
 }
 
-const ACTIVE_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const REMEMBERED_GRANT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const COOKIE_PERSIST_MAX_AGE_SEC = 400 * 24 * 60 * 60;
 const oauthPendingStates = new Map<string, { createdAt: number; openerOrigin: string; mode: GitHubOAuthMode }>();
 const deviceFlowStates = new Map<string, DeviceFlowState>();
 const authSessions = new Map<string, ServerAuthSession>();
@@ -282,7 +281,8 @@ function verifySignedCookiePayload<T extends { exp?: number }>(rawValue?: string
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as T;
-    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    if (!parsed) return null;
+    if (typeof parsed.exp === 'number' && parsed.exp <= Date.now()) return null;
     return parsed;
   } catch {
     return null;
@@ -349,14 +349,13 @@ function loadPersistedAuthStore(): void {
       sessions?: ServerAuthSession[];
       grants?: RememberedAuthGrant[];
     };
-    const now = Date.now();
     for (const sess of parsed.sessions || []) {
-      if (sess?.token && typeof sess.createdAt === 'number' && now - sess.createdAt <= ACTIVE_SESSION_TTL_MS) {
+      if (sess?.token && typeof sess.createdAt === 'number') {
         authSessions.set(sess.token, sess);
       }
     }
     for (const grant of parsed.grants || []) {
-      if (grant?.grantToken && typeof grant.expiresAt === 'number' && grant.expiresAt > now) {
+      if (grant?.grantToken && grant.user?.login) {
         rememberedGrants.set(grant.grantToken, grant);
       }
     }
@@ -365,15 +364,17 @@ function loadPersistedAuthStore(): void {
   }
 }
 
+function getOwnerLoginsSet(): Set<string> {
+  const raw = (loadFactoryEnv().FACTORY_OWNER_LOGINS || GITHUB_OWNER || 'adamosophy').trim();
+  const entries = raw
+    .split(',')
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(entries.length > 0 ? entries : ['adamosophy']);
+}
+
 function persistAuthStore(): void {
   loadPersistedAuthStore();
-  const now = Date.now();
-  for (const [k, s] of authSessions.entries()) {
-    if (now - s.createdAt > ACTIVE_SESSION_TTL_MS) authSessions.delete(k);
-  }
-  for (const [k, g] of rememberedGrants.entries()) {
-    if (g.expiresAt <= now) rememberedGrants.delete(k);
-  }
   try {
     const storePath = getAuthStorePath();
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
@@ -413,19 +414,7 @@ function getSessionFromReq(req?: express.Request): ServerAuthSession | null {
     }
   }
   if (!rawToken) return null;
-  const session = authSessions.get(rawToken);
-  if (!session) return null;
-  const now = Date.now();
-  if (now - session.createdAt > ACTIVE_SESSION_TTL_MS) {
-    authSessions.delete(rawToken);
-    persistAuthStore();
-    return null;
-  }
-  if (now - session.createdAt > 60 * 60 * 1000) {
-    session.createdAt = now;
-    persistAuthStore();
-  }
-  return session;
+  return authSessions.get(rawToken) || null;
 }
 
 function getRememberGrantTokenFromReq(req?: express.Request): string {
@@ -2315,6 +2304,7 @@ function syncRepoFromApplet(): void {
     'public/assets/aistudio/image_db7a2763.png',
     'public/assets/aistudio/image_7a15c242.png',
     'public/assets/aistudio/image_d93a8cf0.png',
+    'public/assets/aistudio/image_5c634543.png',
     'bun.lock',
   ];
   for (const relFile of staleFiles) {
@@ -5191,7 +5181,7 @@ async function startServer() {
       const fromArchonFrame = /\/(archon-ui|console|login|legacy|workflows|settings)(\/|$|\?)/.test(referer);
       if (fromArchonFrame) return false;
       const rel = p.replace(/^\/+/, '');
-      if (p === '/' || p === '/index.html' || p.startsWith('/assets/aistudio/') || p.startsWith('/favicon')) {
+      if (p === '/' || p === '/index.html' || p === '/operator' || p === '/operator/' || p.startsWith('/assets/aistudio/') || p.startsWith('/favicon')) {
         return true;
       }
       const distCandidate = path.resolve(import.meta.dirname, 'dist', rel);
@@ -5451,6 +5441,7 @@ async function startServer() {
 
   app.get('/api/auth/gateway-session', (req, res) => {
     const ghStatus = getGitHubAuthStatus(req);
+    const ownerLogins = getOwnerLoginsSet();
     if (!IS_GATEWAY_MODE) {
       const payload: GatewaySessionStatus = {
         ok: true,
@@ -5466,6 +5457,8 @@ async function startServer() {
         installUrl: ghStatus.installUrl,
         installationId: ghStatus.installationId,
         operatorAccess: true,
+        isOwner: true,
+        rememberedIsOwner: true,
       };
       res.json(payload);
       return;
@@ -5475,7 +5468,8 @@ async function startServer() {
     const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
     const hasBearer = Boolean(expectedToken && bearerMatch?.[1] && timingSafeTokenMatch(expectedToken, bearerMatch[1].trim()));
     const hasOperatorCookie = isOperatorCookieValid(req);
-    const hasGhCookie = Boolean(getSessionFromReq(req));
+    const activeGhSession = getSessionFromReq(req);
+    const hasGhCookie = Boolean(activeGhSession);
     const authMethod: GatewaySessionStatus['authMethod'] = hasBearer
       ? 'bearer'
       : hasOperatorCookie
@@ -5483,6 +5477,24 @@ async function startServer() {
         : hasGhCookie
           ? 'github_oauth'
           : null;
+    const isOwner = Boolean(
+      hasBearer ||
+        hasOperatorCookie ||
+        (ghStatus.user && ownerLogins.has(ghStatus.user.login.toLowerCase())),
+    );
+    const rememberGrantToken = getRememberGrantTokenFromReq(req);
+    const rememberGrant = rememberGrantToken ? rememberedGrants.get(rememberGrantToken) : undefined;
+    const rememberedIsOwner = Boolean(rememberGrant && ownerLogins.has(rememberGrant.user.login.toLowerCase()));
+    const secure = isSecureCookieRequest(req);
+    if (hasOperatorCookie) {
+      appendSetCookie(res, buildCookieHeader(GATEWAY_SESSION_COOKIE, signCookiePayload({ t: 'gw' }), COOKIE_PERSIST_MAX_AGE_SEC, secure));
+    }
+    if (activeGhSession) {
+      appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, signCookiePayload({ t: 'gh', s: activeGhSession.token }), COOKIE_PERSIST_MAX_AGE_SEC, secure));
+    }
+    if (rememberGrantToken && rememberGrant) {
+      appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, signCookiePayload({ t: 'gh_rem', g: rememberGrantToken }), COOKIE_PERSIST_MAX_AGE_SEC, secure));
+    }
     const payload: GatewaySessionStatus = {
       ok: true,
       gatewayRequired: true,
@@ -5497,6 +5509,8 @@ async function startServer() {
       installUrl: ghStatus.installUrl,
       installationId: ghStatus.installationId,
       operatorAccess: hasBearer || hasOperatorCookie,
+      isOwner,
+      rememberedIsOwner,
       user: ghStatus.user,
     };
     res.setHeader('Cache-Control', 'no-store');
@@ -5533,9 +5547,8 @@ async function startServer() {
     }
 
     gatewayLoginAttempts.delete(clientIp);
-    const gwTtlSec = Math.floor(ACTIVE_SESSION_TTL_MS / 1000);
-    const cookieVal = signCookiePayload({ t: 'gw', exp: now + ACTIVE_SESSION_TTL_MS });
-    appendSetCookie(res, buildCookieHeader(GATEWAY_SESSION_COOKIE, cookieVal, gwTtlSec, isSecureCookieRequest(req)));
+    const cookieVal = signCookiePayload({ t: 'gw' });
+    appendSetCookie(res, buildCookieHeader(GATEWAY_SESSION_COOKIE, cookieVal, COOKIE_PERSIST_MAX_AGE_SEC, isSecureCookieRequest(req)));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, authenticated: true, authMethod: 'cookie' });
   });
@@ -5869,25 +5882,14 @@ async function startServer() {
       selectedLayer: 'canonical',
       selectedBranch: 'main',
       updatedAt: now,
-      expiresAt: now + REMEMBERED_GRANT_TTL_MS,
     });
     persistAuthStore();
 
     const secure = isSecureCookieRequest(req);
-    const activeTtlSec = Math.floor(ACTIVE_SESSION_TTL_MS / 1000);
-    const rememberTtlSec = Math.floor(REMEMBERED_GRANT_TTL_MS / 1000);
-    const ghCookieVal = signCookiePayload({
-      t: 'gh',
-      s: sessionToken,
-      exp: now + ACTIVE_SESSION_TTL_MS,
-    });
-    const ghRememberVal = signCookiePayload({
-      t: 'gh_rem',
-      g: grantToken,
-      exp: now + REMEMBERED_GRANT_TTL_MS,
-    });
-    appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, activeTtlSec, secure));
-    appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, ghRememberVal, rememberTtlSec, secure));
+    const ghCookieVal = signCookiePayload({ t: 'gh', s: sessionToken });
+    const ghRememberVal = signCookiePayload({ t: 'gh_rem', g: grantToken });
+    appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
+    appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, ghRememberVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
     return { token: sessionToken, user, installationId: installationId || null };
   }
 
@@ -6230,7 +6232,7 @@ async function startServer() {
     const grantToken = getRememberGrantTokenFromReq(req);
     const grant = grantToken ? rememberedGrants.get(grantToken) : undefined;
     const now = Date.now();
-    if (!grant || grant.expiresAt <= now) {
+    if (!grant) {
       if (grantToken) {
         rememberedGrants.delete(grantToken);
         persistAuthStore();
@@ -6261,7 +6263,7 @@ async function startServer() {
           res.status(401).json({
             ok: false,
             requiresInteractiveGitHub: true,
-            error: 'GitHub authorization expired or was revoked.',
+            error: 'GitHub authorization was revoked.',
           });
           return;
         }
@@ -6313,15 +6315,12 @@ async function startServer() {
       createdAt: now,
     });
     grant.updatedAt = now;
-    grant.expiresAt = now + REMEMBERED_GRANT_TTL_MS;
     persistAuthStore();
 
-    const activeTtlSec = Math.floor(ACTIVE_SESSION_TTL_MS / 1000);
-    const rememberTtlSec = Math.floor(REMEMBERED_GRANT_TTL_MS / 1000);
-    const ghCookieVal = signCookiePayload({ t: 'gh', s: sessionToken, exp: now + ACTIVE_SESSION_TTL_MS });
-    const ghRememberVal = signCookiePayload({ t: 'gh_rem', g: grantToken, exp: now + REMEMBERED_GRANT_TTL_MS });
-    appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, activeTtlSec, secure));
-    appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, ghRememberVal, rememberTtlSec, secure));
+    const ghCookieVal = signCookiePayload({ t: 'gh', s: sessionToken });
+    const ghRememberVal = signCookiePayload({ t: 'gh_rem', g: grantToken });
+    appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
+    appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, ghRememberVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, sessionToken, user: grant.user });
   });
