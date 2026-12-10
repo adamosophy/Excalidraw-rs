@@ -337,6 +337,7 @@ export default function App() {
     interval: number;
   } | null>(null);
   const [devicePolling, setDevicePolling] = useState(false);
+  const [resumingSession, setResumingSession] = useState(false);
   const [installationBusy, setInstallationBusy] = useState(false);
   const [switchingProject, setSwitchingProject] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -801,6 +802,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    void fetch('/api/auth/github/forget', { method: 'POST' }).catch(() => undefined);
   };
 
   const handleToggleRememberAccount = (enabled: boolean) => {
@@ -810,6 +812,7 @@ export default function App() {
       if (!enabled) {
         window.localStorage.removeItem(REMEMBERED_USER_KEY);
         setRememberedUser(null);
+        void fetch('/api/auth/github/forget', { method: 'POST' }).catch(() => undefined);
       }
     } catch {
       // ignore
@@ -890,6 +893,50 @@ export default function App() {
         : prev,
     );
     void loadState(true);
+  };
+
+  const handleResumeRememberedSession = async () => {
+    if (!rememberedUser) {
+      await handleConnectGitHub('oauth');
+      return;
+    }
+    setResumingSession(true);
+    setAuthNotice(null);
+    try {
+      const resp = await fetch('/api/auth/github/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login: rememberedUser.login }),
+      });
+      const payload = (await resp.json()) as {
+        ok?: boolean;
+        sessionToken?: string;
+        requiresInteractiveGitHub?: boolean;
+        error?: string;
+      };
+      if (resp.ok && payload.ok && payload.sessionToken) {
+        applyGithubSessionToken(payload.sessionToken);
+        await refreshGatewaySession();
+        return;
+      }
+      if (payload.requiresInteractiveGitHub) {
+        const targetMode =
+          rememberedUser.lastMode === 'app' && gatewaySession?.appOAuthConfigured
+            ? 'app'
+            : 'oauth';
+        await handleConnectGitHub(targetMode, { loginHint: rememberedUser.login });
+        return;
+      }
+      setAuthNotice(payload.error || 'Could not resume remembered session.');
+    } catch {
+      const targetMode =
+        rememberedUser.lastMode === 'app' && gatewaySession?.appOAuthConfigured
+          ? 'app'
+          : 'oauth';
+      await handleConnectGitHub(targetMode, { loginHint: rememberedUser.login });
+    } finally {
+      setResumingSession(false);
+    }
   };
 
   const handleStartDeviceFlow = async () => {
@@ -1634,21 +1681,19 @@ export default function App() {
                 </button>
               </div>
 
-              {(gatewaySession.oauthConfigured || gatewaySession.appOAuthConfigured) && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleConnectGitHub(
-                      rememberedUser.lastMode === 'app' && gatewaySession.appOAuthConfigured ? 'app' : 'oauth',
-                      { loginHint: rememberedUser.login },
-                    )
-                  }
-                  className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-sm font-medium text-[#e5e9f0] transition-colors"
-                >
-                  <FolderGit2 className="w-4 h-4 text-blue-300" />
-                  <span>Continue as {rememberedUser.name || rememberedUser.login}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={resumingSession}
+                onClick={() => void handleResumeRememberedSession()}
+                className="w-full h-10 flex items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-60 text-sm font-medium text-[#e5e9f0] transition-colors"
+              >
+                <FolderGit2 className="w-4 h-4 text-blue-300" />
+                <span>
+                  {resumingSession
+                    ? `Signing in as ${rememberedUser.name || rememberedUser.login}...`
+                    : `Continue as ${rememberedUser.name || rememberedUser.login}`}
+                </span>
+              </button>
 
               {(gatewaySession.oauthConfigured || gatewaySession.appOAuthConfigured) && (
                 <button
@@ -1730,30 +1775,34 @@ export default function App() {
             <p className="text-xs text-amber-300 text-center">{authNotice}</p>
           )}
 
-          <form onSubmit={(e) => void handleUnlockGateway(e)} className="space-y-3 pt-2 border-t border-slate-800/80">
-            <label htmlFor="exofactory-gateway-token" className="block text-xs font-medium text-slate-300">
-              Operator Access Token
-            </label>
-            <input
-              id="exofactory-gateway-token"
-              type="password"
-              autoComplete="current-password"
-              value={gatewayTokenInput}
-              onChange={(e) => setGatewayTokenInput(e.target.value)}
-              placeholder="Paste host access token"
-              className="w-full h-9 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-            />
-            {gatewayUnlockError && (
-              <p className="text-xs text-rose-400">{gatewayUnlockError}</p>
+          {!gatewaySession.oauthConfigured &&
+            !gatewaySession.appOAuthConfigured &&
+            !gatewaySession.deviceFlowConfigured && (
+              <form onSubmit={(e) => void handleUnlockGateway(e)} className="space-y-3 pt-2 border-t border-slate-800/80">
+                <label htmlFor="exofactory-gateway-token" className="block text-xs font-medium text-slate-300">
+                  Operator Access Token
+                </label>
+                <input
+                  id="exofactory-gateway-token"
+                  type="password"
+                  autoComplete="current-password"
+                  value={gatewayTokenInput}
+                  onChange={(e) => setGatewayTokenInput(e.target.value)}
+                  placeholder="Paste host access token"
+                  className="w-full h-9 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                />
+                {gatewayUnlockError && (
+                  <p className="text-xs text-rose-400">{gatewayUnlockError}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={gatewayUnlocking}
+                  className="w-full h-9 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-[#e5e9f0] transition-colors disabled:opacity-60"
+                >
+                  {gatewayUnlocking ? 'Verifying...' : 'Unlock ExoFactory'}
+                </button>
+              </form>
             )}
-            <button
-              type="submit"
-              disabled={gatewayUnlocking}
-              className="w-full h-9 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-[#e5e9f0] transition-colors disabled:opacity-60"
-            >
-              {gatewayUnlocking ? 'Verifying...' : 'Unlock ExoFactory'}
-            </button>
-          </form>
         </div>
       </div>
     );
@@ -1930,23 +1979,6 @@ export default function App() {
                       <span>Settings &amp; Preferences</span>
                     </button>
 
-                    {manageReposUrl && manageReposUrl.startsWith('https://github.com/') && (
-                      <a
-                        role="menuitem"
-                        href={manageReposUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => setProfileMenuOpen(false)}
-                        className="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-900 flex items-center justify-between gap-2"
-                      >
-                        <span className="inline-flex items-center gap-2.5">
-                          <FolderGit2 className="w-3.5 h-3.5 text-blue-400" />
-                          <span>Configure GitHub Repositories</span>
-                        </span>
-                        <ExternalLink className="w-3 h-3 text-slate-500" />
-                      </a>
-                    )}
-
                     {(gatewaySession?.oauthConfigured || gatewaySession?.appOAuthConfigured || state?.githubAuth?.oauthConfigured) && (
                       <button
                         type="button"
@@ -2120,21 +2152,23 @@ export default function App() {
 
                       {!isUserSignedIn && state?.githubAuth && (
                         <div className="space-y-1">
-                          {(state.githubAuth.oauthConfigured || state.githubAuth.appOAuthConfigured) && (
+                          {(state.githubAuth.oauthConfigured || state.githubAuth.appOAuthConfigured || rememberedUser) && (
                             <button
                               type="button"
+                              disabled={resumingSession}
                               onClick={() =>
-                                void handleConnectGitHub(
-                                  'oauth',
-                                  rememberedUser ? { loginHint: rememberedUser.login } : undefined,
-                                )
+                                void (rememberedUser
+                                  ? handleResumeRememberedSession()
+                                  : handleConnectGitHub('oauth'))
                               }
-                              className="w-full h-7 flex items-center justify-center gap-1.5 rounded-md border border-slate-700/90 bg-slate-900/90 hover:border-blue-500/60 hover:text-white text-[11px] font-medium text-slate-200 transition-colors whitespace-nowrap"
+                              className="w-full h-7 flex items-center justify-center gap-1.5 rounded-md border border-slate-700/90 bg-slate-900/90 hover:border-blue-500/60 hover:text-white disabled:opacity-60 text-[11px] font-medium text-slate-200 transition-colors whitespace-nowrap"
                             >
                               <FolderGit2 className="w-3.5 h-3.5 text-blue-400" />
                               <span>
                                 {rememberedUser
-                                  ? `Continue as ${rememberedUser.name || rememberedUser.login}`
+                                  ? resumingSession
+                                    ? `Signing in as ${rememberedUser.name || rememberedUser.login}...`
+                                    : `Continue as ${rememberedUser.name || rememberedUser.login}`
                                   : 'Sign in with GitHub'}
                               </span>
                             </button>
@@ -3691,18 +3725,6 @@ export default function App() {
                         </p>
                       </div>
                     </div>
-                    {(gatewaySession?.oauthConfigured || state?.githubAuth?.oauthConfigured) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSettingsOpen(false);
-                          void handleConnectGitHub('oauth', { switchAccount: true });
-                        }}
-                        className="px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-900 hover:border-blue-500/60 text-slate-200 whitespace-nowrap shrink-0"
-                      >
-                        {activeSignedInUser ? 'Switch account' : 'Sign in'}
-                      </button>
-                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">
@@ -3834,6 +3856,61 @@ export default function App() {
                   )}
                 </div>
               </section>
+
+              {gatewaySession?.gatewayRequired && (
+                <section className="space-y-3">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Host Operator Access
+                  </h3>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <p className="text-xs font-medium text-slate-200">
+                          Host Secret Elevation
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Optional host-level access token for administrators performing workspace or shared updates outside repository maintainer permissions.
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-md border text-[11px] font-medium shrink-0 ${
+                          gatewaySession.operatorAccess
+                            ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        {gatewaySession.operatorAccess ? 'Active' : 'Standard'}
+                      </span>
+                    </div>
+
+                    {!gatewaySession.operatorAccess && (
+                      <form onSubmit={(e) => void handleUnlockGateway(e)} className="space-y-2.5 pt-1 border-t border-slate-800/80">
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="exofactory-settings-gateway-token"
+                            type="password"
+                            autoComplete="current-password"
+                            value={gatewayTokenInput}
+                            onChange={(e) => setGatewayTokenInput(e.target.value)}
+                            placeholder="Paste host operator access token"
+                            className="flex-1 h-9 rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={gatewayUnlocking}
+                            className="h-9 px-3.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-[#e5e9f0] transition-colors disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {gatewayUnlocking ? 'Verifying...' : 'Verify Host Token'}
+                          </button>
+                        </div>
+                        {gatewayUnlockError && (
+                          <p className="text-xs text-rose-400">{gatewayUnlockError}</p>
+                        )}
+                      </form>
+                    )}
+                  </div>
+                </section>
+              )}
             </div>
           </div>
         </div>
