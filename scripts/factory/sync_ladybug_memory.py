@@ -108,6 +108,24 @@ SEED_LESSONS = [
         "Never invoke pkill -f inside the workspace container; manage daemons exclusively via explicit PIDs or ports.",
         "verified",
     ),
+    (
+        "org-first-public-oauth",
+        "governance",
+        "Register all public OAuth Apps, GitHub Apps, webhooks, and public domains under the ExoSystems Organization account before publishing or requesting sign-ins so personal handles never appear on consent screens.",
+        "verified",
+    ),
+    (
+        "commercial-production-standard",
+        "governance",
+        "Treat ExoFactory and Excalidraw-rs strictly as commercial production software with zero personal shortcuts, zero unapproved session timeouts, and zero hollow apologies.",
+        "verified",
+    ),
+    (
+        "dbos-session-stream-canonical",
+        "session-memory",
+        "Record active session turns, architectural decisions, open questions, and compaction recovery centrally in DBOS session_events instead of appending to frozen docs/session.md.",
+        "verified",
+    ),
 ]
 
 

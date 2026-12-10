@@ -5,22 +5,27 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Database,
   Edit3,
   ExternalLink,
   Eye,
   FileCode,
   FileText,
   GitBranch,
+  History,
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
   Server,
   ShieldAlert,
+  Terminal,
   ChevronDown,
   ChevronRight,
   X,
@@ -34,9 +39,16 @@ import type {
   MemoryCrateNode,
   MemoryGraphPayload,
   MemoryHealth,
+  MemoryLayerMode,
+  SessionContextPayload,
+  SessionEventRecord,
+  SessionEventsPayload,
+  SessionSqlPayload,
+  SessionStreamStatus,
+  SessionVisibility,
 } from '../types';
 
-export type ExplorerTab = 'graph' | 'docs' | 'lessons' | 'activity';
+export type ExplorerTab = 'graph' | 'docs' | 'lessons' | 'activity' | 'session';
 
 interface MemoryExplorerProps {
   open: boolean;
@@ -47,6 +59,9 @@ interface MemoryExplorerProps {
   decision?: DecisionModelState | null;
   ladybugStats?: MemoryHealth['ladybug'] | null;
   sessionToken?: string | null;
+  activeRepoId?: string;
+  activeBranch?: string;
+  activeLayer?: MemoryLayerMode;
 }
 
 const COLLAPSED_PANELS_KEY = 'mc.explorer.collapsedPanels';
@@ -195,6 +210,9 @@ export function MemoryExplorer({
   decision,
   ladybugStats,
   sessionToken,
+  activeRepoId = 'excalidraw-rs',
+  activeBranch = 'main',
+  activeLayer = 'canonical',
 }: MemoryExplorerProps) {
   const [tab, setTab] = useState<ExplorerTab>(initialTab);
   const [graph, setGraph] = useState<MemoryGraphPayload | null>(null);
@@ -217,9 +235,14 @@ export function MemoryExplorer({
       return {
         'panel-mcp-servers': window.localStorage.getItem('mc.explorer.serversExpanded') === '0',
         'panel-recent-ops': window.localStorage.getItem('mc.explorer.recentOpsExpanded') === '0',
+        'panel-session-capture': true,
+        'panel-session-sql': true,
       };
     } catch {
-      return {};
+      return {
+        'panel-session-capture': true,
+        'panel-session-sql': true,
+      };
     }
   });
   const [openHelpPanels, setOpenHelpPanels] = useState<Record<string, boolean>>(() => {
@@ -257,6 +280,39 @@ export function MemoryExplorer({
   const [docSaveError, setDocSaveError] = useState<string | null>(null);
   const [updatingStatusByPath, setUpdatingStatusByPath] = useState<Record<string, boolean>>({});
   const [statusUpdateError, setStatusUpdateError] = useState<string | null>(null);
+
+  // DBOS Session Stream state
+  const [sessionStatus, setSessionStatus] = useState<SessionStreamStatus | null>(null);
+  const [sessionContext, setSessionContext] = useState<SessionContextPayload | null>(null);
+  const [sessionEvents, setSessionEvents] = useState<SessionEventRecord[]>([]);
+  const [sessionNextCursor, setSessionNextCursor] = useState<number | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sessionLoadingMore, setSessionLoadingMore] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionQuery, setSessionQuery] = useState('');
+  const [sessionVisibility, setSessionVisibility] = useState<'all' | SessionVisibility>('all');
+  const [sessionActionFilter, setSessionActionFilter] = useState<string>('all');
+  const [compactionBannerOpen, setCompactionBannerOpen] = useState(false);
+
+  // Record Session Event composer state
+  const [newActionType, setNewActionType] = useState<string>('turn');
+  const [newVisibility, setNewVisibility] = useState<SessionVisibility>(
+    activeLayer === 'overlay' ? 'personal' : 'shared',
+  );
+  const [newTitle, setNewTitle] = useState('');
+  const [newSummary, setNewSummary] = useState('');
+  const [newFilesInput, setNewFilesInput] = useState('');
+  const [recordingEvent, setRecordingEvent] = useState(false);
+  const [recordNotice, setRecordNotice] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
+
+  // Read-only SQL Workbench state
+  const [sqlText, setSqlText] = useState(
+    "SELECT id, created_at, repo_id, visibility, branch, COALESCE(NULLIF(github_login, ''), author_email) AS author, action_type, title, status FROM session_events ORDER BY id DESC LIMIT 25",
+  );
+  const [sqlRunning, setSqlRunning] = useState(false);
+  const [sqlResult, setSqlResult] = useState<SessionSqlPayload | null>(null);
+  const [sqlError, setSqlError] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -426,6 +482,170 @@ export function MemoryExplorer({
     if (!open) return;
     void fetchMemoryGraph(!graph);
   }, [open, fetchMemoryGraph]);
+
+  useEffect(() => {
+    setNewVisibility(activeLayer === 'overlay' ? 'personal' : 'shared');
+  }, [activeLayer]);
+
+  const fetchSessionStream = useCallback(
+    async (opts?: { append?: boolean; beforeId?: number | null }) => {
+      const append = Boolean(opts?.append);
+      if (append) {
+        setSessionLoadingMore(true);
+      } else {
+        setSessionLoading(true);
+      }
+      setSessionError(null);
+      try {
+        const qs = new URLSearchParams({
+          repoId: activeRepoId,
+          visibility: sessionVisibility,
+          limit: '30',
+        });
+        if (sessionActionFilter !== 'all') qs.set('actionType', sessionActionFilter);
+        if (sessionQuery.trim()) qs.set('q', sessionQuery.trim());
+        if (append && opts?.beforeId) qs.set('beforeId', String(opts.beforeId));
+
+        const headers = sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined;
+        const [evRes, statusRes] = await Promise.all([
+          fetch(`/api/session/events?${qs.toString()}`, { headers }),
+          append
+            ? Promise.resolve(null)
+            : fetch(`/api/session/status?repoId=${encodeURIComponent(activeRepoId)}`, { headers }),
+        ]);
+
+        const evData = (await evRes.json()) as SessionEventsPayload;
+        if (!evRes.ok || !evData.ok) {
+          throw new Error(evData.error || 'Failed to load session stream');
+        }
+        setSessionEvents((prev) => (append ? [...prev, ...(evData.events || [])] : evData.events || []));
+        setSessionNextCursor(evData.nextBeforeId ?? null);
+
+        if (statusRes) {
+          const stData = (await statusRes.json()) as SessionStreamStatus;
+          if (statusRes.ok && stData.ok) {
+            setSessionStatus(stData);
+          }
+        }
+      } catch (err) {
+        setSessionError(err instanceof Error ? err.message : 'Unable to load session stream');
+      } finally {
+        setSessionLoading(false);
+        setSessionLoadingMore(false);
+      }
+    },
+    [activeRepoId, sessionVisibility, sessionActionFilter, sessionQuery, sessionToken],
+  );
+
+  useEffect(() => {
+    if (!open || tab !== 'session') return;
+    void fetchSessionStream({ append: false });
+  }, [open, tab, fetchSessionStream]);
+
+  const handleLoadCompactionContext = async () => {
+    setSessionError(null);
+    try {
+      const qs = new URLSearchParams({
+        repoId: activeRepoId,
+        visibility: sessionVisibility,
+        branch: activeBranch,
+        limit: '12',
+      });
+      const res = await fetch(`/api/session/context?${qs.toString()}`, {
+        headers: sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined,
+      });
+      const payload = (await res.json()) as SessionContextPayload;
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'Failed to load recovery context');
+      }
+      setSessionContext(payload);
+      setCompactionBannerOpen(true);
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : 'Context recovery failed');
+    }
+  };
+
+  const handleRecordSessionEvent = async () => {
+    const cleanTitle = newTitle.trim();
+    if (!cleanTitle) {
+      setRecordError('Title is required.');
+      return;
+    }
+    setRecordingEvent(true);
+    setRecordError(null);
+    setRecordNotice(null);
+    try {
+      const files = newFilesInput
+        .split(',')
+        .map((f) => f.trim())
+        .filter(Boolean);
+      const res = await fetch('/api/session/events', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { 'X-GitHub-Session': sessionToken } : {}),
+        },
+        body: JSON.stringify({
+          repoId: activeRepoId,
+          branch: activeBranch,
+          visibility: newVisibility,
+          actionType: newActionType,
+          title: cleanTitle,
+          summary: newSummary.trim() || cleanTitle,
+          filesChanged: files,
+        }),
+      });
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        event?: SessionEventRecord;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok || !payload.event) {
+        throw new Error(payload.error || 'Failed to record session entry');
+      }
+      setNewTitle('');
+      setNewSummary('');
+      setNewFilesInput('');
+      setRecordNotice(
+        `Recorded ${payload.event.visibility} ${payload.event.actionType} entry (${payload.event.eventId}).`,
+      );
+      void fetchSessionStream({ append: false });
+      if (payload.event.visibility === 'shared' && payload.event.actionType === 'decision') {
+        void fetchMemoryGraph(false);
+      }
+    } catch (err) {
+      setRecordError(err instanceof Error ? err.message : 'Failed to record entry');
+    } finally {
+      setRecordingEvent(false);
+    }
+  };
+
+  const handleRunSql = async (presetName?: string) => {
+    setSqlRunning(true);
+    setSqlError(null);
+    try {
+      const res = await fetch('/api/session/sql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(sessionToken ? { 'X-GitHub-Session': sessionToken } : {}),
+        },
+        body: JSON.stringify(
+          presetName ? { preset: presetName, limit: 100 } : { query: sqlText, limit: 100 },
+        ),
+      });
+      const payload = (await res.json()) as SessionSqlPayload;
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'Read-only SQL query failed');
+      }
+      if (payload.sql) setSqlText(payload.sql);
+      setSqlResult(payload);
+    } catch (err) {
+      setSqlError(err instanceof Error ? err.message : 'SQL execution failed');
+    } finally {
+      setSqlRunning(false);
+    }
+  };
 
   const loadInlineDocument = useCallback(
     async (docPath: string) => {
@@ -694,6 +914,7 @@ export function MemoryExplorer({
                     icon: ShieldAlert,
                   },
                   { id: 'activity', label: 'Live MCP Activity', icon: Activity },
+                  { id: 'session', label: 'Session Stream', icon: History },
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -2352,6 +2573,421 @@ export function MemoryExplorer({
               </div>
             );
           })()}
+
+          {tab === 'session' && (
+            <div className="space-y-4">
+              {/* Top DBOS Engine & Compaction Context Strip */}
+              <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#e5e9f0]">
+                    <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>DBOS Durable Session Stream</span>
+                    <span className="text-slate-600">·</span>
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      {sessionStatus?.engine === 'postgres' ? 'PostgreSQL + DBOS' : 'SQLite WAL + DBOS'}
+                    </span>
+                    {sessionStatus?.dbosSdkActive && (
+                      <>
+                        <span className="text-slate-600">·</span>
+                        <span className="font-mono text-[11px] text-blue-300">
+                          Checkpointing Active
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {sessionStatus
+                      ? `${sessionStatus.totalEvents} events (${sessionStatus.sharedEvents} shared · ${sessionStatus.personalEvents} personal) · repo ${sessionStatus.repoId} · latest ${
+                          sessionStatus.latestEventAt
+                            ? formatRelativeTime(sessionStatus.latestEventAt)
+                            : 'none yet'
+                        }`
+                      : `Scoping durable turn history for ${activeRepoId} (${activeBranch})`}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadCompactionContext()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Recover Context</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isPanelCollapsed('panel-session-capture')) {
+                        togglePanelCollapsed('panel-session-capture');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Record Entry</span>
+                  </button>
+                </div>
+              </div>
+
+              {compactionBannerOpen && sessionContext && (
+                <div className="p-4 rounded-lg border border-blue-500/35 bg-blue-950/20 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-blue-200">
+                      Post-Compaction Context Recovery ({sessionContext.recentEvents.length} recent turns ·{' '}
+                      {sessionContext.recentDecisions.length} decisions ·{' '}
+                      {sessionContext.openQuestions.length} open questions)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCompactionBannerOpen(false)}
+                      aria-label="Close compaction recovery summary"
+                      className="text-slate-400 hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {sessionContext.recentDecisions.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-slate-300">Recent Architectural Decisions</div>
+                      <ul className="space-y-1 text-xs text-slate-300">
+                        {sessionContext.recentDecisions.slice(0, 4).map((d) => (
+                          <li key={d.eventId} className="truncate">
+                            <span className="font-mono text-emerald-300">{d.title}</span> — {d.summary}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {sessionContext.openQuestions.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-amber-300">Open Questions</div>
+                      <ul className="space-y-1 text-xs text-amber-100">
+                        {sessionContext.openQuestions.slice(0, 4).map((q, idx) => (
+                          <li key={`${q.eventId}-${idx}`}>• {q.question}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Record Session Turn / Decision */}
+              <CollapsibleSectionCard
+                id="panel-session-capture"
+                title="Record Session Turn or Decision"
+                icon={<Plus className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
+                explanation="Captures a new durable turn summary, architectural decision, or personal scratch note directly into the DBOS session stream without modifying tracked repository files."
+                collapsed={isPanelCollapsed('panel-session-capture')}
+                helpOpen={isHelpOpen('panel-session-capture')}
+                onToggleCollapse={() => togglePanelCollapsed('panel-session-capture')}
+                onToggleHelp={() => togglePanelHelp('panel-session-capture')}
+                rightMeta={
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {newVisibility === 'personal' ? 'Personal workspace' : 'Shared workspace'} · {activeBranch}
+                  </span>
+                }
+              >
+                <div className="p-4 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Entry Type</label>
+                      <select
+                        value={newActionType}
+                        onChange={(e) => setNewActionType(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                      >
+                        <option value="turn">Session Turn</option>
+                        <option value="decision">Architectural Decision</option>
+                        <option value="note">Note</option>
+                        <option value="compaction">Compaction Snapshot</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Visibility Layer</label>
+                      <select
+                        value={newVisibility}
+                        onChange={(e) => setNewVisibility(e.target.value as SessionVisibility)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                      >
+                        <option value="shared">Shared (Team Repository Stream)</option>
+                        <option value="personal">Personal (Private Branch Notes)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Related Files (comma separated)</label>
+                      <input
+                        type="text"
+                        value={newFilesInput}
+                        onChange={(e) => setNewFilesInput(e.target.value)}
+                        placeholder="e.g. docs/adr/005-factory/005-dbos-session-stream.md"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Title</label>
+                    <input
+                      type="text"
+                      value={newTitle}
+                      onChange={(e) => setNewTitle(e.target.value)}
+                      placeholder="Short plain-English summary of decision or session turn..."
+                      className="w-full px-3 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Details &amp; Rationale</label>
+                    <textarea
+                      rows={3}
+                      value={newSummary}
+                      onChange={(e) => setNewSummary(e.target.value)}
+                      placeholder="Record context, choices made, or unresolved questions for collaborators and future sessions..."
+                      className="w-full p-2.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-y"
+                    />
+                  </div>
+                  {recordError && <p className="text-xs text-rose-300">{recordError}</p>}
+                  {recordNotice && <p className="text-xs text-emerald-300">{recordNotice}</p>}
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={recordingEvent || !newTitle.trim()}
+                      onClick={() => void handleRecordSessionEvent()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{recordingEvent ? 'Saving...' : 'Save to DBOS Stream'}</span>
+                    </button>
+                  </div>
+                </div>
+              </CollapsibleSectionCard>
+
+              {/* Session Timeline & Full-Text Search */}
+              <CollapsibleSectionCard
+                id="panel-session-feed"
+                title="Session Timeline & Full-Text Search"
+                icon={<History className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                explanation="Chronological durable stream of user turns, architectural decisions, commits, CI runs, and document updates—searchable across titles, summaries, changed files, authors, and metadata."
+                collapsed={isPanelCollapsed('panel-session-feed')}
+                helpOpen={isHelpOpen('panel-session-feed')}
+                onToggleCollapse={() => togglePanelCollapsed('panel-session-feed')}
+                onToggleHelp={() => togglePanelHelp('panel-session-feed')}
+                rightMeta={
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {sessionEvents.length} loaded
+                  </span>
+                }
+              >
+                <div className="px-4 py-3 border-b border-slate-800/80 bg-slate-950/35 flex flex-wrap items-center gap-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={sessionQuery}
+                      onChange={(e) => setSessionQuery(e.target.value)}
+                      placeholder="Search turns, decisions, files, authors..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <select
+                    value={sessionVisibility}
+                    onChange={(e) => setSessionVisibility(e.target.value as 'all' | SessionVisibility)}
+                    aria-label="Filter visibility"
+                    className="px-2.5 py-1.5 text-xs rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="all">Shared + My Personal</option>
+                    <option value="shared">Shared Only</option>
+                    <option value="personal">Personal Only</option>
+                  </select>
+                  <select
+                    value={sessionActionFilter}
+                    onChange={(e) => setSessionActionFilter(e.target.value)}
+                    aria-label="Filter entry type"
+                    className="px-2.5 py-1.5 text-xs rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="all">All Types</option>
+                    <option value="turn">Turns</option>
+                    <option value="decision">Decisions</option>
+                    <option value="git_commit">Commits</option>
+                    <option value="git_push">Pushes</option>
+                    <option value="ci_run">CI Runs</option>
+                    <option value="doc_save">Doc Saves</option>
+                    <option value="doc_status">Doc Statuses</option>
+                    <option value="note">Notes</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void fetchSessionStream({ append: false })}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded border border-slate-800 text-slate-300 hover:bg-slate-800 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${sessionLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {sessionError && (
+                  <div className="px-4 py-2.5 border-b border-rose-500/40 bg-rose-950/25 text-xs text-rose-200">
+                    {sessionError}
+                  </div>
+                )}
+
+                <div className="divide-y divide-slate-800/75">
+                  {sessionEvents.map((ev) => (
+                    <div key={ev.eventId} className="p-4 space-y-1.5 hover:bg-slate-900/35">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              ev.visibility === 'personal' ? 'bg-blue-400' : 'bg-emerald-400'
+                            }`}
+                            title={ev.visibility === 'personal' ? 'Personal workspace' : 'Shared workspace'}
+                          />
+                          <span className="font-mono text-[11px] text-blue-300 shrink-0">
+                            {ev.actionType}
+                          </span>
+                          <span className="text-xs font-semibold text-[#e5e9f0] truncate">
+                            {ev.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                          <span>{ev.githubLogin || ev.authorEmail}</span>
+                          <span className="text-slate-600">·</span>
+                          <span>{ev.branch}</span>
+                          <span className="text-slate-600">·</span>
+                          <span>{formatRelativeTime(ev.createdAt)}</span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed pl-4 whitespace-pre-wrap">
+                        {ev.summary}
+                      </p>
+                      {ev.filesChanged && ev.filesChanged.length > 0 && (
+                        <div className="pl-4 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
+                          {ev.filesChanged.slice(0, 6).map((fp) => (
+                            <span key={fp}>{fp}</span>
+                          ))}
+                          {ev.filesChanged.length > 6 && (
+                            <span>+{ev.filesChanged.length - 6} more</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {!sessionLoading && sessionEvents.length === 0 && (
+                    <p className="p-6 text-xs text-slate-400 text-center">
+                      No durable session events match the current filters yet.
+                    </p>
+                  )}
+                </div>
+
+                {sessionNextCursor !== null && (
+                  <div className="p-3 border-t border-slate-800/75 flex justify-center">
+                    <button
+                      type="button"
+                      disabled={sessionLoadingMore}
+                      onClick={() => void fetchSessionStream({ append: true, beforeId: sessionNextCursor })}
+                      className="px-3 py-1.5 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {sessionLoadingMore ? 'Loading older entries...' : 'Load older entries'}
+                    </button>
+                  </div>
+                )}
+              </CollapsibleSectionCard>
+
+              {/* Read-Only SQL Analytics Workbench */}
+              <CollapsibleSectionCard
+                id="panel-session-sql"
+                title="Read-Only Session SQL Analytics"
+                icon={<Terminal className="w-3.5 h-3.5 text-purple-300 shrink-0" />}
+                explanation="Run read-only SELECT or WITH analytics queries directly against session_events. Write statements, DDL, and system extensions are blocked and executed strictly in read-only isolation."
+                collapsed={isPanelCollapsed('panel-session-sql')}
+                helpOpen={isHelpOpen('panel-session-sql')}
+                onToggleCollapse={() => togglePanelCollapsed('panel-session-sql')}
+                onToggleHelp={() => togglePanelHelp('panel-session-sql')}
+                rightMeta={
+                  sqlResult ? (
+                    <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {sqlResult.rowCount} rows · {sqlResult.durationMs}ms
+                    </span>
+                  ) : undefined
+                }
+              >
+                <div className="p-4 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-slate-400">Presets:</span>
+                    {(
+                      [
+                        ['recent_events', 'Recent Events'],
+                        ['by_action_type', 'By Entry Type'],
+                        ['by_author', 'By Author'],
+                        ['recent_decisions', 'Recent Decisions'],
+                      ] as const
+                    ).map(([presetId, label]) => (
+                      <button
+                        key={presetId}
+                        type="button"
+                        disabled={sqlRunning}
+                        onClick={() => void handleRunSql(presetId)}
+                        className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 transition-colors"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={sqlText}
+                    onChange={(e) => setSqlText(e.target.value)}
+                    spellCheck={false}
+                    aria-label="Read-only SQL query"
+                    className="w-full p-2.5 text-xs font-mono rounded border border-slate-700 bg-slate-950 text-slate-100 focus:outline-none focus:border-blue-500 resize-y"
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[11px] text-slate-500">
+                      Read-only SELECT / WITH only · capped at 100 rows
+                    </span>
+                    <button
+                      type="button"
+                      disabled={sqlRunning || !sqlText.trim()}
+                      onClick={() => void handleRunSql()}
+                      className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
+                    >
+                      {sqlRunning ? 'Running...' : 'Run Read-Only Query'}
+                    </button>
+                  </div>
+                  {sqlError && (
+                    <div className="p-2.5 rounded border border-rose-500/40 bg-rose-950/25 text-xs text-rose-200">
+                      {sqlError}
+                    </div>
+                  )}
+                  {sqlResult && sqlResult.columns.length > 0 && (
+                    <div className="overflow-x-auto rounded border border-slate-800 bg-slate-950/70">
+                      <table className="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
+                        <thead>
+                          <tr className="border-b border-slate-800 bg-slate-900/70 text-slate-300">
+                            {sqlResult.columns.map((col) => (
+                              <th key={col} className="px-3 py-2 font-semibold whitespace-nowrap">
+                                {col}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                          {sqlResult.rows.map((row, rIdx) => (
+                            <tr key={rIdx} className="hover:bg-slate-900/40">
+                              {sqlResult.columns.map((col) => (
+                                <td key={col} className="px-3 py-1.5 max-w-[260px] truncate">
+                                  {row[col] === null || row[col] === undefined ? '—' : String(row[col])}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </CollapsibleSectionCard>
+            </div>
+          )}
         </div>
       </div>
     </div>

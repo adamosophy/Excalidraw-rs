@@ -467,6 +467,76 @@ export interface GatewaySessionStatus {
   user?: GitHubAuthUser | null;
 }
 
+export type SessionVisibility = 'shared' | 'personal';
+
+export interface SessionEventRecord {
+  id: number;
+  eventId: string;
+  workflowId: string;
+  repoId: string;
+  branch: string;
+  visibility: SessionVisibility;
+  authorEmail: string;
+  githubLogin: string;
+  sessionId: string;
+  actionType: string;
+  title: string;
+  summary: string;
+  filesChanged: string[];
+  status: string;
+  metadata: Record<string, unknown>;
+  durableViaDbos: boolean;
+  createdAt: string;
+  score?: number | null;
+}
+
+export interface SessionStreamStatus {
+  ok: boolean;
+  engine: 'sqlite' | 'postgres' | string;
+  dbosSdkActive: boolean;
+  dbosSdkInstalled?: boolean;
+  sqlitePath?: string;
+  error?: string | null;
+  repoId: string;
+  totalEvents: number;
+  sharedEvents: number;
+  personalEvents: number;
+  dbosCheckpointedEvents: number;
+  latestEventAt: string | null;
+  authors: Array<{ author: string; count: number; last_seen: string }>;
+  presets: string[];
+}
+
+export interface SessionContextPayload {
+  ok: boolean;
+  status: SessionStreamStatus;
+  recentEvents: SessionEventRecord[];
+  recentDecisions: SessionEventRecord[];
+  openQuestions: Array<{ eventId: string; question: string; createdAt: string }>;
+  error?: string;
+}
+
+export interface SessionEventsPayload {
+  ok: boolean;
+  events: SessionEventRecord[];
+  nextBeforeId: number | null;
+  engine?: string;
+  dbosSdkActive?: boolean;
+  error?: string;
+}
+
+export interface SessionSqlPayload {
+  ok: boolean;
+  engine?: string;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  truncated: boolean;
+  durationMs: number;
+  sql?: string;
+  error?: string;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;

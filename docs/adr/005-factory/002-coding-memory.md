@@ -1,7 +1,7 @@
 ---
 status: "accepted"
 date: 2026-12-05
-updated: 2026-12-09
+updated: 2026-12-10
 decision-makers: owner (adamosophy@gmail.com, ayurvedicalliance@gmail.com, eurasiansonline@gmail.com)
 ---
 
@@ -13,13 +13,13 @@ Autonomous OpenCode sessions running inside Archon need both structural reposito
 
 ## Decision Drivers
 
-* Partition **ExoFactory** memory into a **two-layer architecture** paired with **GitHub OAuth + GitHub App (AOTA)** authentication (see `005-factory/004-oauth-tenancy.md`):
-  1. **Canonical Shared Repo Memory** (`repos/<github_repo_id>/canonical/memory.lbug` and canonical CBM index): shared across collaborators who have verified GitHub read access to that repository ID, synced from committed Git state (`main`, ADRs, specs, `session.md`, verified lessons).
-  2. **Per-User Working Overlay** (`tenants/<github_user_id>/repos/<github_repo_id>/branches/<branch_slug>/overlay.lbug`): isolated personal/branch working memory for active unmerged hypotheses and scratch state until merged or promoted.
+* Partition **ExoFactory** memory into a **two-layer architecture** paired with **GitHub OAuth + GitHub App (AOTA)** authentication (see `005-factory/004-oauth-tenancy.md`) plus the **DBOS Durable Session Stream** (`005-factory/005-dbos-session-stream.md`):
+  1. **Canonical Shared Repo Memory** (`repos/<github_repo_id>/canonical/memory.lbug`, canonical CBM index, and `visibility = 'shared'` DBOS session events): shared across collaborators who have verified GitHub read access to that repository ID, synced from committed Git state (`main`, ADRs, specs, verified lessons, and live DBOS session history while keeping `docs/session.md` frozen as historical archive).
+  2. **Per-User Working Overlay** (`tenants/<github_user_id>/repos/<github_repo_id>/branches/<branch_slug>/overlay.lbug` and `visibility = 'personal'` DBOS session events): isolated personal/branch working memory for active unmerged hypotheses and scratch state until merged or promoted.
 * Parameterize memory daemon database paths and pool bounds (`FACTORY_CACHE_DIR`, `LADYBUG_DB_PATH`, `LADYBUG_PID_FILE`, `LADYBUG_WATCH_INTERVAL_SEC`, `LADYBUG_IDLE_UNLOAD_SEC`, `LADYBUG_MAX_OPEN_DBS`) so dormant canonical and overlay databases unload automatically via **LRU idle eviction** on constrained `2 GB` hosts.
-* Provide OpenCode v2.x+ with Streamable HTTP (`/mcp`) and SSE (`/sse`) operational memory tools backed by unpinned Python `mcp` SDK and `ladybug` (`RLock` single-writer safety + `INSTALL fts; LOAD fts;` pre-write ordering).
-* Ensure edits saved in **Specs & Log** mirror into the active repository checkout (`$FACTORY_RUNTIME_DIR/Excalidraw-rs`) and trigger immediate updates in both LadybugDB and `codebase-memory-mcp`, even across remote Gateway boundaries.
-* Standardize **Memory Explorer** info panels (**Live MCP Activity** and **Indexed Docs**) on a reusable `CollapsibleSectionCard` header pattern (`src/components/CollapsibleSectionCard.tsx`) where the entire header bar persistently collapses or expands the card (`localStorage`), and a dedicated chevron icon immediately right of the title toggles a plain-English explanation banner describing what the block measures and how to interpret its value.
+* Provide OpenCode v2.x+ with Streamable HTTP (`/mcp`) and SSE (`/sse`) operational memory and DBOS session-recovery tools backed by unpinned Python `mcp`, `ladybug`, and `dbos` (`RLock` single-writer safety + `INSTALL fts; LOAD fts;` pre-write ordering).
+* Ensure edits saved in **Specs & Log** mirror into the active repository checkout (`$FACTORY_RUNTIME_DIR/Excalidraw-rs`), trigger immediate updates in LadybugDB and `codebase-memory-mcp`, and record durable DBOS events even across remote Gateway boundaries.
+* Standardize **Memory Explorer** info panels (**Session Stream**, **Live MCP Activity**, and **Indexed Docs**) on a reusable `CollapsibleSectionCard` header pattern (`src/components/CollapsibleSectionCard.tsx`) where the entire header bar persistently collapses or expands the card (`localStorage`), and a dedicated chevron icon immediately right of the title toggles a plain-English explanation banner describing what the block measures and how to interpret its value.
 * Enforce clean responsive geometry across **Live MCP Activity**:
   1. **Recent Memory Operations** sits beside **MCP Servers** (`lg:grid-cols-2`), matching **MCP Servers**'s active height when both are expanded.
   2. **Dual-Memory Footprint & Coverage** locks every colored data bar row across both `LadybugDB Knowledge Graph` and `Codebase Memory AST Index` columns to identical responsively computed CSS Grid row tracks (`1fr` per data bar row with balanced row slots) so rows never render at mismatched heights.

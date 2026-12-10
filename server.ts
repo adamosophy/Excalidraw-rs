@@ -100,6 +100,7 @@ const LADYBUG_SYNC_URL = `${LADYBUG_BASE_URL}/sync`;
 const LADYBUG_PID_FILE = process.env.LADYBUG_PID_FILE || '/tmp/ladybug-mcp.pid';
 const LADYBUG_VENV_PY = path.join(CACHE_DIR, 'ladybug-venv/bin/python');
 const LADYBUG_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/ladybug_memory_mcp.py');
+const SESSION_DBOS_SCRIPT = path.join(RUNTIME_DIR, 'bin/session_dbos.py');
 const LADYBUG_DB_PATH =
   process.env.LADYBUG_DB_PATH ||
   path.join(CACHE_DIR, 'ladybug-memory', `${GITHUB_REPO.toLowerCase()}.lbug`);
@@ -649,6 +650,183 @@ async function readLocalLadybugVolumes(): Promise<LadybugVolumesSummary> {
     knownVolumes: [],
   };
 }
+
+function resolveSessionDbosScript(): string {
+  return fs.existsSync(SESSION_DBOS_SCRIPT)
+    ? SESSION_DBOS_SCRIPT
+    : path.join(SEED_DIR, 'session_dbos.py');
+}
+
+function runSessionDbosCli<T>(
+  args: string[],
+  stdinPayload?: unknown,
+): Promise<{ status: number; data: T }> {
+  return new Promise((resolve) => {
+    const scriptPath = resolveSessionDbosScript();
+    if (!fs.existsSync(scriptPath)) {
+      resolve({
+        status: 503,
+        data: { ok: false, error: 'DBOS session engine script not found' } as unknown as T,
+      });
+      return;
+    }
+    const child = spawn('python3', [scriptPath, ...args], {
+      env: { ...process.env, FACTORY_CACHE_DIR: CACHE_DIR },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }, 8000);
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({
+        status: 500,
+        data: { ok: false, error: err.message } as unknown as T,
+      });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      try {
+        const parsed = JSON.parse(stdout.trim() || '{}') as T & { ok?: boolean };
+        const httpStatus = code === 0 && parsed.ok !== false ? 200 : 400;
+        resolve({ status: httpStatus, data: parsed });
+      } catch {
+        resolve({
+          status: 500,
+          data: {
+            ok: false,
+            error: stderr.trim() || stdout.trim() || `DBOS session CLI exited with ${code}`,
+          } as unknown as T,
+        });
+      }
+    });
+    if (stdinPayload !== undefined) {
+      child.stdin.write(JSON.stringify(stdinPayload));
+    }
+    child.stdin.end();
+  });
+}
+
+async function callLocalSessionEngine<T>(
+  method: 'GET' | 'POST',
+  pathWithQuery: string,
+  cliArgs: string[],
+  body?: unknown,
+  stdinPayload?: unknown,
+): Promise<{ status: number; data: T }> {
+  try {
+    const res = await fetch(`${LADYBUG_BASE_URL}${pathWithQuery}`, {
+      method,
+      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(4500),
+    });
+    const parsed = (await res.json()) as T;
+    if (res.status !== 404) {
+      return { status: res.status, data: parsed };
+    }
+  } catch {
+    // LadybugDB + DBOS daemon is not running (e.g. Thin Standby); execute DBOS SQLite script directly
+  }
+  return runSessionDbosCli<T>(cliArgs, stdinPayload);
+}
+
+function resolveSessionActorContext(req?: express.Request): {
+  githubLogin: string;
+  authorEmail: string;
+  isGitHubUser: boolean;
+} {
+  const session = getSessionFromReq(req);
+  if (session?.user?.login) {
+    const login = session.user.login.trim();
+    return {
+      githubLogin: login,
+      authorEmail: `${login}@users.noreply.github.com`,
+      isGitHubUser: true,
+    };
+  }
+  const env = loadFactoryEnv();
+  const gitEmail = (env.FACTORY_GIT_EMAIL || 'owner@exosystems.net').trim();
+  const gitName = (env.FACTORY_GIT_NAME || GITHUB_OWNER).trim();
+  return {
+    githubLogin: gitName,
+    authorEmail: gitEmail,
+    isGitHubUser: false,
+  };
+}
+
+function isRequestOperatorOrBearer(req?: express.Request): boolean {
+  if (!IS_GATEWAY_MODE) return true;
+  if (!req) return true;
+  const expectedToken = (loadFactoryEnv().FACTORY_REMOTE_TOKEN || '').trim();
+  const authHeader = String(req.headers.authorization || '');
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const presentedToken = bearerMatch?.[1]?.trim() || '';
+  if (expectedToken && presentedToken && timingSafeTokenMatch(expectedToken, presentedToken)) {
+    return true;
+  }
+  return isOperatorCookieValid(req);
+}
+
+async function recordAutoSessionEvent(
+  req: express.Request | undefined,
+  event: {
+    actionType: string;
+    title: string;
+    summary: string;
+    filesChanged?: string[];
+    metadata?: Record<string, unknown>;
+    visibility?: 'shared' | 'personal';
+  },
+): Promise<void> {
+  try {
+    const volCtx = resolveActiveVolumeContext(req);
+    const actor = resolveSessionActorContext(req);
+    const visibility =
+      event.visibility || (volCtx.layer === 'overlay' ? 'personal' : 'shared');
+    const body = {
+      repoId: volCtx.repoId,
+      branch: volCtx.branch,
+      visibility,
+      githubLogin: actor.githubLogin,
+      authorEmail: actor.authorEmail,
+      actionType: event.actionType,
+      title: event.title,
+      summary: event.summary,
+      filesChanged: event.filesChanged || [],
+      metadata: event.metadata || {},
+    };
+    if (REMOTE_CONFIG) {
+      await fetchRemoteJson('/api/session/events', {
+        method: 'POST',
+        headers: buildRemoteVolumeHeaders(volCtx),
+        body: JSON.stringify(body),
+      }).catch(() => undefined);
+      return;
+    }
+    await callLocalSessionEngine(
+      'POST',
+      '/session/events',
+      ['record', '--json-stdin'],
+      body,
+      body,
+    );
+  } catch {
+    // Non-blocking lifecycle telemetry
+  }
+}
 const DECISION_HOST = '127.0.0.1';
 const DECISION_PORT = 3178;
 const DECISION_BASE_URL = `http://${DECISION_HOST}:${DECISION_PORT}`;
@@ -949,6 +1127,7 @@ function syncFactorySeedFiles(): void {
     const copies: Array<[string, string, number?, boolean?]> = [
       ['rehydrate.sh', REHYDRATE_SCRIPT, 0o755, true],
       ['ladybug_memory_mcp.py', LADYBUG_MCP_SCRIPT, 0o755, true],
+      ['session_dbos.py', SESSION_DBOS_SCRIPT, 0o755, true],
       ['sync_ladybug_memory.py', path.join(RUNTIME_DIR, 'bin/sync_ladybug_memory.py'), 0o755, true],
       ['decision_mcp.py', DECISION_MCP_SCRIPT, 0o755, true],
       ['record_tool_inventory.py', path.join(RUNTIME_DIR, 'bin/record_tool_inventory.py'), 0o755, true],
@@ -2228,6 +2407,7 @@ const REPO_SYNC_DIRS = [
   'scripts/factory',
   'factory',
   'harness',
+  '.agents',
   '.github',
   '.claude',
   '.factory',
@@ -4412,6 +4592,10 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/memory/promote',
   '/api/memory/graph',
   '/api/memory/activity',
+  '/api/session/status',
+  '/api/session/context',
+  '/api/session/events',
+  '/api/session/sql',
   '/api/documents/file',
   '/api/documents/status',
   '/api/documents/asset',
@@ -5353,6 +5537,12 @@ async function startServer() {
           return;
         }
         if (IS_SYSTEMD_MANAGED && fs.existsSync('/etc/systemd/system/exofactory-update.service')) {
+          void recordAutoSessionEvent(undefined, {
+            actionType: 'git_push',
+            title: 'GitHub push webhook triggered ExoFactory deploy',
+            summary: `Webhook ref ${payload.ref} queued exofactory-update.service`,
+            metadata: { ref: payload.ref },
+          });
           const child = spawn('systemctl', ['start', '--no-block', 'exofactory-update.service'], {
             stdio: 'ignore',
             detached: true,
@@ -6691,6 +6881,248 @@ async function startServer() {
     });
   });
 
+  app.get('/api/session/status', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    const repoId = typeof req.query.repoId === 'string' && req.query.repoId.trim()
+      ? req.query.repoId.trim()
+      : volCtx.repoId;
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          `/api/session/status?repoId=${encodeURIComponent(repoId)}`,
+          { headers: buildRemoteVolumeHeaders(volCtx) },
+        );
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/session/status failed',
+        });
+      }
+      return;
+    }
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'GET',
+      `/session/status?repoId=${encodeURIComponent(repoId)}`,
+      ['status', '--repo', repoId],
+    );
+    res.status(status).json(data);
+  });
+
+  app.get('/api/session/context', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    const actor = resolveSessionActorContext(req);
+    const repoId = typeof req.query.repoId === 'string' && req.query.repoId.trim()
+      ? req.query.repoId.trim()
+      : volCtx.repoId;
+    const visibility = typeof req.query.visibility === 'string' && req.query.visibility.trim()
+      ? req.query.visibility.trim()
+      : 'all';
+    const branch = typeof req.query.branch === 'string' && req.query.branch.trim()
+      ? req.query.branch.trim()
+      : volCtx.branch;
+    const limit = Math.max(1, Math.min(50, Number(req.query.limit || 12)));
+    const qs = new URLSearchParams({
+      repoId,
+      visibility,
+      branch,
+      limit: String(limit),
+    });
+    if (actor.isGitHubUser) {
+      qs.set('githubLogin', actor.githubLogin);
+      qs.set('authorEmail', actor.authorEmail);
+    }
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          `/api/session/context?${qs.toString()}`,
+          { headers: buildRemoteVolumeHeaders(volCtx) },
+        );
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/session/context failed',
+        });
+      }
+      return;
+    }
+    const cliArgs = ['context', '--repo', repoId, '--visibility', visibility, '--branch', branch, '--limit', String(limit)];
+    if (actor.isGitHubUser) cliArgs.push('--login', actor.githubLogin);
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'GET',
+      `/session/context?${qs.toString()}`,
+      cliArgs,
+    );
+    res.status(status).json(data);
+  });
+
+  app.get('/api/session/events', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    const actor = resolveSessionActorContext(req);
+    const repoId = typeof req.query.repoId === 'string' ? req.query.repoId.trim() : volCtx.repoId;
+    const visibility = typeof req.query.visibility === 'string' && req.query.visibility.trim()
+      ? req.query.visibility.trim()
+      : 'all';
+    const branch = typeof req.query.branch === 'string' && req.query.branch.trim()
+      ? req.query.branch.trim()
+      : '';
+    const actionType = typeof req.query.actionType === 'string' ? req.query.actionType.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const beforeIdRaw = typeof req.query.beforeId === 'string' ? req.query.beforeId.trim() : '';
+    const beforeId = beforeIdRaw && /^\d+$/.test(beforeIdRaw) ? Number(beforeIdRaw) : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 40)));
+
+    const qs = new URLSearchParams({
+      repoId,
+      visibility,
+      limit: String(limit),
+    });
+    if (branch) qs.set('branch', branch);
+    if (actionType && actionType !== 'all') qs.set('actionType', actionType);
+    if (q) qs.set('q', q);
+    if (beforeId) qs.set('beforeId', String(beforeId));
+    if (actor.isGitHubUser) {
+      qs.set('githubLogin', actor.githubLogin);
+      qs.set('authorEmail', actor.authorEmail);
+    }
+
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          `/api/session/events?${qs.toString()}`,
+          { headers: buildRemoteVolumeHeaders(volCtx) },
+        );
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/session/events failed',
+        });
+      }
+      return;
+    }
+
+    const cliPayload = {
+      repoId,
+      visibility,
+      branch: branch || undefined,
+      actionType: actionType && actionType !== 'all' ? actionType : undefined,
+      q: q || undefined,
+      beforeId,
+      limit,
+      githubLogin: actor.isGitHubUser ? actor.githubLogin : undefined,
+      authorEmail: actor.isGitHubUser ? actor.authorEmail : undefined,
+    };
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'GET',
+      `/session/events?${qs.toString()}`,
+      ['log', '--json-stdin'],
+      undefined,
+      cliPayload,
+    );
+    res.status(status).json(data);
+  });
+
+  app.post('/api/session/events', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    const actor = resolveSessionActorContext(req);
+    const raw = (req.body || {}) as Record<string, unknown>;
+    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    const summary = typeof raw.summary === 'string' ? raw.summary.trim() : title;
+    if (!title) {
+      res.status(400).json({ ok: false, error: 'Title is required.' });
+      return;
+    }
+    const requestedVisibility =
+      String(raw.visibility || (volCtx.layer === 'overlay' ? 'personal' : 'shared')).toLowerCase() === 'personal'
+        ? 'personal'
+        : 'shared';
+    const operatorOrBearer = isRequestOperatorOrBearer(req);
+    if (requestedVisibility === 'shared' && IS_GATEWAY_MODE && !operatorOrBearer && !volCtx.canWriteCanonical) {
+      res.status(403).json({
+        ok: false,
+        error: 'Recording Shared session entries requires repository maintainer access or Operator elevation. Switch visibility to Personal to save private notes.',
+      });
+      return;
+    }
+    const body = {
+      ...raw,
+      repoId: typeof raw.repoId === 'string' && raw.repoId.trim() ? raw.repoId.trim() : volCtx.repoId,
+      branch: typeof raw.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : volCtx.branch,
+      visibility: requestedVisibility,
+      title,
+      summary,
+      githubLogin: actor.isGitHubUser
+        ? actor.githubLogin
+        : typeof raw.githubLogin === 'string' && raw.githubLogin.trim()
+          ? raw.githubLogin.trim()
+          : actor.githubLogin,
+      authorEmail: actor.isGitHubUser
+        ? actor.authorEmail
+        : typeof raw.authorEmail === 'string' && raw.authorEmail.trim()
+          ? raw.authorEmail.trim()
+          : actor.authorEmail,
+    };
+
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/session/events', {
+          method: 'POST',
+          headers: buildRemoteVolumeHeaders(volCtx),
+          body: JSON.stringify(body),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote POST /api/session/events failed',
+        });
+      }
+      return;
+    }
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'POST',
+      '/session/events',
+      ['record', '--json-stdin'],
+      body,
+      body,
+    );
+    res.status(status).json(data);
+  });
+
+  app.post('/api/session/sql', async (req, res) => {
+    const raw = (req.body || {}) as { query?: string; sql?: string; preset?: string; limit?: number };
+    const body = {
+      query: typeof raw.query === 'string' ? raw.query : typeof raw.sql === 'string' ? raw.sql : undefined,
+      preset: typeof raw.preset === 'string' ? raw.preset : undefined,
+      limit: Math.max(1, Math.min(250, Number(raw.limit || 100))),
+    };
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/session/sql', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Remote /api/session/sql failed',
+        });
+      }
+      return;
+    }
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'POST',
+      '/session/sql',
+      ['sql', '--json-stdin'],
+      body,
+      body,
+    );
+    res.status(status).json(data);
+  });
+
   app.get('/api/documents/file', async (req, res) => {
     const rel = typeof req.query.path === 'string' ? req.query.path.trim() : '';
     if (!rel) {
@@ -6763,6 +7195,13 @@ async function startServer() {
         }),
       ]);
       void broadcastLiveSnapshot();
+      void recordAutoSessionEvent(req, {
+        actionType: 'doc_save',
+        title: `Saved ${resolved.rel}`,
+        summary: `Updated ${resolved.rel} and synchronized workspace operational memory.`,
+        filesChanged: [resolved.rel],
+        metadata: { docPath: resolved.rel },
+      });
       res.json({
         ok: true,
         path: resolved.rel,
@@ -6846,6 +7285,13 @@ async function startServer() {
         }),
       ]);
       void broadcastLiveSnapshot();
+      void recordAutoSessionEvent(req, {
+        actionType: 'doc_status',
+        title: `Changed ${resolved.rel} status -> ${nextStatus}`,
+        summary: `Updated workflow status of ${resolved.rel} to '${nextStatus}' (${today}).`,
+        filesChanged: [resolved.rel],
+        metadata: { docPath: resolved.rel, status: nextStatus, statusChangedAt: today },
+      });
       res.json({
         ok: true,
         path: resolved.rel,
@@ -7052,6 +7498,12 @@ async function startServer() {
         }),
       ]);
       void broadcastLiveSnapshot();
+      void recordAutoSessionEvent(req, {
+        actionType: 'git_commit',
+        title: `Commit ${sha}: ${commitMsg.split('\n')[0].slice(0, 120)}`,
+        summary: commitMsg,
+        metadata: { commitSha: sha },
+      });
       res.json({ ok: true, sha, message: commitMsg });
     } catch (err) {
       res.status(500).json({
@@ -7132,6 +7584,12 @@ async function startServer() {
       ghCache.fetchedAt = 0;
       await readGitHubSnapshot(true);
       void broadcastLiveSnapshot();
+      void recordAutoSessionEvent(req, {
+        actionType: 'git_push',
+        title: `Pushed ${pushEntry.headSha} to main`,
+        summary: pushEntry.message,
+        metadata: { headSha: pushEntry.headSha, commitCount: pushEntry.commitCount },
+      });
       res.json({ ok: true, push: pushEntry });
     } catch (err) {
       res.status(500).json({
@@ -7191,6 +7649,12 @@ async function startServer() {
       await new Promise((r) => setTimeout(r, 1200));
       await readGitHubSnapshot(true);
       void broadcastLiveSnapshot();
+      void recordAutoSessionEvent(req, {
+        actionType: 'ci_run',
+        title: `Dispatched CI workflow on main`,
+        summary: `Triggered ci.yml workflow run on ${repoSlug}.`,
+        metadata: { repoSlug, workflowName: 'ci.yml' },
+      });
       res.json({ ok: true, message: 'Dispatched CI workflow on main.' });
     } catch (err) {
       res.status(500).json({
@@ -7214,7 +7678,7 @@ async function startServer() {
     res.json({ ok: true, status: rehydrateStatus });
   });
 
-  app.post('/api/tools/upgrade', async (_req, res) => {
+  app.post('/api/tools/upgrade', async (req, res) => {
     if (REMOTE_CONFIG) {
       try {
         const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/tools/upgrade', { method: 'POST' });
@@ -7225,6 +7689,11 @@ async function startServer() {
       return;
     }
     void triggerRehydrate(true, true);
+    void recordAutoSessionEvent(req, {
+      actionType: 'tool_upgrade',
+      title: 'Triggered unpinned runtime tool upgrade',
+      summary: 'Queued runtime dependency upgrade sweep and tool inventory sync.',
+    });
     res.json({ ok: true, status: rehydrateStatus });
   });
 

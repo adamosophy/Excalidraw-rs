@@ -161,6 +161,8 @@ PRESERVE_KEYS = (
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_WEBHOOK_SECRET",
     "GITHUB_APP_WEBHOOK_SECRET",
+    "FACTORY_OWNER_LOGINS",
+    "DBOS_DATABASE_URL",
 )
 
 preserved = {}
@@ -309,8 +311,8 @@ WorkingDirectory=$RUNTIME_DIR
 ExecStart=$CACHE_DIR/ladybug-venv/bin/python $RUNTIME_DIR/bin/ladybug_memory_mcp.py --transport sse --host 127.0.0.1 --port 3177
 Restart=always
 RestartSec=4
-MemoryHigh=160M
-MemoryMax=260M
+MemoryHigh=200M
+MemoryMax=320M
 
 [Install]
 WantedBy=multi-user.target
@@ -414,6 +416,7 @@ fi
 
 mkdir -p "\$RUNTIME_DIR/bin" "\$RUNTIME_DIR/opencode-config"
 cp -f "\$APP_DIR/scripts/factory/ladybug_memory_mcp.py" "\$RUNTIME_DIR/bin/"
+cp -f "\$APP_DIR/scripts/factory/session_dbos.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/decision_mcp.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/sync_ladybug_memory.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/record_tool_inventory.py" "\$RUNTIME_DIR/bin/"

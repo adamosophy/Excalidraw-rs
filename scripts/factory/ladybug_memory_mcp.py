@@ -29,6 +29,7 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_ladybug_memory as sync_mod
+import session_dbos
 
 CACHE_DIR = Path(os.environ.get("FACTORY_CACHE_DIR", "/root/.factory-cache"))
 DB_PATH = Path(os.environ.get("LADYBUG_DB_PATH", str(CACHE_DIR / "ladybug-memory/excalidraw-rs.lbug")))
@@ -386,6 +387,71 @@ def _tool_definitions() -> list[types.Tool]:
                 "required": ["id", "category", "summary"],
             },
         ),
+        types.Tool(
+            name="session_context",
+            description="Recover recent durable DBOS session turns, architectural decisions, and open questions (ideal after compaction).",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "repoId": {"type": "string"},
+                    "visibility": {"type": "string", "enum": ["all", "shared", "personal"], "default": "all"},
+                    "branch": {"type": "string"},
+                    "githubLogin": {"type": "string"},
+                    "authorEmail": {"type": "string"},
+                    "limit": {"type": "integer", "default": 12},
+                },
+            },
+        ),
+        types.Tool(
+            name="session_record",
+            description="Durably record a session turn, decision, or note via DBOS workflow checkpointing.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "repoId": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "visibility": {"type": "string", "enum": ["shared", "personal"], "default": "shared"},
+                    "authorEmail": {"type": "string"},
+                    "githubLogin": {"type": "string"},
+                    "sessionId": {"type": "string"},
+                    "actionType": {"type": "string", "default": "turn"},
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "filesChanged": {"type": "array", "items": {"type": "string"}},
+                    "metadata": {"type": "object"},
+                },
+                "required": ["title", "summary"],
+            },
+        ),
+        types.Tool(
+            name="session_search",
+            description="Search durable DBOS session turns, files, authors, and structured metadata using BM25/TSVECTOR ranking.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "repoId": {"type": "string"},
+                    "visibility": {"type": "string", "enum": ["all", "shared", "personal"], "default": "all"},
+                    "branch": {"type": "string"},
+                    "actionType": {"type": "string"},
+                    "githubLogin": {"type": "string"},
+                    "limit": {"type": "integer", "default": 20},
+                },
+                "required": ["query"],
+            },
+        ),
+        types.Tool(
+            name="session_sql",
+            description="Execute a validated read-only SELECT/WITH SQL query or preset against DBOS session_events.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "preset": {"type": "string", "enum": ["recent_events", "by_action_type", "by_author", "recent_decisions"]},
+                    "limit": {"type": "integer", "default": 100},
+                },
+            },
+        ),
     ]
 
 
@@ -471,12 +537,69 @@ async def _handle_call_tool(name: str, arguments: dict) -> tuple[str, dict | lis
     target = str(
         arguments.get("crate")
         or arguments.get("query")
+        or arguments.get("preset")
+        or arguments.get("title")
         or arguments.get("id")
         or arguments.get("cypher", "")[:48]
         or "graph"
     )
     seq, t0 = _begin_op(f"tool:{name}", target)
     try:
+        if name == "session_context":
+            ctx_payload = session_dbos.get_session_context(
+                repo_id=arguments.get("repoId"),
+                visibility=arguments.get("visibility", "all"),
+                branch=arguments.get("branch"),
+                github_login=arguments.get("githubLogin"),
+                author_email=arguments.get("authorEmail"),
+                limit=int(arguments.get("limit", 12)),
+            )
+            _end_op(seq, "session_context", target, t0, "ok", f"{len(ctx_payload.get('recentEvents', []))} events")
+            return json.dumps(ctx_payload, indent=2, default=str), ctx_payload
+
+        if name == "session_record":
+            saved_ev = session_dbos.record_session_event(arguments)
+            # Project high-signal shared architectural decisions into LadybugDB Lessons cleanly
+            if saved_ev.get("visibility") == "shared" and saved_ev.get("actionType") == "decision":
+                try:
+                    with _db_lock:
+                        c_conn, c_key, _, _ = _get_conn(saved_ev.get("repoId"), "canonical", None, None)
+                        c_conn.execute(
+                            "MERGE (l:Lesson {id: $id}) SET l.category = 'decision', l.summary = $sum, l.status = 'dbos', l.created_at = $dt",
+                            {
+                                "id": f"dbos-{saved_ev['eventId'][:32]}",
+                                "sum": f"{saved_ev['title']}: {saved_ev['summary'][:320]}",
+                                "dt": str(saved_ev.get("createdAt", ""))[:10] or datetime.date.today().isoformat(),
+                            },
+                        )
+                        _cached_counts[c_key] = _read_counts(c_conn)
+                except Exception as proj_exc:
+                    logger.warning("Ladybug projection skipped: %s", proj_exc)
+            _end_op(seq, "session_record", saved_ev.get("title", target), t0, "ok", saved_ev.get("eventId", ""))
+            return json.dumps({"ok": True, "event": saved_ev}, indent=2, default=str), {"ok": True, "event": saved_ev}
+
+        if name == "session_search":
+            res_payload = session_dbos.list_session_events(
+                repo_id=arguments.get("repoId"),
+                visibility=arguments.get("visibility", "all"),
+                branch=arguments.get("branch"),
+                action_type=arguments.get("actionType"),
+                github_login=arguments.get("githubLogin"),
+                query=arguments.get("query"),
+                limit=int(arguments.get("limit", 20)),
+            )
+            _end_op(seq, "session_search", str(arguments.get("query", "")), t0, "ok", f"{len(res_payload.get('events', []))} hits")
+            return json.dumps(res_payload, indent=2, default=str), res_payload
+
+        if name == "session_sql":
+            sql_payload = session_dbos.execute_read_only_sql(
+                arguments.get("query"),
+                preset=arguments.get("preset"),
+                limit=int(arguments.get("limit", 100)),
+            )
+            _end_op(seq, "session_sql", arguments.get("preset") or "custom SELECT", t0, "ok", f"{sql_payload.get('rowCount', 0)} rows")
+            return json.dumps(sql_payload, indent=2, default=str), sql_payload
+
         repo_arg = arguments.get("repoId")
         layer_arg = arguments.get("layer")
         user_arg = arguments.get("userId")
@@ -819,6 +942,84 @@ def build_starlette_app() -> Starlette:
         repo_id, layer, user_id, branch = _volume_params(request)
         return JSONResponse(run_sync_now("live workspace sync", repo_id, layer, user_id, branch))
 
+    async def session_status_ep(request):
+        repo_id = request.query_params.get("repoId") or request.headers.get("x-exo-repo-id")
+        return JSONResponse(session_dbos.get_session_status(repo_id=repo_id))
+
+    async def session_context_ep(request):
+        q = request.query_params
+        h = request.headers
+        seq, t0 = _begin_op("session_context", q.get("repoId") or "all")
+        try:
+            payload = session_dbos.get_session_context(
+                repo_id=q.get("repoId") or h.get("x-exo-repo-id"),
+                visibility=q.get("visibility") or "all",
+                branch=q.get("branch") or h.get("x-exo-branch"),
+                github_login=q.get("githubLogin") or h.get("x-exo-github-login"),
+                author_email=q.get("authorEmail") or h.get("x-exo-author-email"),
+                limit=int(q.get("limit") or 12),
+            )
+            _end_op(seq, "session_context", q.get("repoId") or "all", t0, "ok", f"{len(payload.get('recentEvents', []))} events")
+            return JSONResponse(payload)
+        except Exception as exc:
+            _end_op(seq, "session_context", q.get("repoId") or "all", t0, "error", str(exc))
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_events_get_ep(request):
+        q = request.query_params
+        h = request.headers
+        before_raw = q.get("beforeId")
+        before_id = int(before_raw) if before_raw and before_raw.isdigit() else None
+        seq, t0 = _begin_op("session_search" if q.get("q") else "session_log", q.get("q") or q.get("repoId") or "stream")
+        try:
+            payload = session_dbos.list_session_events(
+                repo_id=q.get("repoId") or h.get("x-exo-repo-id"),
+                visibility=q.get("visibility") or "all",
+                branch=q.get("branch") or h.get("x-exo-branch"),
+                action_type=q.get("actionType"),
+                author=q.get("author"),
+                github_login=q.get("githubLogin") or h.get("x-exo-github-login"),
+                author_email=q.get("authorEmail") or h.get("x-exo-author-email"),
+                query=q.get("q") or q.get("query"),
+                before_id=before_id,
+                limit=int(q.get("limit") or 40),
+            )
+            _end_op(seq, "session_search" if q.get("q") else "session_log", q.get("q") or "stream", t0, "ok", f"{len(payload.get('events', []))} rows")
+            return JSONResponse(payload)
+        except Exception as exc:
+            _end_op(seq, "session_log", "stream", t0, "error", str(exc))
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_events_post_ep(request):
+        seq, t0 = _begin_op("session_record", "session_events")
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            saved = session_dbos.record_session_event(body)
+            _end_op(seq, "session_record", saved.get("title", "event"), t0, "ok", saved.get("eventId", ""))
+            return JSONResponse({"ok": True, "event": saved}, status_code=201)
+        except Exception as exc:
+            _end_op(seq, "session_record", "session_events", t0, "error", str(exc))
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_sql_ep(request):
+        seq, t0 = _begin_op("session_sql", "read-only SQL")
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            payload = session_dbos.execute_read_only_sql(
+                body.get("query") or body.get("sql"),
+                preset=body.get("preset"),
+                limit=int(body.get("limit") or 100),
+            )
+            _end_op(seq, "session_sql", body.get("preset") or "custom SELECT", t0, "ok", f"{payload.get('rowCount', 0)} rows")
+            return JSONResponse(payload)
+        except Exception as exc:
+            _end_op(seq, "session_sql", "read-only SQL", t0, "error", str(exc))
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
     starlette_app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -827,6 +1028,11 @@ def build_starlette_app() -> Starlette:
             Route("/activity", endpoint=activity, methods=["GET"]),
             Route("/graph", endpoint=graph, methods=["GET"]),
             Route("/sync", endpoint=sync_endpoint, methods=["POST"]),
+            Route("/session/status", endpoint=session_status_ep, methods=["GET"]),
+            Route("/session/context", endpoint=session_context_ep, methods=["GET"]),
+            Route("/session/events", endpoint=session_events_get_ep, methods=["GET"]),
+            Route("/session/events", endpoint=session_events_post_ep, methods=["POST"]),
+            Route("/session/sql", endpoint=session_sql_ep, methods=["POST"]),
             Route("/sse", endpoint=handle_sse, methods=["GET"]),
             Mount("/messages/", app=sse.handle_post_message),
             Mount("/mcp", app=session_manager.handle_request),
@@ -851,14 +1057,17 @@ def main() -> None:
     PID_FILE.parent.mkdir(parents=True, exist_ok=True)
     PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
     _get_conn()
+    try:
+        dbos_info = session_dbos.ensure_initialized()
+        logger.info("DBOS Session Stream initialized: %s", dbos_info)
+    except Exception as exc:
+        logger.warning("DBOS Session Stream startup warning: %s", exc)
     watcher = threading.Thread(target=_doc_watch_loop, daemon=True)
     watcher.start()
     reaper = threading.Thread(target=_idle_reap_loop, daemon=True)
     reaper.start()
     logger.info(
-        "LadybugDB MCP server ready (/mcp + /sse + /volumes + LRU idle_unload=%ss max_open=%s) on %s",
-        IDLE_UNLOAD_SEC,
-        MAX_OPEN_DBS,
+        "LadybugDB + DBOS MCP server ready (/mcp + /sse + /session/* + /volumes) on %s",
         DB_PATH,
     )
     uvicorn.run(build_starlette_app(), host=args.host, port=args.port, log_level="warning")

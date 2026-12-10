@@ -2,6 +2,8 @@
 
 Concise operational memory for why choices were made (avoid duplicating GitHub logs/PR text).
 
+> **Historical Archive Notice (Frozen 2026-12-10 · ADR `005-factory/005-dbos-session-stream.md`):** This file preserves historical operational notes prior to `2026-12-10` verbatim. All ongoing session turns, architectural decisions, open questions, and post-compaction recovery records are captured centrally via the **DBOS Durable Session Stream** (`/api/session/*` and **Memory Explorer -> Session Stream**). Never append new entries here; never delete historical lines below.
+
 ## Author: adamosophy@gmail.com (2026-12-01)
 - **OpenCode v2.4.3 & Verified OpenCode Tier Assignment:** Enforced `opencode v2.4.3` (`anomalyco/opencode` release tarball with SHA256 verification) and rejected legacy `https://opencode.ai/install` (`v1.19.6`). Probed live `opencode` models against active credentials and configured Archon's `config.yaml` tiers cleanly on verified OpenCode models (`L: opencode/big-pickle`, `M: opencode/deepseek-v4.1-flash-free`, `S: opencode/nemotron-3.5-lightning-free`), eliminating `google/gemini-3-flash-preview` from the `opencode` tier display.
 - **Mission Control UI Model Catalog:** Added live `opencode models` discovery (`opencode/*`, `opencode-go/*`) to `/api/state` and displayed the OpenCode model catalog directly under `Archon Provider (opencode)` in the bottom-left sidebar.

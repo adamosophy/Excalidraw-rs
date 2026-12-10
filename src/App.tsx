@@ -3605,6 +3605,9 @@ export default function App() {
         decision={state?.archon.decision ?? null}
         ladybugStats={memoryHealth?.ladybug ?? null}
         sessionToken={githubSessionToken}
+        activeRepoId={state?.activeProject?.githubRepoId || state?.activeProject?.id || 'excalidraw-rs'}
+        activeBranch={state?.repoBranch || 'main'}
+        activeLayer={state?.memoryLayer || 'canonical'}
       />
 
       {settingsOpen && (

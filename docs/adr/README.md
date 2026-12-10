@@ -15,7 +15,7 @@ This directory maintains the architectural and product decisions for **Excalidra
 | [004](004-collab-memory.md) | Embed LadybugDB for Live Collaborative Operational Memory and Contextual Guidance | Accepted | 2026-11-29 |
 | [005](005-factory.md) | ExoFactory: Remote Host Offloading and Thin Standby Client | Accepted | 2026-12-05 (updated 2026-12-10) |
 | [005/001](005-factory/001-archon-opencode.md) | Auto-Upgrade Facilitator Tech Stack (Unpinned Policy), Free-Tier OpenCode v2.x+ Catalog, and Standalone Archon Console | Accepted | 2026-12-05 |
-| [005/002](005-factory/002-coding-memory.md) | Dual-Layer Coding-Agent Memory and In-Place Docs Sync | Accepted | 2026-12-05 (updated 2026-12-09) |
+| [005/002](005-factory/002-coding-memory.md) | Dual-Layer Coding-Agent Memory and In-Place Docs Sync | Accepted | 2026-12-05 (updated 2026-12-10) |
 | [005/003](005-factory/003-decision-model.md) | Bundle Local System-1 Decision Model (`Julia-1-ONNX`) for Tier `D:` with Lazy Idle Unload | Accepted | 2026-12-05 |
 | [005/004](005-factory/004-oauth-tenancy.md) | GitHub Multi-Tenant Authentication (AOTA) and Two-Layer Memory Tenancy | Accepted | 2026-12-06 (updated 2026-12-10) |
-| [005/005](005-factory/005-dbos-session-stream.md) | Replace Text-Only `docs/session.md` Tracking with DBOS Durable Session Streaming | Proposed | 2026-12-10 |
+| [005/005](005-factory/005-dbos-session-stream.md) | Replace Text-Only `docs/session.md` Tracking with DBOS Durable Session Streaming | Accepted | 2026-12-10 |

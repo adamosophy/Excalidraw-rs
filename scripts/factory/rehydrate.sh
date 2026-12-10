@@ -64,7 +64,7 @@ chmod 700 "$RUNTIME_DIR/private" || true
 
 # Sync persistent factory scripts/configs into RUNTIME_DIR
 if [ -d "$SEED_DIR" ]; then
-  for script_name in ladybug_memory_mcp.py sync_ladybug_memory.py decision_mcp.py record_tool_inventory.py; do
+  for script_name in ladybug_memory_mcp.py session_dbos.py sync_ladybug_memory.py decision_mcp.py record_tool_inventory.py; do
     if [ -f "$SEED_DIR/$script_name" ]; then
       cp -f "$SEED_DIR/$script_name" "$RUNTIME_DIR/bin/$script_name"
       chmod +x "$RUNTIME_DIR/bin/$script_name"
@@ -427,9 +427,9 @@ PID_REPO=$!
       LB_CREATED=1
     fi
     if [ "$LB_CREATED" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
-      LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'))" 2>/dev/null || true)
-      "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn >/dev/null 2>&1 || true
-      LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'))" 2>/dev/null || true)
+      LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'))" 2>/dev/null || true)
+      "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn dbos aiosqlite >/dev/null 2>&1 || true
+      LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'))" 2>/dev/null || true)
       [ "$LB_BEFORE" != "$LB_AFTER" ] && mark_upgraded "ladybug mcp-sdk"
     fi
   fi
