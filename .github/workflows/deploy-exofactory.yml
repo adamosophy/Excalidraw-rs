@@ -33,6 +33,8 @@ jobs:
           node-version: "22"
 
       - name: Build static ExoFactory Web UI bundle
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           set -euo pipefail
           if [ -f package-lock.json ]; then
@@ -42,32 +44,59 @@ jobs:
           fi
           npm run build
           test -f dist/index.html
-          tar -czf /tmp/exofactory-dist.tar.gz -C dist .
+          ARCHIVE_NAME="exofactory-dist-${TARGET_SHA}.tar.gz"
+          tar -czf "/tmp/${ARCHIVE_NAME}" -C dist .
+          cp "/tmp/${ARCHIVE_NAME}" /tmp/exofactory-dist.tar.gz
 
-      - name: Publish static UI bundle to GitHub Release
+      - name: Publish immutable UI bundle to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          REPO_FULL_NAME: ${{ github.repository }}
         run: |
           set -euo pipefail
+          ARCHIVE_NAME="exofactory-dist-${TARGET_SHA}.tar.gz"
+          ARCHIVE_PATH="/tmp/${ARCHIVE_NAME}"
+          EXPECTED_SHA="$(sha256sum "$ARCHIVE_PATH" | awk '{print $1}')"
+
           if ! gh release view exofactory-dist >/dev/null 2>&1; then
             gh release create exofactory-dist \
               --target "$TARGET_SHA" \
               --title "ExoFactory Web UI Bundle" \
-              --notes "Automated static UI bundle for self-hosted ExoFactory deployments." \
+              --notes "Automated immutable commit-stamped Web UI bundles for self-hosted ExoFactory deployments." \
               --latest=false
           fi
-          gh release upload exofactory-dist /tmp/exofactory-dist.tar.gz --clobber
-          EXPECTED_SHA="$(sha256sum /tmp/exofactory-dist.tar.gz | awk '{print $1}')"
-          ASSET_URL="https://github.com/${{ github.repository }}/releases/download/exofactory-dist/exofactory-dist.tar.gz"
-          for attempt in 1 2 3 4 5 6; do
-            sleep 3
-            ACTUAL_SHA="$(curl -fsSL "$ASSET_URL" | sha256sum | awk '{print $1}' || true)"
-            if [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ]; then
-              echo "Verified release asset CDN matches SHA-256 $EXPECTED_SHA (attempt $attempt)"
-              break
-            fi
-            echo "Waiting for release CDN propagation (attempt $attempt: got $ACTUAL_SHA, want $EXPECTED_SHA)"
+
+          gh release upload exofactory-dist "$ARCHIVE_PATH" /tmp/exofactory-dist.tar.gz --clobber
+
+          RELEASE_JSON="$(gh api "repos/${REPO_FULL_NAME}/releases/tags/exofactory-dist")"
+          RECORDED_DIGEST="$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$ARCHIVE_NAME" '.assets[] | select(.name == $name) | .digest // empty')"
+          ASSET_URL="$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$ARCHIVE_NAME" '.assets[] | select(.name == $name) | .browser_download_url // empty')"
+
+          if [ -z "$ASSET_URL" ]; then
+            echo "ERROR: Immutable asset $ARCHIVE_NAME missing from release API response." >&2
+            exit 1
+          fi
+          if [ "$RECORDED_DIGEST" != "sha256:${EXPECTED_SHA}" ]; then
+            echo "ERROR: Release API digest mismatch for $ARCHIVE_NAME (got ${RECORDED_DIGEST:-none}, expected sha256:${EXPECTED_SHA})." >&2
+            exit 1
+          fi
+
+          ACTUAL_SHA="$(curl -fsSL "$ASSET_URL" | sha256sum | awk '{print $1}')"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: Downloaded $ARCHIVE_NAME SHA-256 mismatch (got $ACTUAL_SHA, want $EXPECTED_SHA)." >&2
+            exit 1
+          fi
+          echo "Verified immutable release asset $ARCHIVE_NAME (sha256:${EXPECTED_SHA})."
+
+          STALE_ASSETS="$(printf '%s' "$RELEASE_JSON" | jq -r --arg keep "$ARCHIVE_NAME" '
+            [.assets[]
+             | select(.name != "exofactory-dist.tar.gz" and .name != $keep and (.name | test("^exofactory-dist-[0-9a-f]{40}\\.tar\\.gz$")))
+            ]
+            | sort_by(.created_at) | reverse | .[4:] | .[].name
+          ')"
+          for old_asset in $STALE_ASSETS; do
+            gh release delete-asset exofactory-dist "$old_asset" --yes >/dev/null 2>&1 || true
           done
 
       - name: Trigger ExoFactory host update

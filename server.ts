@@ -160,7 +160,7 @@ interface RememberedAuthGrant {
 }
 
 const COOKIE_PERSIST_MAX_AGE_SEC = 400 * 24 * 60 * 60;
-const oauthPendingStates = new Map<string, { createdAt: number; openerOrigin: string; mode: GitHubOAuthMode }>();
+const oauthPendingStates = new Map<string, { createdAt: number; openerOrigin: string; mode: GitHubOAuthMode; remember: boolean }>();
 const deviceFlowStates = new Map<string, DeviceFlowState>();
 const authSessions = new Map<string, ServerAuthSession>();
 const rememberedGrants = new Map<string, RememberedAuthGrant>();
@@ -670,8 +670,9 @@ function runSessionDbosCli<T>(
       });
       return;
     }
-    const child = spawn('python3', [scriptPath, ...args], {
-      env: { ...process.env, FACTORY_CACHE_DIR: CACHE_DIR },
+    const pythonBin = fs.existsSync(LADYBUG_VENV_PY) ? LADYBUG_VENV_PY : 'python3';
+    const child = spawn(pythonBin, [scriptPath, ...args], {
+      env: { ...withOpenCodeConfigEnv(loadFactoryEnv()), FACTORY_CACHE_DIR: CACHE_DIR },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -682,7 +683,7 @@ function runSessionDbosCli<T>(
       } catch {
         // ignore
       }
-    }, 8000);
+    }, 15000);
     child.stdout.on('data', (chunk) => {
       stdout += String(chunk);
     });
@@ -1182,6 +1183,15 @@ function loadFactoryEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+function withOpenCodeConfigEnv(baseEnv: NodeJS.ProcessEnv = loadFactoryEnv()): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    XDG_CONFIG_HOME: baseEnv.XDG_CONFIG_HOME || path.join(FACTORY_HOME, '.config'),
+    OPENCODE_CONFIG_DIR: baseEnv.OPENCODE_CONFIG_DIR || path.dirname(OPENCODE_CONFIG),
+    OPENCODE_CONFIG: baseEnv.OPENCODE_CONFIG || OPENCODE_CONFIG,
+  };
+}
+
 interface RemoteGatewayConfig {
   origin: string;
   basePath: string;
@@ -1580,7 +1590,7 @@ async function ensureArchonWebServer(): Promise<void> {
 
     fs.mkdirSync(path.dirname(ARCHON_WEB_LOG), { recursive: true });
     const logFd = fs.openSync(ARCHON_WEB_LOG, 'a');
-    const env = loadFactoryEnv();
+    const env = withOpenCodeConfigEnv(loadFactoryEnv());
     env.PORT = String(ARCHON_WEB_PORT);
     env.HOME = FACTORY_HOME;
     env.ARCHON_HOME = path.join(RUNTIME_DIR, 'archon-home');
@@ -1801,7 +1811,7 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
 
   if (fs.existsSync('/usr/local/bin/opencode')) {
     await execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
-      env: loadFactoryEnv(),
+      env: withOpenCodeConfigEnv(loadFactoryEnv()),
       timeout: 8000,
     }).catch(() => undefined);
   }
@@ -1992,7 +2002,7 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
       const ocBin = resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]);
       if (ocBin) {
         void execFileAsync(ocBin, ['service', 'restart'], {
-          env: loadFactoryEnv(),
+          env: withOpenCodeConfigEnv(loadFactoryEnv()),
           timeout: 8000,
         }).catch(() => undefined);
       }
@@ -3489,9 +3499,9 @@ async function probeMcpServers(force = false): Promise<McpServerStatus[]> {
   mcpProbeInFlight = (async () => {
     lastMcpAttemptAt = Date.now();
     try {
-      const env = loadFactoryEnv();
+      const env = withOpenCodeConfigEnv(loadFactoryEnv());
       const { stdout } = await execFileAsync(bin, ['mcp', 'list'], {
-        env: { ...env, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME || '/root/.config' },
+        env,
         timeout: 8000,
       });
       const clean = stdout.replace(/\x1b\[[0-9;]*m/g, '');
@@ -5059,6 +5069,21 @@ async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHea
     mainCiGreen,
   );
 
+  const normalizedMcpServers: McpServerStatus[] = [...mcpServers];
+  for (const actSrv of activity.servers) {
+    if (!normalizedMcpServers.some((s) => s.name === actSrv.name)) {
+      const healthy =
+        actSrv.status === 'connected' ||
+        Boolean(actSrv.activeOp) ||
+        actSrv.recentEvents.length > 0;
+      normalizedMcpServers.push({
+        name: actSrv.name,
+        status: healthy ? 'connected' : actSrv.status || 'disconnected',
+        detail: actSrv.stateLabel || '',
+      });
+    }
+  }
+
   return {
     ok: Boolean(ladybug.ok && codebaseMemory.ok),
     checkedAt: new Date().toISOString(),
@@ -5068,7 +5093,7 @@ async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHea
       statusCounts,
     },
     codebaseMemory,
-    mcpServers,
+    mcpServers: normalizedMcpServers,
     activity,
   };
 }
@@ -5848,7 +5873,9 @@ async function startServer() {
     const state = crypto.randomBytes(24).toString('hex');
     const rawOrigin = String(req.headers.origin || req.query.openerOrigin || '').trim();
     const openerOrigin = isAllowedOpenerOrigin(rawOrigin, req) ? rawOrigin : resolveAppPublicOrigin(req);
-    oauthPendingStates.set(state, { createdAt: now, openerOrigin, mode });
+    const rawRemember = String(req.query.remember ?? '1').trim().toLowerCase();
+    const remember = rawRemember !== '0' && rawRemember !== 'false';
+    oauthPendingStates.set(state, { createdAt: now, openerOrigin, mode, remember });
 
     const redirectUri = `${resolveAppPublicOrigin(req)}/api/auth/github/callback`;
     const params = new URLSearchParams({
@@ -5872,6 +5899,7 @@ async function startServer() {
     mode: GitHubOAuthMode;
     requestedInstallationId: string;
     openerOrigin: string;
+    remember?: boolean;
   }
 
   async function createGitHubSession(
@@ -6056,30 +6084,41 @@ async function startServer() {
       createdAt: now,
     });
 
-    for (const [k, existingGrant] of rememberedGrants.entries()) {
-      if (existingGrant.user.id === user.id) rememberedGrants.delete(k);
-    }
-    const grantToken = crypto.randomBytes(32).toString('hex');
-    rememberedGrants.set(grantToken, {
-      grantToken,
-      user,
-      githubAccessToken: input.accessToken,
-      installationId: installationId || undefined,
-      installationToken: installationToken || undefined,
-      installationTokenExpiresAt,
-      projects: projectList,
-      selectedProjectId: BOOTSTRAP_PROJECT.id,
-      selectedLayer: 'canonical',
-      selectedBranch: 'main',
-      updatedAt: now,
-    });
-    persistAuthStore();
-
     const secure = isSecureCookieRequest(req);
     const ghCookieVal = signCookiePayload({ t: 'gh', s: sessionToken });
-    const ghRememberVal = signCookiePayload({ t: 'gh_rem', g: grantToken });
     appendSetCookie(res, buildCookieHeader(GITHUB_SESSION_COOKIE, ghCookieVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
-    appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, ghRememberVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
+
+    if (input.remember !== false) {
+      for (const [k, existingGrant] of rememberedGrants.entries()) {
+        if (existingGrant.user.id === user.id) rememberedGrants.delete(k);
+      }
+      const grantToken = crypto.randomBytes(32).toString('hex');
+      rememberedGrants.set(grantToken, {
+        grantToken,
+        user,
+        githubAccessToken: input.accessToken,
+        installationId: installationId || undefined,
+        installationToken: installationToken || undefined,
+        installationTokenExpiresAt,
+        projects: projectList,
+        selectedProjectId: BOOTSTRAP_PROJECT.id,
+        selectedLayer: 'canonical',
+        selectedBranch: 'main',
+        updatedAt: now,
+      });
+      persistAuthStore();
+
+      const ghRememberVal = signCookiePayload({ t: 'gh_rem', g: grantToken });
+      appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, ghRememberVal, COOKIE_PERSIST_MAX_AGE_SEC, secure));
+    } else {
+      const existingRememberToken = getRememberGrantTokenFromReq(req);
+      if (existingRememberToken) rememberedGrants.delete(existingRememberToken);
+      for (const [k, existingGrant] of rememberedGrants.entries()) {
+        if (existingGrant.user.id === user.id) rememberedGrants.delete(k);
+      }
+      persistAuthStore();
+      appendSetCookie(res, buildCookieHeader(GITHUB_REMEMBER_COOKIE, '', 0, secure));
+    }
     return { token: sessionToken, user, installationId: installationId || null };
   }
 
@@ -6136,6 +6175,7 @@ async function startServer() {
         mode,
         requestedInstallationId: installationIdFromQuery,
         openerOrigin,
+        remember: pending ? pending.remember : true,
       });
       const safeOrigin = JSON.stringify(
         isAllowedOpenerOrigin(openerOrigin, req) ? openerOrigin : resolveAppPublicOrigin(req),
@@ -6968,6 +7008,9 @@ async function startServer() {
       ? req.query.branch.trim()
       : '';
     const actionType = typeof req.query.actionType === 'string' ? req.query.actionType.trim() : '';
+    const author = typeof req.query.author === 'string' ? req.query.author.trim() : '';
+    const rawSort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'newest';
+    const sort = ['newest', 'oldest', 'author', 'action', 'status'].includes(rawSort) ? rawSort : 'newest';
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const beforeIdRaw = typeof req.query.beforeId === 'string' ? req.query.beforeId.trim() : '';
     const beforeId = beforeIdRaw && /^\d+$/.test(beforeIdRaw) ? Number(beforeIdRaw) : undefined;
@@ -6976,10 +7019,12 @@ async function startServer() {
     const qs = new URLSearchParams({
       repoId,
       visibility,
+      sort,
       limit: String(limit),
     });
     if (branch) qs.set('branch', branch);
     if (actionType && actionType !== 'all') qs.set('actionType', actionType);
+    if (author && author !== 'all') qs.set('author', author);
     if (q) qs.set('q', q);
     if (beforeId) qs.set('beforeId', String(beforeId));
     if (actor.isGitHubUser) {
@@ -7008,6 +7053,8 @@ async function startServer() {
       visibility,
       branch: branch || undefined,
       actionType: actionType && actionType !== 'all' ? actionType : undefined,
+      author: author && author !== 'all' ? author : undefined,
+      sort,
       q: q || undefined,
       beforeId,
       limit,
@@ -7092,11 +7139,26 @@ async function startServer() {
   });
 
   app.post('/api/session/sql', async (req, res) => {
-    const raw = (req.body || {}) as { query?: string; sql?: string; preset?: string; limit?: number };
+    const raw = (req.body || {}) as {
+      query?: string;
+      sql?: string;
+      preset?: string;
+      page?: number;
+      pageSize?: number;
+      limit?: number;
+    };
+    const page = Math.max(1, Number.isFinite(Number(raw.page)) ? Math.floor(Number(raw.page)) : 1);
+    const requestedSize = raw.pageSize ?? raw.limit ?? 200;
+    const pageSize = Math.max(
+      1,
+      Math.min(200, Number.isFinite(Number(requestedSize)) ? Math.floor(Number(requestedSize)) : 200),
+    );
     const body = {
       query: typeof raw.query === 'string' ? raw.query : typeof raw.sql === 'string' ? raw.sql : undefined,
       preset: typeof raw.preset === 'string' ? raw.preset : undefined,
-      limit: Math.max(1, Math.min(250, Number(raw.limit || 100))),
+      page,
+      pageSize,
+      limit: pageSize,
     };
     if (REMOTE_CONFIG) {
       try {

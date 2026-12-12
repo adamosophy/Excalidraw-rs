@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Dual-engine DBOS durable session stream for Excalidraw-rs & ExoFactory.
 
-Fixes ExoNovel's DBOS limitations:
-1. Real @DBOS.workflow() / @DBOS.step() durability on BOTH SQLite (default) and PostgreSQL (DBOS_DATABASE_URL).
-2. Repository, branch, author, and two-layer visibility ('shared' | 'personal') isolation.
-3. Materialized metadata-aware full-text search with BM25 (SQLite FTS5) or ts_rank (Postgres).
-4. DB-backed event_id idempotency (no volatile in-memory Set caches) and cursor pagination (before_id).
-5. Strict read-only SQL validation executed inside SQLite mode=ro / PRAGMA query_only or PG READ ONLY.
+Capabilities:
+1. Auto-resolves centralized Neon PostgreSQL via explicit DBOS_DATABASE_URL or NEON_API_KEY
+   (isolated to NEON_DATABASE_NAME='exofactory'), with resilient WAL SQLite + FTS5 fallback.
+2. Real @DBOS.workflow() / @DBOS.step() durability on BOTH PostgreSQL and SQLite.
+3. Repository, branch, author, and two-layer visibility ('shared' | 'personal') isolation.
+4. Rule 26 blow-by-blow capture (chat-turn, decision, discussion, work, ci-check, doc-edit, etc.)
+   with materialized metadata-aware BM25 (SQLite FTS5) and ts_rank (Postgres TSVECTOR) search.
+5. Hardened paginated read-only SQL execution (SELECT/WITH, 200-row pages, PG READ ONLY / SQLite mode=ro).
+6. Deterministic OpenCode L/M/S runner (`opencode-run`) that propagates OPENCODE_CONFIG_DIR
+   (keeping all 3 MCP servers attached) and checkpoints every run into DBOS.
 """
 from __future__ import annotations
 
@@ -15,13 +19,19 @@ import datetime
 import hashlib
 import json
 import logging
+import math
 import os
 import re
+import shlex
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +57,9 @@ except Exception:
 
 logger = logging.getLogger("exofactory.session_dbos")
 
-CACHE_DIR = Path(os.environ.get("FACTORY_CACHE_DIR", "/root/.factory-cache"))
+FACTORY_HOME = Path(os.environ.get("FACTORY_HOME", os.environ.get("HOME", "/root")))
+RUNTIME_DIR = Path(os.environ.get("FACTORY_RUNTIME_DIR", str(FACTORY_HOME / ".factory-runtime")))
+CACHE_DIR = Path(os.environ.get("FACTORY_CACHE_DIR", str(FACTORY_HOME / ".factory-cache")))
 DBOS_DIR = Path(os.environ.get("EXOFACTORY_DBOS_DIR", str(CACHE_DIR / "dbos")))
 SQLITE_DB_PATH = Path(
     os.environ.get("EXOFACTORY_SESSION_SQLITE", str(DBOS_DIR / "dbos-session.sqlite"))
@@ -56,19 +68,29 @@ DBOS_SYS_SQLITE_PATH = Path(
     os.environ.get("EXOFACTORY_DBOS_SYS_SQLITE", str(DBOS_DIR / "dbos-system.sqlite"))
 )
 DEFAULT_REPO_ID = os.environ.get("FACTORY_DEFAULT_REPO_ID", "excalidraw-rs")
-DBOS_DATABASE_URL = (os.environ.get("DBOS_DATABASE_URL") or "").strip()
+DEFAULT_NEON_PROJECT_ID = (os.environ.get("NEON_PROJECT_ID") or "curly-pine-66858617").strip()
+DEFAULT_NEON_BRANCH_NAME = (os.environ.get("NEON_BRANCH_NAME") or "production").strip()
+DEFAULT_NEON_DATABASE_NAME = (os.environ.get("NEON_DATABASE_NAME") or "exofactory").strip()
+DEFAULT_NEON_ROLE_NAME = (os.environ.get("NEON_ROLE_NAME") or "exonovel_owner").strip()
 
 ALLOWED_VISIBILITIES = ("shared", "personal")
 ALLOWED_ACTION_TYPES = (
     "turn",
+    "chat-turn",
     "decision",
-    "compaction",
-    "git_commit",
-    "git_push",
+    "discussion",
+    "work",
+    "ci-check",
     "ci_run",
+    "doc-edit",
     "doc_save",
     "doc_status",
+    "git_commit",
+    "git_push",
+    "tool-upgrade",
     "tool_upgrade",
+    "schema",
+    "compaction",
     "note",
 )
 
@@ -76,7 +98,7 @@ SQL_FORBIDDEN_KEYWORDS = re.compile(
     r"\b(?:INSERT|UPDATE|DELETE|MERGE|UPSERT|REPLACE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|"
     r"COPY|VACUUM|REINDEX|CLUSTER|ANALYZE|LOCK|CALL|DO|EXECUTE|PREPARE|DEALLOCATE|BEGIN|"
     r"COMMIT|ROLLBACK|SAVEPOINT|SET|SHOW|RESET|LISTEN|NOTIFY|UNLISTEN|DISCARD|COMMENT|"
-    r"ATTACH|DETACH|PRAGMA)\b",
+    r"ATTACH|DETACH|PRAGMA|EXPLAIN)\b",
     re.IGNORECASE,
 )
 SQL_FORBIDDEN_FUNCTIONS = re.compile(
@@ -87,36 +109,296 @@ SQL_FORBIDDEN_FUNCTIONS = re.compile(
     re.IGNORECASE,
 )
 
-PRESET_SQL_QUERIES: dict[str, str] = {
-    "recent_events": (
-        "SELECT id, created_at, repo_id, visibility, branch, "
-        "COALESCE(NULLIF(github_login, ''), author_email) AS author, "
-        "action_type, title, status "
-        "FROM session_events ORDER BY id DESC LIMIT 25"
-    ),
-    "by_action_type": (
-        "SELECT action_type, visibility, COUNT(*) AS event_count, MAX(created_at) AS latest_at "
-        "FROM session_events GROUP BY action_type, visibility ORDER BY event_count DESC"
-    ),
-    "by_author": (
-        "SELECT COALESCE(NULLIF(github_login, ''), author_email) AS author, visibility, "
-        "COUNT(*) AS turns, MAX(created_at) AS last_active "
-        "FROM session_events GROUP BY author, visibility ORDER BY turns DESC"
-    ),
-    "recent_decisions": (
-        "SELECT id, created_at, repo_id, "
-        "COALESCE(NULLIF(github_login, ''), author_email) AS author, "
-        "title, summary FROM session_events "
-        "WHERE action_type IN ('decision', 'turn', 'doc_status') "
-        "ORDER BY id DESC LIMIT 20"
-    ),
-}
+
+def _get_preset_definitions(engine: str) -> list[dict[str, str]]:
+    is_pg = engine == "postgres"
+    if is_pg:
+        chat_sql = (
+            "SELECT id,\n"
+            "       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n"
+            "       action_type,\n"
+            "       title,\n"
+            "       COALESCE(NULLIF(metadata->>'userPrompt', ''), left(summary, 220)) AS user_prompt,\n"
+            "       COALESCE(metadata->>'decisions', '') AS decisions,\n"
+            "       COALESCE(metadata->>'openQuestions', '') AS open_questions,\n"
+            "       created_at\n"
+            "FROM session_events\n"
+            "WHERE action_type IN ('chat-turn', 'turn', 'decision', 'discussion')\n"
+            "ORDER BY created_at DESC"
+        )
+        wf_sql = (
+            "SELECT workflow_uuid,\n"
+            "       name,\n"
+            "       status,\n"
+            "       executor_id,\n"
+            "       application_version,\n"
+            "       TO_TIMESTAMP(created_at / 1000.0) AS started_at\n"
+            "FROM dbos.workflow_status\n"
+            "ORDER BY created_at DESC"
+        )
+    else:
+        chat_sql = (
+            "SELECT id,\n"
+            "       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n"
+            "       action_type,\n"
+            "       title,\n"
+            "       COALESCE(NULLIF(json_extract(metadata, '$.userPrompt'), ''), substr(summary, 1, 220)) AS user_prompt,\n"
+            "       COALESCE(json_extract(metadata, '$.decisions'), '') AS decisions,\n"
+            "       COALESCE(json_extract(metadata, '$.openQuestions'), '') AS open_questions,\n"
+            "       created_at\n"
+            "FROM session_events\n"
+            "WHERE action_type IN ('chat-turn', 'turn', 'decision', 'discussion')\n"
+            "ORDER BY created_at DESC"
+        )
+        wf_sql = (
+            "SELECT workflow_id AS workflow_uuid,\n"
+            "       action_type AS name,\n"
+            "       status,\n"
+            "       durable_via_dbos,\n"
+            "       created_at\n"
+            "FROM session_events\n"
+            "WHERE COALESCE(workflow_id, '') <> ''\n"
+            "ORDER BY id DESC"
+        )
+
+    return [
+        {
+            "id": "recent_events",
+            "label": "Recent Session Events",
+            "description": "Latest shared and personal session turns, commits, and decisions.",
+            "sql": (
+                "SELECT id, repo_id, visibility, branch,\n"
+                "       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n"
+                "       action_type, title, status, workflow_id, created_at\n"
+                "FROM session_events\n"
+                "ORDER BY created_at DESC"
+            ),
+        },
+        {
+            "id": "chat_history",
+            "label": "Chat & Decision History",
+            "description": "Prompts, decisions, and open questions captured across AI Studio and OpenCode.",
+            "sql": chat_sql,
+        },
+        {
+            "id": "by_author",
+            "label": "Events by Author",
+            "description": "Event counts and most recent activity grouped by contributor and visibility.",
+            "sql": (
+                "SELECT COALESCE(NULLIF(github_login, ''), author_email) AS author,\n"
+                "       visibility,\n"
+                "       COUNT(*) AS total_events,\n"
+                "       MAX(created_at) AS latest_event_at\n"
+                "FROM session_events\n"
+                "GROUP BY author, visibility\n"
+                "ORDER BY total_events DESC, author ASC"
+            ),
+        },
+        {
+            "id": "by_action_type",
+            "label": "Action Breakdown",
+            "description": "Counts grouped by action type, completion status, and visibility.",
+            "sql": (
+                "SELECT action_type, status, visibility,\n"
+                "       COUNT(*) AS event_count,\n"
+                "       MAX(created_at) AS latest_at\n"
+                "FROM session_events\n"
+                "GROUP BY action_type, status, visibility\n"
+                "ORDER BY event_count DESC, action_type ASC"
+            ),
+        },
+        {
+            "id": "recent_decisions",
+            "label": "Recent Decisions",
+            "description": "Captured architectural decisions, discussions, and document status updates.",
+            "sql": (
+                "SELECT id, repo_id, branch,\n"
+                "       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n"
+                "       action_type, title, summary, status, created_at\n"
+                "FROM session_events\n"
+                "WHERE action_type IN ('decision', 'discussion', 'chat-turn', 'turn', 'doc_status', 'doc-edit')\n"
+                "ORDER BY created_at DESC"
+            ),
+        },
+        {
+            "id": "dbos_workflows",
+            "label": "DBOS Workflows",
+            "description": "Durable DBOS workflow executions recorded in this environment.",
+            "sql": wf_sql,
+        },
+    ]
+
 
 _init_lock = threading.RLock()
 _schema_ready = False
 _dbos_launched = False
 _dbos_mode = "uninitialized"
 _dbos_error: str | None = None
+_resolved_postgres_url: str | None = None
+_postgres_attempted = False
+_postgres_source = "none"
+_postgres_host: str | None = None
+_postgres_database: str | None = None
+
+
+def _read_optional_env_file() -> dict[str, str]:
+    vals: dict[str, str] = {}
+    candidates = [
+        Path(os.environ.get("FACTORY_REMOTE_ENV_FILE", "")),
+        Path("/etc/exofactory/env"),
+        FACTORY_HOME / ".factory-env",
+    ]
+    for path in candidates:
+        if not str(path) or not path.is_file():
+            continue
+        try:
+            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                if stripped.startswith("export "):
+                    stripped = stripped[7:].strip()
+                k, v = stripped.split("=", 1)
+                k = k.strip()
+                if not k:
+                    continue
+                try:
+                    parsed = shlex.split(v)
+                    val = parsed[0] if parsed else ""
+                except Exception:
+                    val = v.strip().strip("'\"")
+                if val and k not in vals:
+                    vals[k] = val
+        except Exception:
+            continue
+    return vals
+
+
+def _get_setting(key: str, default: str = "") -> str:
+    val = (os.environ.get(key) or "").strip()
+    if val:
+        return val
+    file_env = _read_optional_env_file()
+    return (file_env.get(key) or default).strip()
+
+
+def _derive_unpooled_pg_url(raw_url: str) -> str:
+    trimmed = raw_url.strip()
+    if not trimmed:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(trimmed)
+        hostname = parsed.hostname or ""
+        if "-pooler." in hostname:
+            new_hostname = hostname.replace("-pooler.", ".")
+            netloc = parsed.netloc.replace(hostname, new_hostname, 1)
+            q_items = [
+                (k, v)
+                for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                if k.lower() != "pgbouncer"
+            ]
+            parsed = parsed._replace(netloc=netloc, query=urllib.parse.urlencode(q_items))
+            return urllib.parse.urlunparse(parsed)
+        return trimmed
+    except Exception:
+        return trimmed.replace("-pooler.", ".")
+
+
+def _neon_api_request(method: str, path: str, api_key: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    url = f"https://console.neon.tech/api/v2{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+        "User-Agent": "ExoFactory-SessionDBOS/1.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _resolve_neon_api_url() -> tuple[str | None, str | None]:
+    api_key = _get_setting("NEON_API_KEY")
+    if not api_key:
+        return None, None
+    project_id = _get_setting("NEON_PROJECT_ID", DEFAULT_NEON_PROJECT_ID)
+    branch_name = _get_setting("NEON_BRANCH_NAME", DEFAULT_NEON_BRANCH_NAME)
+    db_name = _get_setting("NEON_DATABASE_NAME", DEFAULT_NEON_DATABASE_NAME)
+    role_name = _get_setting("NEON_ROLE_NAME", DEFAULT_NEON_ROLE_NAME)
+    try:
+        branches_res = _neon_api_request("GET", f"/projects/{urllib.parse.quote(project_id)}/branches", api_key)
+        branches = branches_res.get("branches") or []
+        chosen = next(
+            (b for b in branches if str(b.get("name") or "").strip().lower() == branch_name.lower()),
+            None,
+        ) or next((b for b in branches if b.get("primary")), None) or (branches[0] if branches else None)
+        if not chosen or not chosen.get("id"):
+            return None, f"Neon project {project_id} has no matching branch '{branch_name}'"
+        branch_id = str(chosen["id"])
+        uri_qs = urllib.parse.urlencode(
+            {
+                "branch_id": branch_id,
+                "database_name": db_name,
+                "role_name": role_name,
+                "pooled": "false",
+            }
+        )
+        uri_path = f"/projects/{urllib.parse.quote(project_id)}/connection_uri?{uri_qs}"
+        try:
+            uri_res = _neon_api_request("GET", uri_path, api_key)
+        except urllib.error.HTTPError as http_err:
+            if http_err.code == 404:
+                # Ensure the isolated database (e.g., exofactory) exists without altering sibling DBs.
+                _neon_api_request(
+                    "POST",
+                    f"/projects/{urllib.parse.quote(project_id)}/branches/{urllib.parse.quote(branch_id)}/databases",
+                    api_key,
+                    {"database": {"name": db_name, "owner_name": role_name}},
+                )
+                uri_res = _neon_api_request("GET", uri_path, api_key)
+            else:
+                raise
+        uri = str(uri_res.get("uri") or "").strip()
+        if not uri:
+            return None, "Neon connection_uri response omitted URI"
+        return _derive_unpooled_pg_url(uri), None
+    except Exception as exc:
+        return None, f"Neon API lookup skipped: {exc}"
+
+
+def _resolve_postgres_url() -> str | None:
+    global _resolved_postgres_url, _postgres_attempted, _postgres_source, _postgres_host, _postgres_database, _dbos_error
+    with _init_lock:
+        if _postgres_attempted:
+            return _resolved_postgres_url
+        _postgres_attempted = True
+
+        direct = _get_setting("DBOS_DATABASE_URL")
+        if direct:
+            resolved = _derive_unpooled_pg_url(direct)
+            _resolved_postgres_url = resolved
+            _postgres_source = "dbos_database_url"
+        else:
+            neon_url, neon_err = _resolve_neon_api_url()
+            if neon_url:
+                _resolved_postgres_url = neon_url
+                _postgres_source = "neon_api"
+            else:
+                if neon_err:
+                    _dbos_error = neon_err
+                _resolved_postgres_url = None
+                _postgres_source = "none"
+
+        if _resolved_postgres_url:
+            try:
+                parsed = urllib.parse.urlparse(_resolved_postgres_url)
+                _postgres_host = parsed.hostname
+                _postgres_database = (parsed.pathname or "").lstrip("/") or None
+            except Exception:
+                pass
+        return _resolved_postgres_url
 
 
 def _iso_now() -> str:
@@ -210,6 +492,7 @@ def _build_metadata_search_text(meta: dict[str, Any]) -> str:
         "workflowName",
         "conclusion",
         "docPath",
+        "model",
     )
     for key in priority_keys:
         val = meta.get(key)
@@ -365,7 +648,7 @@ def _init_sqlite_schema() -> None:
 def _init_postgres_schema(pg_url: str) -> None:
     if not HAS_PSYCOPG:
         raise RuntimeError("psycopg package not installed")
-    with psycopg.connect(pg_url, connect_timeout=4) as conn:
+    with psycopg.connect(pg_url, connect_timeout=6) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -398,6 +681,8 @@ def _init_postgres_schema(pg_url: str) -> None:
                 );
                 CREATE INDEX IF NOT EXISTS idx_pg_session_events_scope
                     ON session_events(repo_id, visibility, branch, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_pg_session_events_created_at
+                    ON session_events(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_pg_session_events_tsv
                     ON session_events USING GIN (search_tsv);
                 """
@@ -455,7 +740,7 @@ def _persist_sqlite_event(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _persist_postgres_event(pg_url: str, record: dict[str, Any]) -> dict[str, Any]:
-    with psycopg.connect(pg_url, connect_timeout=4, row_factory=dict_row) as conn:
+    with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -509,9 +794,10 @@ if HAS_DBOS_SDK:
     @DBOS.step()
     def _dbos_write_event_step(record: dict[str, Any]) -> dict[str, Any]:
         record_with_flag = {**record, "durable_via_dbos": True}
-        if _dbos_mode == "postgres" and DBOS_DATABASE_URL and HAS_PSYCOPG:
+        pg_url = _resolve_postgres_url()
+        if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
             try:
-                return _persist_postgres_event(DBOS_DATABASE_URL, record_with_flag)
+                return _persist_postgres_event(pg_url, record_with_flag)
             except Exception as exc:
                 logger.warning("Postgres DBOS write failed, spilling over to SQLite: %s", exc)
         return _persist_sqlite_event(record_with_flag)
@@ -529,23 +815,27 @@ else:
 def ensure_initialized() -> dict[str, Any]:
     global _schema_ready, _dbos_launched, _dbos_mode, _dbos_error
     with _init_lock:
+        pg_url = _resolve_postgres_url()
         if not _schema_ready:
             _init_sqlite_schema()
-            if DBOS_DATABASE_URL and HAS_PSYCOPG:
+            if pg_url and HAS_PSYCOPG:
                 try:
-                    _init_postgres_schema(DBOS_DATABASE_URL)
+                    _init_postgres_schema(pg_url)
                     _dbos_mode = "postgres"
+                    _dbos_error = None
                 except Exception as exc:
                     _dbos_mode = "sqlite"
                     _dbos_error = f"Postgres unreachable ({exc}); using durable SQLite"
             else:
                 _dbos_mode = "sqlite"
+                if pg_url and not HAS_PSYCOPG:
+                    _dbos_error = "psycopg package not installed in Python environment; using durable SQLite"
             _schema_ready = True
 
         if HAS_DBOS_SDK and not _dbos_launched:
             try:
-                if _dbos_mode == "postgres" and DBOS_DATABASE_URL:
-                    sys_url = DBOS_DATABASE_URL
+                if _dbos_mode == "postgres" and pg_url:
+                    sys_url = pg_url
                 else:
                     DBOS_SYS_SQLITE_PATH.parent.mkdir(parents=True, exist_ok=True)
                     sys_url = f"sqlite:///{DBOS_SYS_SQLITE_PATH.resolve()}"
@@ -565,6 +855,9 @@ def ensure_initialized() -> dict[str, Any]:
         "engine": _dbos_mode,
         "dbosSdkActive": bool(HAS_DBOS_SDK and _dbos_launched),
         "dbosSdkInstalled": bool(HAS_DBOS_SDK),
+        "connectionSource": _postgres_source if _dbos_mode == "postgres" else "sqlite",
+        "postgresHost": _postgres_host if _dbos_mode == "postgres" else None,
+        "postgresDatabase": _postgres_database if _dbos_mode == "postgres" else None,
         "sqlitePath": str(SQLITE_DB_PATH),
         "error": _dbos_error,
     }
@@ -623,6 +916,7 @@ def _row_to_event(row: dict[str, Any]) -> dict[str, Any]:
 
 def record_session_event(payload: dict[str, Any]) -> dict[str, Any]:
     info = ensure_initialized()
+    pg_url = _resolve_postgres_url()
     repo_id = _normalize_repo(payload.get("repoId") or payload.get("repo_id"))
     branch = _normalize_branch(payload.get("branch"))
     visibility = _normalize_visibility(payload.get("visibility") or payload.get("layer"))
@@ -642,7 +936,21 @@ def record_session_event(payload: dict[str, Any]) -> dict[str, Any]:
         summary = title
 
     files_changed = _normalize_files(payload.get("filesChanged") or payload.get("files_changed"))
-    metadata = _normalize_metadata(payload.get("metadata"))
+    raw_meta = payload.get("metadata")
+    merged_meta: dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, dict) else _normalize_metadata(raw_meta)
+
+    for top_key, meta_key in (
+        ("userPrompt", "userPrompt"),
+        ("decisions", "decisions"),
+        ("assistantSummary", "assistantSummary"),
+        ("response", "assistantSummary"),
+        ("openQuestions", "openQuestions"),
+    ):
+        val = payload.get(top_key)
+        if val is not None and str(val).strip() and meta_key not in merged_meta:
+            merged_meta[meta_key] = val
+
+    metadata = _normalize_metadata(merged_meta)
     metadata_search_text = _build_metadata_search_text(metadata)
     status = _clean_text(payload.get("status"), 32) or "ok"
 
@@ -664,9 +972,7 @@ def record_session_event(payload: dict[str, Any]) -> dict[str, Any]:
         "created_at": _clean_text(payload.get("createdAt"), 64) or _iso_now(),
         "idempotencyBucket": _clean_text(payload.get("idempotencyBucket"), 120),
     }
-    event_id, workflow_id = _compute_deterministic_ids(
-        {**payload, **base_record}
-    )
+    event_id, workflow_id = _compute_deterministic_ids({**payload, **base_record})
     record = {
         **base_record,
         "event_id": event_id,
@@ -678,10 +984,11 @@ def record_session_event(payload: dict[str, Any]) -> dict[str, Any]:
         with SetWorkflowID(workflow_id):
             saved = _dbos_record_event_workflow(record)
     else:
-        if _dbos_mode == "postgres" and DBOS_DATABASE_URL and HAS_PSYCOPG:
+        if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
             try:
-                saved = _persist_postgres_event(DBOS_DATABASE_URL, record)
-            except Exception:
+                saved = _persist_postgres_event(pg_url, record)
+            except Exception as exc:
+                logger.warning("Postgres write failed, spilling over to SQLite: %s", exc)
                 saved = _persist_sqlite_event(record)
         else:
             saved = _persist_sqlite_event(record)
@@ -709,7 +1016,6 @@ def _build_visibility_clause(
         if email:
             return f"visibility = 'personal' AND author_email = {ph}", [email]
         return "visibility = 'personal'", []
-    # Default 'all': shared events + current user's personal events (or all if operator/unspecified)
     if login and email:
         return f"(visibility = 'shared' OR (visibility = 'personal' AND (github_login = {ph} OR author_email = {ph})))", [login, email]
     if login:
@@ -717,6 +1023,31 @@ def _build_visibility_clause(
     if email:
         return f"(visibility = 'shared' OR (visibility = 'personal' AND author_email = {ph}))", [email]
     return "1=1", []
+
+
+def _parse_action_types(action_type: str | None) -> list[str]:
+    if not action_type or action_type.strip().lower() == "all":
+        return []
+    out: list[str] = []
+    for part in str(action_type).split(","):
+        cleaned = _clean_text(part, 48).lower()
+        if cleaned and cleaned != "all" and cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
+def _resolve_order_by(sort: str | None, *, alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    key = (sort or "newest").strip().lower()
+    if key == "oldest":
+        return f"{prefix}created_at ASC, {prefix}id ASC"
+    if key == "author":
+        return f"LOWER(COALESCE(NULLIF({prefix}github_login, ''), {prefix}author_email)) ASC, {prefix}created_at DESC, {prefix}id DESC"
+    if key == "action":
+        return f"LOWER({prefix}action_type) ASC, {prefix}created_at DESC, {prefix}id DESC"
+    if key == "status":
+        return f"LOWER({prefix}status) ASC, {prefix}created_at DESC, {prefix}id DESC"
+    return f"{prefix}id DESC"
 
 
 def list_session_events(
@@ -730,25 +1061,30 @@ def list_session_events(
     author_email: str | None = None,
     query: str | None = None,
     before_id: int | None = None,
+    sort: str | None = "newest",
     limit: int = 40,
 ) -> dict[str, Any]:
     info = ensure_initialized()
+    pg_url = _resolve_postgres_url()
     capped_limit = max(1, min(200, int(limit or 40)))
     clean_query = _clean_text(query, 300)
+    action_list = _parse_action_types(action_type)
 
-    if _dbos_mode == "postgres" and DBOS_DATABASE_URL and HAS_PSYCOPG:
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
         try:
             return _list_postgres_events(
+                pg_url=pg_url,
                 info=info,
                 repo_id=repo_id,
                 visibility=visibility,
                 branch=branch,
-                action_type=action_type,
+                action_list=action_list,
                 author=author,
                 github_login=github_login,
                 author_email=author_email,
                 query=clean_query,
                 before_id=before_id,
+                sort=sort,
                 limit=capped_limit,
             )
         except Exception as exc:
@@ -763,16 +1099,21 @@ def list_session_events(
     if branch:
         where_parts.append("s.branch = ?")
         params.append(_normalize_branch(branch))
-    if action_type and action_type != "all":
-        where_parts.append("s.action_type = ?")
-        params.append(_clean_text(action_type, 48).lower())
+    if action_list:
+        placeholders = ", ".join("?" for _ in action_list)
+        where_parts.append(f"LOWER(s.action_type) IN ({placeholders})")
+        params.extend(action_list)
     if author:
-        clean_author = _clean_text(author, 160)
-        where_parts.append("(s.github_login = ? OR s.author_email = ?)")
+        clean_author = _clean_text(author, 160).lower()
+        where_parts.append("(LOWER(s.github_login) = ? OR LOWER(s.author_email) = ?)")
         params.extend([clean_author, clean_author])
 
     vis_sql, vis_params = _build_visibility_clause(visibility, github_login, author_email, pg=False)
-    where_parts.append(vis_sql.replace("visibility", "s.visibility").replace("github_login", "s.github_login").replace("author_email", "s.author_email"))
+    where_parts.append(
+        vis_sql.replace("visibility", "s.visibility")
+        .replace("github_login", "s.github_login")
+        .replace("author_email", "s.author_email")
+    )
     params.extend(vis_params)
 
     if before_id is not None and before_id > 0:
@@ -780,10 +1121,10 @@ def list_session_events(
         params.append(int(before_id))
 
     where_sql = " AND ".join(where_parts) if where_parts else "1=1"
+    order_sql = _resolve_order_by(sort, alias="s")
 
     with _connect_sqlite(read_only=True) as conn:
         if clean_query:
-            # Convert plain terms safely into FTS5 query
             tokens = [re.sub(r"[^a-zA-Z0-9_.-]+", "", t) for t in clean_query.split()]
             tokens = [f'"{t}"*' for t in tokens if t]
             if tokens:
@@ -794,7 +1135,7 @@ def list_session_events(
                     FROM session_events_fts
                     JOIN session_events s ON s.id = session_events_fts.rowid
                     WHERE session_events_fts MATCH ? AND {where_sql}
-                    ORDER BY score DESC, s.id DESC
+                    ORDER BY score DESC, {order_sql}
                     LIMIT ?
                     """,
                     [fts_q, *params, capped_limit],
@@ -803,12 +1144,12 @@ def list_session_events(
                 rows = []
         else:
             rows = conn.execute(
-                f"SELECT s.*, NULL AS score FROM session_events s WHERE {where_sql} ORDER BY s.id DESC LIMIT ?",
+                f"SELECT s.*, NULL AS score FROM session_events s WHERE {where_sql} ORDER BY {order_sql} LIMIT ?",
                 [*params, capped_limit],
             ).fetchall()
 
         events = [_row_to_event(dict(r)) for r in rows]
-        next_cursor = events[-1]["id"] if len(events) == capped_limit else None
+        next_cursor = events[-1]["id"] if len(events) == capped_limit and (sort or "newest") == "newest" else None
         return {
             "ok": True,
             "events": events,
@@ -818,6 +1159,7 @@ def list_session_events(
 
 
 def _list_postgres_events(**kw: Any) -> dict[str, Any]:
+    pg_url = kw["pg_url"]
     info = kw["info"]
     where_parts: list[str] = []
     params: list[Any] = []
@@ -827,12 +1169,13 @@ def _list_postgres_events(**kw: Any) -> dict[str, Any]:
     if kw["branch"]:
         where_parts.append("branch = %s")
         params.append(_normalize_branch(kw["branch"]))
-    if kw["action_type"] and kw["action_type"] != "all":
-        where_parts.append("action_type = %s")
-        params.append(_clean_text(kw["action_type"], 48).lower())
+    action_list: list[str] = kw["action_list"]
+    if action_list:
+        where_parts.append("LOWER(action_type) = ANY(%s)")
+        params.append(action_list)
     if kw["author"]:
-        clean_author = _clean_text(kw["author"], 160)
-        where_parts.append("(github_login = %s OR author_email = %s)")
+        clean_author = _clean_text(kw["author"], 160).lower()
+        where_parts.append("(LOWER(github_login) = %s OR LOWER(author_email) = %s)")
         params.extend([clean_author, clean_author])
 
     vis_sql, vis_params = _build_visibility_clause(
@@ -847,8 +1190,9 @@ def _list_postgres_events(**kw: Any) -> dict[str, Any]:
 
     where_sql = " AND ".join(where_parts) if where_parts else "1=1"
     clean_query = kw["query"]
+    order_sql = _resolve_order_by(kw.get("sort"))
 
-    with psycopg.connect(DBOS_DATABASE_URL, connect_timeout=4, row_factory=dict_row) as conn:
+    with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
         with conn.cursor() as cur:
             if clean_query:
                 cur.execute(
@@ -856,26 +1200,102 @@ def _list_postgres_events(**kw: Any) -> dict[str, Any]:
                     SELECT *, ts_rank(search_tsv, websearch_to_tsquery('english', %s)) AS score
                     FROM session_events
                     WHERE search_tsv @@ websearch_to_tsquery('english', %s) AND {where_sql}
-                    ORDER BY score DESC, id DESC
+                    ORDER BY score DESC, {order_sql}
                     LIMIT %s
                     """,
                     [clean_query, clean_query, *params, kw["limit"]],
                 )
             else:
                 cur.execute(
-                    f"SELECT *, NULL::float AS score FROM session_events WHERE {where_sql} ORDER BY id DESC LIMIT %s",
+                    f"SELECT *, NULL::float AS score FROM session_events WHERE {where_sql} ORDER BY {order_sql} LIMIT %s",
                     [*params, kw["limit"]],
                 )
             rows = cur.fetchall()
 
     events = [_row_to_event(dict(r)) for r in rows]
-    next_cursor = events[-1]["id"] if len(events) == kw["limit"] else None
+    next_cursor = events[-1]["id"] if len(events) == kw["limit"] and (kw.get("sort") or "newest") == "newest" else None
     return {"ok": True, "events": events, "nextBeforeId": next_cursor, **info}
 
 
 def get_session_status(repo_id: str | None = None) -> dict[str, Any]:
     info = ensure_initialized()
+    pg_url = _resolve_postgres_url()
     norm_repo = _normalize_repo(repo_id) if repo_id else None
+    preset_defs = _get_preset_definitions(info["engine"])
+
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
+                with conn.cursor() as cur:
+                    where_clause = "WHERE repo_id = %s" if norm_repo else ""
+                    q_params = (norm_repo,) if norm_repo else ()
+                    cur.execute(
+                        f"""
+                        SELECT COUNT(*)::int AS total,
+                               COALESCE(SUM(CASE WHEN visibility = 'shared' THEN 1 ELSE 0 END), 0)::int AS shared_count,
+                               COALESCE(SUM(CASE WHEN visibility = 'personal' THEN 1 ELSE 0 END), 0)::int AS personal_count,
+                               COALESCE(SUM(CASE WHEN durable_via_dbos THEN 1 ELSE 0 END), 0)::int AS dbos_count,
+                               MAX(created_at) AS latest_at
+                        FROM session_events {where_clause}
+                        """,
+                        q_params,
+                    )
+                    row = cur.fetchone()
+                    cur.execute(
+                        f"""
+                        SELECT COALESCE(NULLIF(github_login, ''), author_email) AS author,
+                               COUNT(*)::int AS count, MAX(created_at) AS last_seen
+                        FROM session_events {where_clause}
+                        GROUP BY COALESCE(NULLIF(github_login, ''), author_email)
+                        ORDER BY count DESC LIMIT 20
+                        """,
+                        q_params,
+                    )
+                    authors = []
+                    for a in cur.fetchall():
+                        ls = a.get("last_seen")
+                        authors.append(
+                            {
+                                "author": a["author"],
+                                "count": int(a["count"]),
+                                "last_seen": ls.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+                                if isinstance(ls, datetime.datetime)
+                                else str(ls or ""),
+                            }
+                        )
+                    cur.execute(
+                        f"""
+                        SELECT DISTINCT LOWER(action_type) AS action_type
+                        FROM session_events {where_clause}
+                        ORDER BY LOWER(action_type) ASC
+                        """,
+                        q_params,
+                    )
+                    distinct_actions = [r["action_type"] for r in cur.fetchall() if r.get("action_type")]
+
+            latest_val = row["latest_at"] if row else None
+            latest_iso = (
+                latest_val.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+                if isinstance(latest_val, datetime.datetime)
+                else (str(latest_val) if latest_val else None)
+            )
+            return {
+                "ok": True,
+                **info,
+                "repoId": norm_repo or "all",
+                "totalEvents": int(row["total"] or 0) if row else 0,
+                "sharedEvents": int(row["shared_count"] or 0) if row else 0,
+                "personalEvents": int(row["personal_count"] or 0) if row else 0,
+                "dbosCheckpointedEvents": int(row["dbos_count"] or 0) if row else 0,
+                "latestEventAt": latest_iso,
+                "authors": authors,
+                "distinctActions": distinct_actions,
+                "presets": [p["id"] for p in preset_defs],
+                "presetDefinitions": preset_defs,
+            }
+        except Exception as exc:
+            logger.warning("Postgres status failed, falling back to SQLite: %s", exc)
+
     with _connect_sqlite(read_only=True) as conn:
         if norm_repo:
             row = conn.execute(
@@ -894,8 +1314,12 @@ def get_session_status(repo_id: str | None = None) -> dict[str, Any]:
                 SELECT COALESCE(NULLIF(github_login, ''), author_email) AS author,
                        COUNT(*) AS count, MAX(created_at) AS last_seen
                 FROM session_events WHERE repo_id = ?
-                GROUP BY author ORDER BY count DESC LIMIT 12
+                GROUP BY author ORDER BY count DESC LIMIT 20
                 """,
+                (norm_repo,),
+            ).fetchall()
+            act_rows = conn.execute(
+                "SELECT DISTINCT LOWER(action_type) AS action_type FROM session_events WHERE repo_id = ? ORDER BY action_type ASC",
                 (norm_repo,),
             ).fetchall()
         else:
@@ -914,8 +1338,11 @@ def get_session_status(repo_id: str | None = None) -> dict[str, Any]:
                 SELECT COALESCE(NULLIF(github_login, ''), author_email) AS author,
                        COUNT(*) AS count, MAX(created_at) AS last_seen
                 FROM session_events
-                GROUP BY author ORDER BY count DESC LIMIT 12
+                GROUP BY author ORDER BY count DESC LIMIT 20
                 """
+            ).fetchall()
+            act_rows = conn.execute(
+                "SELECT DISTINCT LOWER(action_type) AS action_type FROM session_events ORDER BY action_type ASC"
             ).fetchall()
 
     return {
@@ -928,7 +1355,9 @@ def get_session_status(repo_id: str | None = None) -> dict[str, Any]:
         "dbosCheckpointedEvents": int(row["dbos_count"] or 0) if row else 0,
         "latestEventAt": row["latest_at"] if row else None,
         "authors": [dict(a) for a in authors],
-        "presets": list(PRESET_SQL_QUERIES.keys()),
+        "distinctActions": [r["action_type"] for r in act_rows if r["action_type"]],
+        "presets": [p["id"] for p in preset_defs],
+        "presetDefinitions": preset_defs,
     }
 
 
@@ -953,8 +1382,8 @@ def get_session_context(
         repo_id=repo_id,
         visibility="shared",
         branch=branch,
-        action_type="decision",
-        limit=8,
+        action_type="decision,discussion,chat-turn",
+        limit=10,
     )
     status = get_session_status(repo_id=repo_id)
 
@@ -985,43 +1414,51 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, list[str]]:
     while i < n:
         ch = sql[i]
         nxt = sql[i + 1] if i + 1 < n else ""
-        # Line comment --
         if ch == "-" and nxt == "-":
+            i += 2
             while i < n and sql[i] != "\n":
                 i += 1
             out.append(" ")
             continue
-        # Block comment /* ... */
         if ch == "/" and nxt == "*":
             i += 2
-            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+            closed = False
+            while i + 1 < n:
+                if sql[i] == "*" and sql[i + 1] == "/":
+                    i += 2
+                    closed = True
+                    break
                 i += 1
-            i += 2
+            if not closed:
+                raise ValueError("Unclosed block comment in SQL query")
             out.append(" ")
             continue
-        # Single-quoted literal '...'
         if ch == "'":
             i += 1
+            closed = False
             while i < n:
                 if sql[i] == "'" and i + 1 < n and sql[i + 1] == "'":
                     i += 2
                 elif sql[i] == "'":
                     i += 1
+                    closed = True
                     break
                 else:
                     i += 1
+            if not closed:
+                raise ValueError("Unclosed string literal in SQL query")
             out.append(" '' ")
             continue
-        # Postgres dollar-quote $$...$$ or $tag$...$tag$
         if ch == "$":
             m = re.match(r"^\$[a-zA-Z0-9_]*\$", sql[i:])
             if m:
                 tag = m.group(0)
                 end_idx = sql.find(tag, i + len(tag))
-                if end_idx != -1:
-                    i = end_idx + len(tag)
-                    out.append(" '' ")
-                    continue
+                if end_idx == -1:
+                    raise ValueError("Unclosed dollar-quoted string in SQL query")
+                i = end_idx + len(tag)
+                out.append(" '' ")
+                continue
         out.append(ch)
         i += 1
     stripped = "".join(out).strip()
@@ -1037,11 +1474,16 @@ def validate_read_only_sql(raw_sql: str) -> str:
     if len(cleaned) > 4000:
         raise ValueError("SQL query exceeds 4000 character limit")
 
-    stripped, _tokens = _strip_sql_comments_and_strings(cleaned)
+    stripped, tokens = _strip_sql_comments_and_strings(cleaned)
+    if not stripped:
+        raise ValueError("SQL query cannot be empty")
     if ";" in stripped:
         raise ValueError("Multiple SQL statements are prohibited")
-    if not re.match(r"^(SELECT|WITH)\b", stripped, re.IGNORECASE):
+    first = (tokens[0] if tokens else "").upper()
+    if first not in ("SELECT", "WITH"):
         raise ValueError("Only read-only SELECT or WITH queries are permitted")
+    if first == "WITH" and not any(t.upper() == "SELECT" for t in tokens):
+        raise ValueError("WITH query must terminate in a SELECT statement")
     if SQL_FORBIDDEN_KEYWORDS.search(stripped):
         raise ValueError("Query contains forbidden write, DDL, PRAGMA, or transaction keywords")
     if SQL_FORBIDDEN_FUNCTIONS.search(stripped):
@@ -1051,63 +1493,268 @@ def validate_read_only_sql(raw_sql: str) -> str:
     return cleaned
 
 
+def _serialize_cell(val: Any) -> Any:
+    if isinstance(val, datetime.datetime):
+        return val.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    if isinstance(val, datetime.date):
+        return val.isoformat()
+    return val
+
+
 def execute_read_only_sql(
     raw_sql: str | None = None,
     *,
     preset: str | None = None,
-    limit: int = 100,
+    page: int = 1,
+    page_size: int | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     info = ensure_initialized()
+    pg_url = _resolve_postgres_url()
+    preset_defs = {p["id"]: p["sql"] for p in _get_preset_definitions(info["engine"])}
     if preset:
-        if preset not in PRESET_SQL_QUERIES:
+        if preset not in preset_defs:
             raise ValueError(f"Unknown SQL preset: {preset}")
-        raw_sql = PRESET_SQL_QUERIES[preset]
+        raw_sql = preset_defs[preset]
 
     clean_sql = validate_read_only_sql(raw_sql or "")
-    row_cap = max(1, min(250, int(limit or 100)))
+    requested_page = max(1, int(page or 1))
+    effective_page_size = max(1, min(200, int(page_size or limit or 200)))
     t0 = time.monotonic()
 
-    if _dbos_mode == "postgres" and DBOS_DATABASE_URL and HAS_PSYCOPG:
-        try:
-            with psycopg.connect(DBOS_DATABASE_URL, connect_timeout=4, row_factory=dict_row) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("BEGIN READ ONLY")
-                    cur.execute("SET LOCAL statement_timeout = '3000ms'")
-                    cur.execute(clean_sql)
-                    raw_rows = cur.fetchmany(row_cap + 1)
-                    truncated = len(raw_rows) > row_cap
-                    rows = [dict(r) for r in raw_rows[:row_cap]]
-                    columns = list(rows[0].keys()) if rows else [d.name for d in (cur.description or [])]
-                    conn.rollback()
-            return {
-                "ok": True,
-                "engine": "postgres",
-                "columns": columns,
-                "rows": rows,
-                "rowCount": len(rows),
-                "truncated": truncated,
-                "durationMs": int(round((time.monotonic() - t0) * 1000)),
-                "sql": clean_sql,
-            }
-        except Exception as exc:
-            logger.warning("Postgres read-only SQL failed, using SQLite: %s", exc)
+    count_sql = f"SELECT COUNT(*) AS total_rows FROM ({clean_sql}) AS _session_query_count"
+    paged_sql_pg = f"SELECT * FROM ({clean_sql}) AS _session_query_view LIMIT %s OFFSET %s"
+    paged_sql_sqlite = f"SELECT * FROM ({clean_sql}) AS _session_query_view LIMIT ? OFFSET ?"
+
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
+        with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
+            with conn.cursor() as cur:
+                cur.execute("BEGIN READ ONLY")
+                cur.execute("SET LOCAL statement_timeout = '3000ms'")
+                cur.execute(count_sql)
+                count_row = cur.fetchone()
+                total_rows = max(0, int((count_row or {}).get("total_rows") or 0))
+                total_pages = max(1, math.ceil(total_rows / effective_page_size))
+                safe_page = min(requested_page, total_pages)
+                offset = (safe_page - 1) * effective_page_size
+                cur.execute(paged_sql_pg, (effective_page_size, offset))
+                raw_rows = cur.fetchall()
+                rows = [{k: _serialize_cell(v) for k, v in dict(r).items()} for r in raw_rows]
+                columns = list(rows[0].keys()) if rows else [d.name for d in (cur.description or [])]
+                conn.rollback()
+        return {
+            "ok": True,
+            "engine": "postgres",
+            "columns": columns,
+            "rows": rows,
+            "rowCount": len(rows),
+            "page": safe_page,
+            "pageSize": effective_page_size,
+            "totalRows": total_rows,
+            "totalPages": total_pages,
+            "truncated": total_rows > safe_page * effective_page_size,
+            "durationMs": int(round((time.monotonic() - t0) * 1000)),
+            "sql": clean_sql,
+        }
 
     with _connect_sqlite(read_only=True) as conn:
-        cur = conn.execute(clean_sql)
-        fetched = cur.fetchmany(row_cap + 1)
-        truncated = len(fetched) > row_cap
-        rows_slice = fetched[:row_cap]
+        count_row = conn.execute(count_sql).fetchone()
+        total_rows = max(0, int(count_row["total_rows"] if count_row else 0))
+        total_pages = max(1, math.ceil(total_rows / effective_page_size))
+        safe_page = min(requested_page, total_pages)
+        offset = (safe_page - 1) * effective_page_size
+        cur = conn.execute(paged_sql_sqlite, (effective_page_size, offset))
+        fetched = cur.fetchall()
         columns = [d[0] for d in (cur.description or [])]
-        rows = [dict(r) for r in rows_slice]
+        rows = [{k: _serialize_cell(v) for k, v in dict(r).items()} for r in fetched]
     return {
         "ok": True,
         "engine": info["engine"],
         "columns": columns,
         "rows": rows,
         "rowCount": len(rows),
-        "truncated": truncated,
+        "page": safe_page,
+        "pageSize": effective_page_size,
+        "totalRows": total_rows,
+        "totalPages": total_pages,
+        "truncated": total_rows > safe_page * effective_page_size,
         "durationMs": int(round((time.monotonic() - t0) * 1000)),
         "sql": clean_sql,
+    }
+
+
+def _resolve_opencode_binary() -> Path | None:
+    for candidate in (
+        Path("/usr/local/bin/opencode"),
+        CACHE_DIR / "bin/opencode",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which("opencode")
+    return Path(found) if found else None
+
+
+def _load_opencode_free_whitelist() -> list[str]:
+    cfg_candidates = [
+        Path(os.environ.get("OPENCODE_CONFIG", "")),
+        RUNTIME_DIR / "opencode-config/opencode.jsonc",
+        FACTORY_HOME / ".config/opencode/opencode.jsonc",
+        Path(__file__).resolve().parent / "opencode.jsonc",
+    ]
+    for cfg in cfg_candidates:
+        if not str(cfg) or not cfg.is_file():
+            continue
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            whitelist = data.get("provider", {}).get("opencode", {}).get("whitelist", [])
+            if isinstance(whitelist, list) and whitelist:
+                return [
+                    item if str(item).startswith("opencode/") else f"opencode/{item}"
+                    for item in whitelist
+                    if str(item).strip()
+                ]
+        except Exception:
+            continue
+    return ["opencode/hy4-flash-free"]
+
+
+def _resolve_tier_model(tier: str, explicit_model: str | None = None) -> tuple[str, list[str]]:
+    allowed = _load_opencode_free_whitelist()
+    if explicit_model and explicit_model.strip():
+        chosen = explicit_model.strip()
+        if not chosen.startswith("opencode/"):
+            chosen = f"opencode/{chosen}"
+        if chosen not in allowed:
+            raise ValueError(
+                f"Rejected '{chosen}': only live-verified free OpenCode models are permitted ({', '.join(allowed)})"
+            )
+        return chosen, allowed
+
+    tier_norm = (tier or "L").strip().upper()
+    preferred_by_tier = {
+        "L": ("opencode/hy4-flash-free", "opencode/deepseek-v4.1-flash-free", "opencode/big-pickle"),
+        "M": ("opencode/nemotron-3.5-lightning-free", "opencode/flint-40b-free", "opencode/hy4-flash-free"),
+        "S": ("opencode/mimo-v2.6-flash-free", "opencode/beam-free", "opencode/hy4-flash-free"),
+    }
+    for candidate in preferred_by_tier.get(tier_norm, preferred_by_tier["L"]):
+        if candidate in allowed:
+            return candidate, allowed
+    return allowed[0], allowed
+
+
+def _collect_git_changed_files(workdir: Path) -> set[str]:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(workdir), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode != 0:
+            return set()
+        out: set[str] = set()
+        for line in res.stdout.splitlines():
+            if len(line) >= 4:
+                path_part = line[3:].strip()
+                if " -> " in path_part:
+                    path_part = path_part.split(" -> ", 1)[1].strip()
+                if path_part:
+                    out.add(path_part)
+        return out
+    except Exception:
+        return set()
+
+
+def run_opencode_with_dbos(
+    prompt: str,
+    *,
+    tier: str = "L",
+    model: str | None = None,
+    repo_id: str | None = None,
+    branch: str = "main",
+    visibility: str = "shared",
+    author_email: str = "",
+    github_login: str = "",
+    workdir: str | None = None,
+    timeout_sec: int = 240,
+) -> dict[str, Any]:
+    clean_prompt = _clean_text(prompt, 12000)
+    if not clean_prompt:
+        raise ValueError("Task prompt is required")
+    oc_bin = _resolve_opencode_binary()
+    if not oc_bin:
+        raise FileNotFoundError("opencode binary not found on this host")
+
+    chosen_model, _allowed = _resolve_tier_model(tier, model)
+    repo_dir = Path(workdir) if workdir else Path(os.environ.get("EXCALIDRAW_RS_ROOT", str(RUNTIME_DIR / "Excalidraw-rs")))
+    if not repo_dir.exists():
+        repo_dir = Path.cwd()
+
+    before_files = _collect_git_changed_files(repo_dir)
+
+    child_env = {**os.environ}
+    file_env = _read_optional_env_file()
+    for k, v in file_env.items():
+        if k not in child_env and v:
+            child_env[k] = v
+    opencode_config_dir = child_env.get("OPENCODE_CONFIG_DIR") or str(RUNTIME_DIR / "opencode-config")
+    child_env.setdefault("XDG_CONFIG_HOME", str(FACTORY_HOME / ".config"))
+    child_env["OPENCODE_CONFIG_DIR"] = opencode_config_dir
+    child_env.setdefault("OPENCODE_CONFIG", str(Path(opencode_config_dir) / "opencode.jsonc"))
+
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        [str(oc_bin), "run", "--model", chosen_model, clean_prompt],
+        cwd=str(repo_dir),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=max(15, int(timeout_sec or 240)),
+        check=False,
+    )
+    duration_ms = int(round((time.monotonic() - t0) * 1000))
+    after_files = _collect_git_changed_files(repo_dir)
+    touched_files = sorted(after_files - before_files) or sorted(after_files)
+
+    combined_output = (proc.stdout or "").strip() or (proc.stderr or "").strip()
+    summary_tail = combined_output[-3000:] if len(combined_output) > 3000 else combined_output
+    status_label = "ok" if proc.returncode == 0 else "error"
+
+    saved_event = record_session_event(
+        {
+            "repoId": repo_id or DEFAULT_REPO_ID,
+            "branch": branch or "main",
+            "visibility": visibility or "shared",
+            "authorEmail": author_email,
+            "githubLogin": github_login,
+            "sessionId": f"opencode-{chosen_model.split('/')[-1]}",
+            "actionType": "work",
+            "title": f"OpenCode ({tier.upper()}: {chosen_model}) — {clean_prompt[:90]}",
+            "summary": summary_tail or f"OpenCode run completed with exit code {proc.returncode}.",
+            "filesChanged": touched_files[:60],
+            "status": status_label,
+            "metadata": {
+                "userPrompt": clean_prompt,
+                "assistantSummary": summary_tail,
+                "model": chosen_model,
+                "tier": tier.upper(),
+                "exitCode": proc.returncode,
+                "durationMs": duration_ms,
+                "workdir": str(repo_dir),
+            },
+        }
+    )
+
+    return {
+        "ok": proc.returncode == 0,
+        "model": chosen_model,
+        "tier": tier.upper(),
+        "exitCode": proc.returncode,
+        "durationMs": duration_ms,
+        "filesChanged": touched_files,
+        "output": combined_output,
+        "event": saved_event,
     }
 
 
@@ -1133,6 +1780,7 @@ def _cli_main(argv: list[str]) -> int:
     p_log.add_argument("--login", default=None)
     p_log.add_argument("--author", default=None)
     p_log.add_argument("--action-type", default=None)
+    p_log.add_argument("--sort", default="newest")
     p_log.add_argument("--before-id", type=int, default=None)
     p_log.add_argument("--limit", type=int, default=30)
 
@@ -1157,6 +1805,11 @@ def _cli_main(argv: list[str]) -> int:
     p_rec.add_argument("--action-type", default="turn")
     p_rec.add_argument("--title", default="")
     p_rec.add_argument("--summary", default="")
+    p_rec.add_argument("--status", default="ok")
+    p_rec.add_argument("--user-prompt", default="")
+    p_rec.add_argument("--decisions", default="")
+    p_rec.add_argument("--response", default="")
+    p_rec.add_argument("--open-questions", default="")
     p_rec.add_argument("--files", default="[]")
     p_rec.add_argument("--metadata", default="{}")
 
@@ -1164,7 +1817,21 @@ def _cli_main(argv: list[str]) -> int:
     p_sql.add_argument("--json-stdin", action="store_true")
     p_sql.add_argument("--query", default=None)
     p_sql.add_argument("--preset", default=None)
-    p_sql.add_argument("--limit", type=int, default=100)
+    p_sql.add_argument("--page", type=int, default=1)
+    p_sql.add_argument("--page-size", type=int, default=200)
+    p_sql.add_argument("--limit", type=int, default=None)
+
+    p_oc = sub.add_parser("opencode-run")
+    p_oc.add_argument("prompt")
+    p_oc.add_argument("--tier", default="L")
+    p_oc.add_argument("--model", default="")
+    p_oc.add_argument("--repo", default=DEFAULT_REPO_ID)
+    p_oc.add_argument("--branch", default="main")
+    p_oc.add_argument("--visibility", default="shared", choices=ALLOWED_VISIBILITIES)
+    p_oc.add_argument("--author-email", default="")
+    p_oc.add_argument("--login", default="")
+    p_oc.add_argument("--workdir", default=None)
+    p_oc.add_argument("--timeout", type=int, default=240)
 
     args = parser.parse_args(argv)
     try:
@@ -1191,6 +1858,7 @@ def _cli_main(argv: list[str]) -> int:
                     author_email=q_req.get("authorEmail"),
                     query=q_req.get("q") or q_req.get("query"),
                     before_id=q_req.get("beforeId"),
+                    sort=q_req.get("sort", "newest"),
                     limit=int(q_req.get("limit") or 40),
                 )
             else:
@@ -1202,6 +1870,7 @@ def _cli_main(argv: list[str]) -> int:
                     author=args.author,
                     github_login=args.login,
                     before_id=args.before_id,
+                    sort=args.sort,
                     limit=args.limit,
                 )
         elif args.cmd == "search":
@@ -1242,6 +1911,11 @@ def _cli_main(argv: list[str]) -> int:
                     "actionType": args.action_type,
                     "title": args.title,
                     "summary": args.summary or args.title,
+                    "status": args.status,
+                    "userPrompt": args.user_prompt,
+                    "decisions": args.decisions,
+                    "assistantSummary": args.response,
+                    "openQuestions": args.open_questions,
                     "filesChanged": args.files,
                     "metadata": args.metadata,
                 }
@@ -1255,15 +1929,34 @@ def _cli_main(argv: list[str]) -> int:
                 out = execute_read_only_sql(
                     sql_req.get("query") or sql_req.get("sql"),
                     preset=sql_req.get("preset"),
-                    limit=int(sql_req.get("limit") or 100),
+                    page=int(sql_req.get("page") or 1),
+                    page_size=int(sql_req.get("pageSize") or sql_req.get("limit") or 200),
                 )
             else:
-                out = execute_read_only_sql(args.query, preset=args.preset, limit=args.limit)
+                out = execute_read_only_sql(
+                    args.query,
+                    preset=args.preset,
+                    page=args.page,
+                    page_size=args.page_size or args.limit,
+                )
+        elif args.cmd == "opencode-run":
+            out = run_opencode_with_dbos(
+                args.prompt,
+                tier=args.tier,
+                model=args.model,
+                repo_id=args.repo,
+                branch=args.branch,
+                visibility=args.visibility,
+                author_email=args.author_email,
+                github_login=args.login,
+                workdir=args.workdir,
+                timeout_sec=args.timeout,
+            )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
         print(json.dumps(out, indent=2, default=str))
-        return 0
+        return 0 if out.get("ok", True) else 1
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1

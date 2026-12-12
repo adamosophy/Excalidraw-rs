@@ -8,7 +8,7 @@ export interface CollapsibleSectionCardProps {
   icon?: ReactNode;
   leftControls?: ReactNode;
   rightMeta?: ReactNode;
-  explanation: string;
+  explanation: ReactNode;
   collapsed: boolean;
   helpOpen: boolean;
   onToggleCollapse: () => void;

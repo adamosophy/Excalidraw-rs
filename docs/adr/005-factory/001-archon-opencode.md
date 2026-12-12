@@ -1,6 +1,7 @@
 ---
-status: "accepted"
+status: "proposed"
 date: 2026-12-05
+updated: 2026-12-12
 decision-makers: owner (adamosophy@gmail.com, ayurvedicalliance@gmail.com, eurasiansonline@gmail.com)
 ---
 
@@ -29,15 +30,16 @@ Chosen option: "Unpinned auto-upgrading stack with parameterized directories, th
 ### Consequences
 
 * Good, because `scripts/factory/rehydrate.sh` queries GitHub Releases, PyPI (`--upgrade`), and HuggingFace dynamically (`archon`, `opencode` v2.x+, `codebase-memory-mcp`, `ladybug`, `mcp`, `onnxruntime`, `tokenizers`, `numpy`, `gh`, `jq`, `uv`, `Julia-1-ONNX`), honors `--low-ram` / `FACTORY_LOW_RAM=1` sequential phase execution, records transitions in `docs/tool-inventory.json`/`docs/tool-inventory.md`, and signals daemon recycling (respecting `FACTORY_SYSTEMD_MANAGED=1` on systemd hosts).
-* Good, because `server.ts` resolves the live Archon checkout dynamically from `$FACTORY_CACHE_DIR/archon/current.json`, intersects `opencode models` with active non-deprecated zero-cost entries from `models.dev/api.json` (`status !== 'deprecated'`), writes unprefixed model IDs to `opencode.jsonc` (`syncOpenCodeWhitelist`), triggers `opencode service restart` when changed, and rejects non-free or deprecated tier assignments on `/api/archon/config`.
+* Good, because `server.ts` resolves the live Archon checkout dynamically from `$FACTORY_CACHE_DIR/archon/current.json`, intersects `opencode models` with active non-deprecated zero-cost entries from `models.dev/api.json` (`status !== 'deprecated'`), writes unprefixed model IDs to `opencode.jsonc` (`syncOpenCodeWhitelist`), resolves Python execution via `LADYBUG_VENV_PY` (falling back cleanly to `python3` in standby containers), propagates explicit `XDG_CONFIG_HOME` (`$FACTORY_HOME/.config`), `OPENCODE_CONFIG_DIR` (`$FACTORY_RUNTIME_DIR/opencode-config`), and `OPENCODE_CONFIG` (`$FACTORY_RUNTIME_DIR/opencode-config/opencode.jsonc`) across `/etc/exofactory/env`, systemd units, `probeMcpServers`, `ensureArchonWebServer`, `runSessionDbosCli`, and `session_dbos.py opencode-run` (so `opencode mcp list` and delegated OpenCode runs see all 3 MCP servers instead of looking in `/root/.config`), triggers `opencode service restart` when changed, and rejects non-free or deprecated tier assignments on `/api/archon/config`.
+* Good, because `readMemoryHealthPayload` and **Overview** (`src/App.tsx`) synthesize missing `mcpServers` telemetry cleanly from `activity.servers` whenever the MCP CLI probe returns empty or partial output during startup, preventing false `MCPs: 0/0` states when `ladybug-memory`, `codebase-memory`, and `decision-model` are already operational.
 * Good, because `rewriteArchonHtmlForNestedFrame` applies idempotently across both direct local Archon proxies and remote `exosystems.net` Gateway forwarding, while normalizing Better Auth non-JSON HTML fallbacks cleanly to `null`.
 * Neutral, because in AI Studio **Thin Standby Mode** (`hostMode === 'standby'`), Archon Console renders an informational status placeholder explaining remote configuration or manual rehydration rather than triggering unwanted multi-gigabyte downloads on startup.
 
 ### Confirmation
 
-* `/api/state` exposes dynamic `archon.tag`/`revision`, `opencodeVersion`, live free models, `toolInventory`, and `hostMode`; `opencode mcp list` confirms all MCP servers `connected`; **Archon Console** works both locally and over the authenticated remote Gateway.
+* `/api/state` exposes dynamic `archon.tag`/`revision`, `opencodeVersion`, live free models, `toolInventory`, and `hostMode`; `/api/memory/health` and `opencode mcp list` confirm all MCP servers `connected` (`XDG_CONFIG_HOME` / `OPENCODE_CONFIG_DIR` resolved cleanly); **Archon Console** works both locally and over the authenticated remote Gateway.
 
 ## More Information
 
 * Parent ADR: `005-factory.md`
-* Related files: `server.ts`, `src/App.tsx`, `scripts/factory/rehydrate.sh`, `scripts/factory/setup-exosystems-host.sh`, `scripts/factory/record_tool_inventory.py`, `docs/tool-inventory.md`, `scripts/factory/opencode.jsonc`
+* Related files: `server.ts`, `src/App.tsx`, `scripts/factory/rehydrate.sh`, `scripts/factory/setup-exosystems-host.sh`, `scripts/factory/session_dbos.py`, `scripts/factory/record_tool_inventory.py`, `docs/tool-inventory.md`, `scripts/factory/opencode.jsonc`

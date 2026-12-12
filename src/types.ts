@@ -490,9 +490,17 @@ export interface SessionEventRecord {
   score?: number | null;
 }
 
+export interface SessionSqlPreset {
+  id: string;
+  label: string;
+  description: string;
+  sql: string;
+}
+
 export interface SessionStreamStatus {
   ok: boolean;
   engine: 'sqlite' | 'postgres' | string;
+  postgresSource?: string;
   dbosSdkActive: boolean;
   dbosSdkInstalled?: boolean;
   sqlitePath?: string;
@@ -504,7 +512,9 @@ export interface SessionStreamStatus {
   dbosCheckpointedEvents: number;
   latestEventAt: string | null;
   authors: Array<{ author: string; count: number; last_seen: string }>;
+  distinctActions?: string[];
   presets: string[];
+  presetDefinitions?: SessionSqlPreset[];
 }
 
 export interface SessionContextPayload {
@@ -531,6 +541,10 @@ export interface SessionSqlPayload {
   columns: string[];
   rows: Array<Record<string, unknown>>;
   rowCount: number;
+  page?: number;
+  pageSize?: number;
+  totalRows?: number;
+  totalPages?: number;
   truncated: boolean;
   durationMs: number;
   sql?: string;

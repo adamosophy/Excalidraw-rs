@@ -22,9 +22,12 @@
 - **GitHub Pages:** `Trunk.toml` and `index.html` must work cleanly under both root (`/`) and repository subpath (`/<repo>/`) via `--public-url`.
 
 ## Upstream Reference & Parity Synchronization
-- **Specification reference:** Upstream `excalidraw/excalidraw` source (`packages/` and `dev-docs/docs/`, also mounted locally at `/root/excalidraw-upstream` in the factory environment) serves strictly as behavioral, mathematical, and `.excalidraw` v2/v1 schema reference.
+- **Specification reference:** Upstream `excalidraw/excalidraw` source (`packages/` and `dev-docs/docs/`, hydrated into `$FACTORY_CACHE_DIR/excalidraw-upstream` when running full factory hydration) serves strictly as behavioral, mathematical, and `.excalidraw` v2/v1 schema reference.
 - **No syntax porting or JS wrapping:** Study upstream intent, then design idiomatic Rust crates/Leptos modules under `UPSTREAM.md` and `MISSION.md`.
 - **Watermark advancement:** PRs resolving `upstream-sync` issues must update `docs/upstream-baseline.json` to the synced upstream commit SHA.
+
+## Session Continuity
+- **DBOS Durable Session Stream:** Record turn history, architectural decisions, open questions, and delegated `opencode-run` executions centrally via `scripts/factory/session_dbos.py` / `ladybug-memory` MCP (`session_record`, `session_context`, `session_sql`). Keep `docs/session.md` frozen as a historical archive (`AGENTS.md` Rule 4 & Rule 26).
 
 See [factory workflow policy](factory/WORKFLOW_POLICY.md) and [upstream synchronization contract](UPSTREAM.md) for full rules.
 

@@ -1,7 +1,7 @@
 ---
 status: "accepted"
 date: 2026-12-05
-updated: 2026-12-10
+updated: 2026-12-11
 decision-makers: owner (adamosophy@gmail.com, ayurvedicalliance@gmail.com, eurasiansonline@gmail.com)
 ---
 
@@ -23,7 +23,10 @@ Autonomous OpenCode sessions running inside Archon need both structural reposito
 * Enforce clean responsive geometry across **Live MCP Activity**:
   1. **Recent Memory Operations** sits beside **MCP Servers** (`lg:grid-cols-2`), matching **MCP Servers**'s active height when both are expanded.
   2. **Dual-Memory Footprint & Coverage** locks every colored data bar row across both `LadybugDB Knowledge Graph` and `Codebase Memory AST Index` columns to identical responsively computed CSS Grid row tracks (`1fr` per data bar row with balanced row slots) so rows never render at mismatched heights.
-  3. **Live MCP Latency & Operation Mix** moves its static subtitle into the collapsible explanation drawer and replaces the fixed-height SVG with a responsive Flexbox vertical bar chart (`flex-1`) so latency bars expand taller to consume all available card height alongside **Cross-Session Retrieval & Decision Offload**.
+  3. **Live MCP Latency & Operation Mix** moves its static subtitle into the collapsible explanation drawer and expands latency bars vertically to consume available card height alongside **Cross-Session Retrieval & Decision Offload**.
+* Enforce explicit viewport-scoped geometry for the **Architecture Map** and **Module Inspector**:
+  1. **Desktop (`>= 1024px`):** Side-by-side split layout where the Architecture Map height governs the Module Inspector height and overflow scrolls cleanly within the inspector pane.
+  2. **Mobile Portrait & Landscape (`< 1024px`):** Single-column stacked flow where the Module Inspector renders below the map at its full intrinsic content height without flex compression or nested inner scrollbars, preventing short landscape viewports from collapsing the inspector to zero height.
 * Provide an inline split-pane reader/editor inside **Indexed Docs** (`MemoryExplorer.tsx`):
   1. Remove standalone `Open Document` buttons; make each document row itself clickable to open its inline viewer beside the list, and clicking the open row again closes the viewer panel.
   2. Place a mirror opposite-facing close icon (`PanelRightClose`) immediately to the right of the left-panel collapse toggle (`PanelLeftClose`/`PanelLeftOpen`) in the open document renderer's top-left corner to close the document viewer.
@@ -42,7 +45,7 @@ Chosen option: "Modular `CollapsibleSectionCard` explorer panels with balanced C
 ### Consequences
 
 * Good, because `specs`, `docs/adr/*`, and `docs/session.md` edited in Mission Control (`PUT /api/documents/file` and `PATCH /api/documents/status`) write atomically to the workspace and `$FACTORY_RUNTIME_DIR/Excalidraw-rs`, extract real YAML frontmatter or `docs/doc-status.json` status and change dates in `sync_ladybug_memory.py`, `ladybug_memory_mcp.py`, and `server.ts`, and forward transparently across `REMOTE_CONFIG` Gateways.
-* Good, because **Project Memory & Architecture Explorer** (`src/components/MemoryExplorer.tsx`) shares one modular `CollapsibleSectionCard` pattern across all **Live MCP Activity** and **Indexed Docs** sections, locks every colored data bar row in **Dual-Memory Footprint & Coverage** to identical responsive height via balanced `1fr` CSS Grid tracks, stretches **Live MCP Latency & Operation Mix** bars responsively to eliminate bottom whitespace, and supports click-row toggle + mirror top-left close icon + inline status controls in **Indexed Docs**.
+* Good, because **Project Memory & Architecture Explorer** (`src/components/MemoryExplorer.tsx`) shares one modular `CollapsibleSectionCard` pattern across **Session Stream**, **Live MCP Activity**, and **Indexed Docs**, preserves desktop side-by-side height-matched inspection while ensuring the Module Inspector always opens at full unclipped height below the Architecture Map in both mobile portrait and landscape orientations, locks **Dual-Memory Footprint & Coverage** rows to uniform height, and supports click-row toggling + inline status controls in **Indexed Docs**.
 * Neutral, because `LADYBUG_WATCH_INTERVAL_SEC` defaults to `5s` locally and `15s` on low-RAM remote hosts (`setup-exosystems-host.sh`) to reduce unnecessary disk polling.
 
 ### Confirmation

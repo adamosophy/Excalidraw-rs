@@ -94,17 +94,28 @@ if [ -z "${FACTORY_REMOTE_ENV_FILE:-}" ] || [ ! -s "$ENV_FILE" ]; then
   FACTORY_ENV_OUT="$ENV_FILE" python3 - <<'PY'
 import glob, os, pathlib, shlex
 vals = {}
-for k in ("GEMINI_API_KEY", "GITHUB_PAT", "OPENCODE_API_KEY"):
+EXPORT_KEYS = (
+    "GEMINI_API_KEY",
+    "GITHUB_PAT",
+    "OPENCODE_API_KEY",
+    "DBOS_DATABASE_URL",
+    "NEON_API_KEY",
+    "NEON_PROJECT_ID",
+    "NEON_BRANCH_NAME",
+    "NEON_DATABASE_NAME",
+    "NEON_ROLE_NAME",
+)
+for k in EXPORT_KEYS:
     v = os.environ.get(k, "").strip()
     if v:
         vals[k] = v
 for p in sorted(glob.glob("/proc/[0-9]*/environ")):
-    if len(vals) == 3:
+    if len(vals) == len(EXPORT_KEYS):
         break
     try:
         raw = open(p, "rb").read().split(b"\0")
         for entry in raw:
-            for k in ("GEMINI_API_KEY", "GITHUB_PAT", "OPENCODE_API_KEY"):
+            for k in EXPORT_KEYS:
                 if k in vals:
                     continue
                 prefix = (k + "=").encode()
@@ -118,6 +129,9 @@ lines = [f"export {k}={shlex.quote(v)}" for k, v in sorted(vals.items())]
 if "GITHUB_PAT" in vals:
     lines.append('export GITHUB_TOKEN="$GITHUB_PAT"')
     lines.append('export GH_TOKEN="$GITHUB_PAT"')
+lines.append(f'export XDG_CONFIG_HOME={shlex.quote(os.environ.get("FACTORY_HOME", "/root") + "/.config")}')
+lines.append(f'export OPENCODE_CONFIG_DIR={shlex.quote(os.environ.get("RUNTIME_DIR", os.environ.get("FACTORY_RUNTIME_DIR", "/root/.factory-runtime")) + "/opencode-config")}')
+lines.append(f'export OPENCODE_CONFIG={shlex.quote(os.environ.get("RUNTIME_DIR", os.environ.get("FACTORY_RUNTIME_DIR", "/root/.factory-runtime")) + "/opencode-config/opencode.jsonc")}')
 lines.append("export USER=root")
 env_file = pathlib.Path(os.environ["FACTORY_ENV_OUT"])
 env_file.parent.mkdir(parents=True, exist_ok=True)
@@ -427,9 +441,9 @@ PID_REPO=$!
       LB_CREATED=1
     fi
     if [ "$LB_CREATED" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
-      LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'))" 2>/dev/null || true)
-      "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn dbos aiosqlite >/dev/null 2>&1 || true
-      LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'))" 2>/dev/null || true)
+      LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'), m.version('psycopg'))" 2>/dev/null || true)
+      "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn dbos aiosqlite 'psycopg[binary]' >/dev/null 2>&1 || true
+      LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'), m.version('psycopg'))" 2>/dev/null || true)
       [ "$LB_BEFORE" != "$LB_AFTER" ] && mark_upgraded "ladybug mcp-sdk"
     fi
   fi

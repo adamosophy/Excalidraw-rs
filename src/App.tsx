@@ -795,14 +795,20 @@ export default function App() {
     };
   }, [profileMenuOpen, settingsOpen]);
 
-  const handleForgetRememberedUser = () => {
+  const handleForgetRememberedUser = async () => {
     setRememberedUser(null);
+    setGatewaySession((prev) => (prev ? { ...prev, rememberedIsOwner: false } : prev));
     try {
       window.localStorage.removeItem(REMEMBERED_USER_KEY);
     } catch {
       // ignore
     }
-    void fetch('/api/auth/github/forget', { method: 'POST' }).catch(() => undefined);
+    try {
+      await fetch('/api/auth/github/forget', { method: 'POST' });
+    } catch {
+      // ignore transport error
+    }
+    void refreshGatewaySession();
   };
 
   const handleToggleRememberAccount = (enabled: boolean) => {
@@ -812,6 +818,7 @@ export default function App() {
       if (!enabled) {
         window.localStorage.removeItem(REMEMBERED_USER_KEY);
         setRememberedUser(null);
+        setGatewaySession((prev) => (prev ? { ...prev, rememberedIsOwner: false } : prev));
         void fetch('/api/auth/github/forget', { method: 'POST' }).catch(() => undefined);
       }
     } catch {
@@ -856,6 +863,7 @@ export default function App() {
     try {
       const params = new URLSearchParams({
         openerOrigin: window.location.origin,
+        remember: rememberAccountPref ? '1' : '0',
         ...(mode === 'app' ? { mode: 'app' } : {}),
         ...(opts?.switchAccount
           ? { switchAccount: '1' }
@@ -1683,7 +1691,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleForgetRememberedUser}
+                  onClick={() => void handleForgetRememberedUser()}
                   className="text-[11px] text-slate-500 hover:text-slate-300 shrink-0"
                 >
                   Forget
@@ -1782,11 +1790,29 @@ export default function App() {
     ? activeSignedInUser.name?.trim() || `@${activeSignedInUser.login}`
     : 'Host Operator';
 
+  const effectiveMcpServers = (() => {
+    const base = [...(memoryHealth?.mcpServers ?? [])];
+    for (const actSrv of memoryHealth?.activity?.servers ?? []) {
+      if (!base.some((s) => s.name === actSrv.name)) {
+        const healthy =
+          actSrv.status === 'connected' ||
+          Boolean(actSrv.activeOp) ||
+          actSrv.recentEvents.length > 0;
+        base.push({
+          name: actSrv.name,
+          status: healthy ? 'connected' : actSrv.status || 'disconnected',
+          detail: actSrv.stateLabel || '',
+        });
+      }
+    }
+    return base;
+  })();
+
   return (
     <div className="min-h-screen h-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
       {/* Top-Level Workspace Switcher Outside the Factory */}
-      <div className="h-12 px-4 border-b border-slate-800 bg-slate-950 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="px-4 py-2 sm:py-0 sm:h-12 border-b border-slate-800 bg-slate-950 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2 shrink-0">
+        <div className="order-2 sm:order-1 w-full sm:w-auto flex items-center gap-1.5 min-w-0 overflow-x-auto pt-1.5 sm:pt-0 border-t border-slate-900 sm:border-t-0">
           <button
             type="button"
             onClick={() => setAppSurface('factory')}
@@ -1840,15 +1866,15 @@ export default function App() {
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[14.5px] font-mono text-slate-400 tabular-nums shrink-0">
+        <div className="order-1 sm:order-2 w-full sm:w-auto flex items-center justify-between sm:justify-end gap-3 text-[14.5px] font-mono text-slate-400 tabular-nums shrink-0">
           {state?.monitor?.selfHealingActive && state.monitor.healingAction ? (
-            <span className="text-amber-300 truncate max-w-xs">
+            <span className="text-amber-300 truncate max-w-[160px] sm:max-w-xs min-w-0">
               Self-healing: {state.monitor.healingAction}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-2 whitespace-nowrap">
+            <span className="inline-flex items-center gap-2 whitespace-nowrap min-w-0">
               <span
-                className={`w-2 h-2 rounded-full ${
+                className={`w-2 h-2 rounded-full shrink-0 ${
                   liveConnected ? 'bg-emerald-400' : 'bg-amber-400'
                 }`}
               />
@@ -1860,7 +1886,7 @@ export default function App() {
           )}
 
           {isUserSignedIn && (
-            <div ref={profileMenuRef} className="relative">
+            <div ref={profileMenuRef} className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setProfileMenuOpen((v) => !v)}
@@ -1880,7 +1906,7 @@ export default function App() {
                     <User className="w-3.5 h-3.5 text-slate-300" />
                   </span>
                 )}
-                <span className="font-medium max-w-[180px] truncate">{displayProfileName}</span>
+                <span className="font-medium max-w-[140px] sm:max-w-[180px] truncate">{displayProfileName}</span>
                 <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
 
@@ -2570,8 +2596,8 @@ export default function App() {
                         <span className="text-slate-700">·</span>
                         <span>
                           MCPs:{' '}
-                          {memoryHealth?.mcpServers.filter((s) => s.status === 'connected').length ?? 0}/
-                          {memoryHealth?.mcpServers.length ?? 0}
+                          {effectiveMcpServers.filter((s) => s.status === 'connected').length}/
+                          {effectiveMcpServers.length}
                         </span>
                       </div>
                     </button>
@@ -2703,12 +2729,12 @@ export default function App() {
                                 Full Feed
                               </button>
                             </div>
-                            {memoryHealth?.mcpServers.length ? (
+                            {effectiveMcpServers.length ? (
                               <div className="space-y-3">
                                 <div className="divide-y divide-slate-800/80">
-                                  {memoryHealth.mcpServers.map((srv) => {
+                                  {effectiveMcpServers.map((srv) => {
                                     const connected = srv.status === 'connected';
-                                    const srvAct = memoryHealth.activity?.servers.find(
+                                    const srvAct = memoryHealth?.activity?.servers.find(
                                       (a) => a.name === srv.name,
                                     );
                                     const lastEv = srvAct?.lastEvent;
@@ -2749,7 +2775,7 @@ export default function App() {
                                   })}
                                 </div>
 
-                                {memoryHealth.activity && memoryHealth.activity.events.length > 0 && (
+                                {memoryHealth?.activity && memoryHealth.activity.events.length > 0 && (
                                   <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                                     <div className="text-[11px] font-medium text-slate-400">
                                       Recent Operations

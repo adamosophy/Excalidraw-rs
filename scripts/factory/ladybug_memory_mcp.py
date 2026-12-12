@@ -404,7 +404,7 @@ def _tool_definitions() -> list[types.Tool]:
         ),
         types.Tool(
             name="session_record",
-            description="Durably record a session turn, decision, or note via DBOS workflow checkpointing.",
+            description="Durably record a session turn, chat turn, discussion, decision, or note via DBOS workflow checkpointing.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -414,9 +414,13 @@ def _tool_definitions() -> list[types.Tool]:
                     "authorEmail": {"type": "string"},
                     "githubLogin": {"type": "string"},
                     "sessionId": {"type": "string"},
-                    "actionType": {"type": "string", "default": "turn"},
+                    "actionType": {"type": "string", "default": "chat-turn"},
                     "title": {"type": "string"},
                     "summary": {"type": "string"},
+                    "userPrompt": {"type": "string"},
+                    "decisions": {"type": "string"},
+                    "assistantSummary": {"type": "string"},
+                    "openQuestions": {"type": "string"},
                     "filesChanged": {"type": "array", "items": {"type": "string"}},
                     "metadata": {"type": "object"},
                 },
@@ -435,6 +439,7 @@ def _tool_definitions() -> list[types.Tool]:
                     "branch": {"type": "string"},
                     "actionType": {"type": "string"},
                     "githubLogin": {"type": "string"},
+                    "sort": {"type": "string", "default": "newest"},
                     "limit": {"type": "integer", "default": 20},
                 },
                 "required": ["query"],
@@ -447,8 +452,19 @@ def _tool_definitions() -> list[types.Tool]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "preset": {"type": "string", "enum": ["recent_events", "by_action_type", "by_author", "recent_decisions"]},
-                    "limit": {"type": "integer", "default": 100},
+                    "preset": {
+                        "type": "string",
+                        "enum": [
+                            "recent_events",
+                            "chat_history",
+                            "by_author",
+                            "by_action_type",
+                            "recent_decisions",
+                            "dbos_workflows",
+                        ],
+                    },
+                    "page": {"type": "integer", "default": 1},
+                    "pageSize": {"type": "integer", "default": 200},
                 },
             },
         ),
@@ -593,9 +609,10 @@ async def _handle_call_tool(name: str, arguments: dict) -> tuple[str, dict | lis
 
         if name == "session_sql":
             sql_payload = session_dbos.execute_read_only_sql(
-                arguments.get("query"),
+                arguments.get("query") or arguments.get("sql"),
                 preset=arguments.get("preset"),
-                limit=int(arguments.get("limit", 100)),
+                page=int(arguments.get("page") or 1),
+                page_size=int(arguments.get("pageSize") or arguments.get("limit") or 200),
             )
             _end_op(seq, "session_sql", arguments.get("preset") or "custom SELECT", t0, "ok", f"{sql_payload.get('rowCount', 0)} rows")
             return json.dumps(sql_payload, indent=2, default=str), sql_payload
@@ -982,6 +999,7 @@ def build_starlette_app() -> Starlette:
                 author_email=q.get("authorEmail") or h.get("x-exo-author-email"),
                 query=q.get("q") or q.get("query"),
                 before_id=before_id,
+                sort=q.get("sort") or "newest",
                 limit=int(q.get("limit") or 40),
             )
             _end_op(seq, "session_search" if q.get("q") else "session_log", q.get("q") or "stream", t0, "ok", f"{len(payload.get('events', []))} rows")
@@ -1012,7 +1030,8 @@ def build_starlette_app() -> Starlette:
             payload = session_dbos.execute_read_only_sql(
                 body.get("query") or body.get("sql"),
                 preset=body.get("preset"),
-                limit=int(body.get("limit") or 100),
+                page=int(body.get("page") or 1),
+                page_size=int(body.get("pageSize") or body.get("limit") or 200),
             )
             _end_op(seq, "session_sql", body.get("preset") or "custom SELECT", t0, "ok", f"{payload.get('rowCount', 0)} rows")
             return JSONResponse(payload)

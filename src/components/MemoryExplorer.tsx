@@ -44,6 +44,7 @@ import type {
   SessionEventRecord,
   SessionEventsPayload,
   SessionSqlPayload,
+  SessionSqlPreset,
   SessionStreamStatus,
   SessionVisibility,
 } from '../types';
@@ -99,6 +100,65 @@ const LAYER_ORDER: Array<{ key: string; label: string; subtitle: string; y: numb
   { key: 'web', label: 'Layer 3 · Browser App & IO', subtitle: 'WASM renderer, export & UI', y: 372 },
   { key: 'native', label: 'Native Pinner Daemon', subtitle: 'Desktop/server archive node', y: 482 },
 ];
+
+const FALLBACK_SQL_PRESETS: SessionSqlPreset[] = [
+  {
+    id: 'recent_events',
+    label: 'Recent Session Events',
+    description: 'Latest shared and personal session turns, commits, and decisions.',
+    sql: "SELECT id, repo_id, visibility, branch,\n       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n       action_type, title, status, workflow_id, created_at\nFROM session_events\nORDER BY created_at DESC",
+  },
+  {
+    id: 'chat_history',
+    label: 'Chat & Decision History',
+    description: 'Prompts, decisions, and open questions captured across AI Studio and OpenCode.',
+    sql: "SELECT id,\n       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n       action_type, title, summary, created_at\nFROM session_events\nWHERE action_type IN ('chat-turn', 'turn', 'decision', 'discussion')\nORDER BY created_at DESC",
+  },
+  {
+    id: 'by_author',
+    label: 'Events by Author',
+    description: 'Event counts and most recent activity grouped by contributor and visibility.',
+    sql: "SELECT COALESCE(NULLIF(github_login, ''), author_email) AS author,\n       visibility,\n       COUNT(*) AS total_events,\n       MAX(created_at) AS latest_event_at\nFROM session_events\nGROUP BY author, visibility\nORDER BY total_events DESC, author ASC",
+  },
+  {
+    id: 'by_action_type',
+    label: 'Action Breakdown',
+    description: 'Counts grouped by action type, completion status, and visibility.',
+    sql: 'SELECT action_type, status, visibility,\n       COUNT(*) AS event_count,\n       MAX(created_at) AS latest_at\nFROM session_events\nGROUP BY action_type, status, visibility\nORDER BY event_count DESC, action_type ASC',
+  },
+  {
+    id: 'recent_decisions',
+    label: 'Recent Decisions',
+    description: 'Captured architectural decisions, discussions, and document status updates.',
+    sql: "SELECT id, repo_id, branch,\n       COALESCE(NULLIF(github_login, ''), author_email) AS author,\n       action_type, title, summary, status, created_at\nFROM session_events\nWHERE action_type IN ('decision', 'discussion', 'chat-turn', 'turn', 'doc_status', 'doc-edit')\nORDER BY created_at DESC",
+  },
+  {
+    id: 'dbos_workflows',
+    label: 'DBOS Workflows',
+    description: 'Durable DBOS workflow executions recorded in this environment.',
+    sql: "SELECT workflow_id AS workflow_uuid,\n       action_type AS name,\n       status,\n       durable_via_dbos,\n       created_at\nFROM session_events\nWHERE COALESCE(workflow_id, '') <> ''\nORDER BY id DESC",
+  },
+];
+
+const ACTION_TYPE_LABELS: Record<string, string> = {
+  'chat-turn': 'Chat Turns',
+  decision: 'Architectural Decisions',
+  discussion: 'Design Discussions',
+  work: 'Work / Implementation',
+  turn: 'Session Turns',
+  'ci-check': 'CI Checks',
+  ci_run: 'CI Runs',
+  'doc-edit': 'Doc Edits',
+  doc_save: 'Doc Saves',
+  doc_status: 'Doc Statuses',
+  git_commit: 'Commits',
+  git_push: 'Pushes',
+  'tool-upgrade': 'Tool Upgrades',
+  tool_upgrade: 'Tool Upgrades (Legacy)',
+  schema: 'Schema Changes',
+  compaction: 'Compaction Snapshots',
+  note: 'Notes',
+};
 
 function formatRelativeTime(iso: string): string {
   if (!iso) return '—';
@@ -292,27 +352,46 @@ export function MemoryExplorer({
   const [sessionQuery, setSessionQuery] = useState('');
   const [sessionVisibility, setSessionVisibility] = useState<'all' | SessionVisibility>('all');
   const [sessionActionFilter, setSessionActionFilter] = useState<string>('all');
+  const [sessionAuthorFilter, setSessionAuthorFilter] = useState<string>('all');
+  const [sessionSort, setSessionSort] = useState<'newest' | 'oldest' | 'author' | 'action' | 'status'>('newest');
+  const [expandedSessionEvents, setExpandedSessionEvents] = useState<Record<string, boolean>>({});
   const [compactionBannerOpen, setCompactionBannerOpen] = useState(false);
 
   // Record Session Event composer state
-  const [newActionType, setNewActionType] = useState<string>('turn');
+  const [newActionType, setNewActionType] = useState<string>('chat-turn');
   const [newVisibility, setNewVisibility] = useState<SessionVisibility>(
     activeLayer === 'overlay' ? 'personal' : 'shared',
   );
   const [newTitle, setNewTitle] = useState('');
   const [newSummary, setNewSummary] = useState('');
+  const [newUserPrompt, setNewUserPrompt] = useState('');
+  const [newDecisions, setNewDecisions] = useState('');
+  const [newOpenQuestions, setNewOpenQuestions] = useState('');
   const [newFilesInput, setNewFilesInput] = useState('');
   const [recordingEvent, setRecordingEvent] = useState(false);
   const [recordNotice, setRecordNotice] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
 
   // Read-only SQL Workbench state
-  const [sqlText, setSqlText] = useState(
-    "SELECT id, created_at, repo_id, visibility, branch, COALESCE(NULLIF(github_login, ''), author_email) AS author, action_type, title, status FROM session_events ORDER BY id DESC LIMIT 25",
+  const [sqlText, setSqlText] = useState(FALLBACK_SQL_PRESETS[0].sql);
+  const [selectedSqlPresetId, setSelectedSqlPresetId] = useState<string | null>('recent_events');
+  const [activeSqlPresetDesc, setActiveSqlPresetDesc] = useState<string | null>(
+    FALLBACK_SQL_PRESETS[0].description,
   );
   const [sqlRunning, setSqlRunning] = useState(false);
   const [sqlResult, setSqlResult] = useState<SessionSqlPayload | null>(null);
   const [sqlError, setSqlError] = useState<string | null>(null);
+  const [sqlPage, setSqlPage] = useState(1);
+  const [sqlResultsCollapsed, setSqlResultsCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('mc.explorer.sqlResultsCollapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [sqlFilterColumn, setSqlFilterColumn] = useState<string>('all');
+  const [sqlFilterText, setSqlFilterText] = useState<string>('');
+  const [sqlCategoryFilters, setSqlCategoryFilters] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setTab(initialTab);
@@ -500,9 +579,11 @@ export function MemoryExplorer({
         const qs = new URLSearchParams({
           repoId: activeRepoId,
           visibility: sessionVisibility,
+          sort: sessionSort,
           limit: '30',
         });
         if (sessionActionFilter !== 'all') qs.set('actionType', sessionActionFilter);
+        if (sessionAuthorFilter !== 'all') qs.set('author', sessionAuthorFilter);
         if (sessionQuery.trim()) qs.set('q', sessionQuery.trim());
         if (append && opts?.beforeId) qs.set('beforeId', String(opts.beforeId));
 
@@ -534,7 +615,15 @@ export function MemoryExplorer({
         setSessionLoadingMore(false);
       }
     },
-    [activeRepoId, sessionVisibility, sessionActionFilter, sessionQuery, sessionToken],
+    [
+      activeRepoId,
+      sessionVisibility,
+      sessionActionFilter,
+      sessionAuthorFilter,
+      sessionSort,
+      sessionQuery,
+      sessionToken,
+    ],
   );
 
   useEffect(() => {
@@ -592,6 +681,9 @@ export function MemoryExplorer({
           actionType: newActionType,
           title: cleanTitle,
           summary: newSummary.trim() || cleanTitle,
+          ...(newUserPrompt.trim() ? { userPrompt: newUserPrompt.trim() } : {}),
+          ...(newDecisions.trim() ? { decisions: newDecisions.trim() } : {}),
+          ...(newOpenQuestions.trim() ? { openQuestions: newOpenQuestions.trim() } : {}),
           filesChanged: files,
         }),
       });
@@ -605,6 +697,9 @@ export function MemoryExplorer({
       }
       setNewTitle('');
       setNewSummary('');
+      setNewUserPrompt('');
+      setNewDecisions('');
+      setNewOpenQuestions('');
       setNewFilesInput('');
       setRecordNotice(
         `Recorded ${payload.event.visibility} ${payload.event.actionType} entry (${payload.event.eventId}).`,
@@ -620,7 +715,37 @@ export function MemoryExplorer({
     }
   };
 
-  const handleRunSql = async (presetName?: string) => {
+  const toggleSqlResultsCollapsed = () => {
+    setSqlResultsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('mc.explorer.sqlResultsCollapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const setSqlResultsExpanded = (expanded: boolean) => {
+    setSqlResultsCollapsed(!expanded);
+    try {
+      window.localStorage.setItem('mc.explorer.sqlResultsCollapsed', expanded ? '0' : '1');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLoadSqlPreset = (preset: SessionSqlPreset) => {
+    setSqlText(preset.sql);
+    setSelectedSqlPresetId(preset.id);
+    setActiveSqlPresetDesc(preset.description);
+    setSqlError(null);
+  };
+
+  const handleRunSql = async (targetPage = 1) => {
+    const cleanSql = sqlText.trim();
+    if (!cleanSql) return;
     setSqlRunning(true);
     setSqlError(null);
     try {
@@ -630,9 +755,7 @@ export function MemoryExplorer({
           'Content-Type': 'application/json',
           ...(sessionToken ? { 'X-GitHub-Session': sessionToken } : {}),
         },
-        body: JSON.stringify(
-          presetName ? { preset: presetName, limit: 100 } : { query: sqlText, limit: 100 },
-        ),
+        body: JSON.stringify({ query: cleanSql, page: targetPage, pageSize: 200 }),
       });
       const payload = (await res.json()) as SessionSqlPayload;
       if (!res.ok || !payload.ok) {
@@ -640,12 +763,126 @@ export function MemoryExplorer({
       }
       if (payload.sql) setSqlText(payload.sql);
       setSqlResult(payload);
+      setSqlPage(payload.page ?? targetPage);
+      setSqlResultsExpanded(true);
+      if (targetPage === 1) {
+        setSqlCategoryFilters({});
+        setSqlFilterColumn('all');
+        setSqlFilterText('');
+      }
     } catch (err) {
       setSqlError(err instanceof Error ? err.message : 'SQL execution failed');
     } finally {
       setSqlRunning(false);
     }
   };
+
+  const sessionSqlPresets = useMemo(
+    () =>
+      sessionStatus?.presetDefinitions && sessionStatus.presetDefinitions.length > 0
+        ? sessionStatus.presetDefinitions
+        : FALLBACK_SQL_PRESETS,
+    [sessionStatus],
+  );
+
+  const sessionActionOptions = useMemo(() => {
+    const base = [
+      'chat-turn',
+      'decision',
+      'discussion',
+      'work',
+      'turn',
+      'ci-check',
+      'ci_run',
+      'doc-edit',
+      'doc_save',
+      'doc_status',
+      'git_commit',
+      'git_push',
+      'tool-upgrade',
+      'tool_upgrade',
+      'schema',
+      'compaction',
+      'note',
+    ];
+    const dynamic = sessionStatus?.distinctActions || [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const act of [...dynamic, ...base]) {
+      const norm = act.trim().toLowerCase();
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+    return out;
+  }, [sessionStatus]);
+
+  const categoricalSqlFilterCols = useMemo(() => {
+    if (!sqlResult?.columns?.length || !sqlResult?.rows?.length) return [];
+    const candidates: Array<{ col: string; values: Array<{ val: string; count: number }> }> = [];
+    for (const col of sqlResult.columns) {
+      const counts = new Map<string, number>();
+      let invalid = false;
+      for (const row of sqlResult.rows) {
+        const raw = row[col];
+        if (raw === null || raw === undefined || raw === '') continue;
+        if (typeof raw === 'object') {
+          invalid = true;
+          break;
+        }
+        const str = String(raw);
+        if (str.length > 48) {
+          invalid = true;
+          break;
+        }
+        counts.set(str, (counts.get(str) || 0) + 1);
+        if (counts.size > 25) {
+          invalid = true;
+          break;
+        }
+      }
+      if (!invalid && counts.size >= 2 && counts.size <= 25) {
+        const values = Array.from(counts.entries())
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([val, count]) => ({ val, count }));
+        candidates.push({ col, values });
+        if (candidates.length >= 4) break;
+      }
+    }
+    return candidates;
+  }, [sqlResult]);
+
+  const filteredSqlRows = useMemo(() => {
+    const rows = sqlResult?.rows ?? [];
+    if (!rows.length) return [];
+    const activeCatEntries = Object.entries(sqlCategoryFilters).filter(([, v]) => Boolean(v));
+    const q = sqlFilterText.trim().toLowerCase();
+    if (!activeCatEntries.length && !q) return rows;
+
+    return rows.filter((row) => {
+      for (const [col, selectedVal] of activeCatEntries) {
+        const cell = row[col];
+        const cellStr = cell === null || cell === undefined ? '' : String(cell);
+        if (cellStr !== selectedVal) return false;
+      }
+      if (!q) return true;
+      if (sqlFilterColumn !== 'all') {
+        const cell = row[sqlFilterColumn];
+        return (cell === null || cell === undefined ? '' : String(cell)).toLowerCase().includes(q);
+      }
+      return sqlResult!.columns.some((col) => {
+        const cell = row[col];
+        return (cell === null || cell === undefined ? '' : String(cell)).toLowerCase().includes(q);
+      });
+    });
+  }, [sqlResult, sqlCategoryFilters, sqlFilterColumn, sqlFilterText]);
+
+  const hasActiveSqlClientFilters = Boolean(
+    sqlFilterText.trim() ||
+      sqlFilterColumn !== 'all' ||
+      Object.values(sqlCategoryFilters).some((v) => Boolean(v)),
+  );
 
   const loadInlineDocument = useCallback(
     async (docPath: string) => {
@@ -957,7 +1194,7 @@ export function MemoryExplorer({
         <div
           className={`flex-1 min-h-0 p-5 ${
             tab === 'graph' || (tab === 'docs' && docPaneOpen && Boolean(selectedDocPath))
-              ? 'lg:overflow-hidden overflow-y-auto flex flex-col'
+              ? 'overflow-y-auto lg:overflow-hidden lg:flex lg:flex-col'
               : 'overflow-y-auto'
           }`}
         >
@@ -969,13 +1206,13 @@ export function MemoryExplorer({
             <div
               className={`grid grid-cols-1 ${
                 inspectorCollapsed ? '' : 'lg:grid-cols-3'
-              } gap-5 lg:h-full min-h-0`}
+              } gap-5 lg:flex-1 lg:h-full lg:min-h-0`}
             >
               {/* Interactive 5-layer SVG Dependency Map */}
               <div
                 className={`${
                   inspectorCollapsed ? 'col-span-1' : 'lg:col-span-2'
-                } min-w-0 min-h-[420px] lg:h-full flex flex-col rounded-lg border border-slate-800 bg-slate-950/60 p-3 overflow-hidden`}
+                } min-w-0 min-h-[260px] sm:min-h-[340px] lg:min-h-0 lg:h-full flex flex-col rounded-lg border border-slate-800 bg-slate-950/60 p-3 overflow-hidden`}
               >
                 <div className="flex items-center justify-between gap-3 flex-nowrap px-1 pb-1 text-xs text-slate-400">
                   <span className="truncate">
@@ -1013,7 +1250,7 @@ export function MemoryExplorer({
                   <svg
                     viewBox={`0 22 ${layout.svgWidth} ${layout.svgHeight - 22}`}
                     preserveAspectRatio="xMidYMid meet"
-                    className="w-full h-full max-h-full sm:min-w-[640px] lg:min-w-0"
+                    className="w-full h-auto lg:h-full max-h-full sm:min-w-[640px] lg:min-w-0"
                     role="img"
                     aria-label="Excalidraw-rs Module Dependency Graph"
                   >
@@ -1130,7 +1367,7 @@ export function MemoryExplorer({
 
               {/* Collapsible Selected Module Inspector */}
               {!inspectorCollapsed && (
-                <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col lg:h-full min-h-0">
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 lg:overflow-hidden flex flex-col lg:h-full lg:min-h-0">
                   <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-900/40 shrink-0">
                     <span className="text-xs font-semibold text-[#e5e9f0]">Module Inspector</span>
                     <button
@@ -1144,7 +1381,7 @@ export function MemoryExplorer({
                       <PanelRightClose className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="p-4 space-y-4 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-4 space-y-4 lg:flex-1 lg:min-h-0 lg:overflow-y-auto">
                 {selectedCrate ? (
                   <>
                     <div className="space-y-1">
@@ -2677,7 +2914,23 @@ export function MemoryExplorer({
                 id="panel-session-capture"
                 title="Record Session Turn or Decision"
                 icon={<Plus className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
-                explanation="Captures a new durable turn summary, architectural decision, or personal scratch note directly into the DBOS session stream without modifying tracked repository files."
+                explanation={
+                  <div className="space-y-1.5">
+                    <p>
+                      Save a permanent note, summary, or architectural decision as project work progresses—without editing repository files or creating merge conflicts across teammates.
+                    </p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
+                      <li>
+                        <strong className="text-slate-200">Shared vs. Personal:</strong> Choose{' '}
+                        <strong>Shared</strong> for team-wide repository decisions and handoff summaries, or{' '}
+                        <strong>Personal</strong> for private branch notes and work-in-progress experiments.
+                      </li>
+                      <li>
+                        <strong className="text-slate-200">Related Files &amp; Rationale:</strong> List affected files and capture why an approach was chosen—plus any unresolved questions—so collaborators and subsequent sessions pick up with full context immediately.
+                      </li>
+                    </ul>
+                  </div>
+                }
                 collapsed={isPanelCollapsed('panel-session-capture')}
                 helpOpen={isHelpOpen('panel-session-capture')}
                 onToggleCollapse={() => togglePanelCollapsed('panel-session-capture')}
@@ -2697,8 +2950,11 @@ export function MemoryExplorer({
                         onChange={(e) => setNewActionType(e.target.value)}
                         className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
                       >
-                        <option value="turn">Session Turn</option>
+                        <option value="chat-turn">Chat Turn</option>
                         <option value="decision">Architectural Decision</option>
+                        <option value="discussion">Design Discussion</option>
+                        <option value="work">Work / Implementation</option>
+                        <option value="turn">Session Turn</option>
                         <option value="note">Note</option>
                         <option value="compaction">Compaction Snapshot</option>
                       </select>
@@ -2741,9 +2997,47 @@ export function MemoryExplorer({
                       rows={3}
                       value={newSummary}
                       onChange={(e) => setNewSummary(e.target.value)}
-                      placeholder="Record context, choices made, or unresolved questions for collaborators and future sessions..."
+                      placeholder="Record context, choices made, or implementation outcome for collaborators and future sessions..."
                       className="w-full p-2.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-y"
                     />
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Prompt / Request (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={newUserPrompt}
+                        onChange={(e) => setNewUserPrompt(e.target.value)}
+                        placeholder="Owner prompt or question addressed..."
+                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Key Decisions (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={newDecisions}
+                        onChange={(e) => setNewDecisions(e.target.value)}
+                        placeholder="Agreed choices or ADR outcome..."
+                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Open Questions (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={newOpenQuestions}
+                        onChange={(e) => setNewOpenQuestions(e.target.value)}
+                        placeholder="Remaining owner questions..."
+                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
                   </div>
                   {recordError && <p className="text-xs text-rose-300">{recordError}</p>}
                   {recordNotice && <p className="text-xs text-emerald-300">{recordNotice}</p>}
@@ -2766,7 +3060,24 @@ export function MemoryExplorer({
                 id="panel-session-feed"
                 title="Session Timeline & Full-Text Search"
                 icon={<History className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                explanation="Chronological durable stream of user turns, architectural decisions, commits, CI runs, and document updates—searchable across titles, summaries, changed files, authors, and metadata."
+                explanation={
+                  <div className="space-y-1.5">
+                    <p>
+                      Follow every milestone in chronological order across sessions—combining manual entries with automatic captures whenever commits, pushes, builds, or document updates occur.
+                    </p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
+                      <li>
+                        <strong className="text-slate-200">Search &amp; Filter:</strong> Search across titles, rationales, captured prompts, decisions, open questions, changed files, and contributors, or narrow by visibility (
+                        <strong>Shared + My Personal</strong>, <strong>Shared Only</strong>,{' '}
+                        <strong>Personal Only</strong>), author, entry type, and sort order.
+                      </li>
+                      <li>
+                        <strong className="text-slate-200">Context Recovery:</strong> Pair this feed with{' '}
+                        <strong>Recover Context</strong> at the top whenever resuming work or switching environments to surface recent decisions and open questions in seconds, or click any row to inspect stored Rule 26 prompt/decision details.
+                      </li>
+                    </ul>
+                  </div>
+                }
                 collapsed={isPanelCollapsed('panel-session-feed')}
                 helpOpen={isHelpOpen('panel-session-feed')}
                 onToggleCollapse={() => togglePanelCollapsed('panel-session-feed')}
@@ -2784,7 +3095,7 @@ export function MemoryExplorer({
                       type="text"
                       value={sessionQuery}
                       onChange={(e) => setSessionQuery(e.target.value)}
-                      placeholder="Search turns, decisions, files, authors..."
+                      placeholder="Search turns, decisions, prompts, files, authors..."
                       className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                     />
                   </div>
@@ -2799,20 +3110,46 @@ export function MemoryExplorer({
                     <option value="personal">Personal Only</option>
                   </select>
                   <select
+                    value={sessionAuthorFilter}
+                    onChange={(e) => setSessionAuthorFilter(e.target.value)}
+                    aria-label="Filter author"
+                    className="px-2.5 py-1.5 text-xs rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="all">All Authors</option>
+                    {(sessionStatus?.authors || []).map((a) => (
+                      <option key={a.author} value={a.author}>
+                        {a.author} ({a.count})
+                      </option>
+                    ))}
+                  </select>
+                  <select
                     value={sessionActionFilter}
                     onChange={(e) => setSessionActionFilter(e.target.value)}
                     aria-label="Filter entry type"
                     className="px-2.5 py-1.5 text-xs rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
                   >
                     <option value="all">All Types</option>
-                    <option value="turn">Turns</option>
-                    <option value="decision">Decisions</option>
-                    <option value="git_commit">Commits</option>
-                    <option value="git_push">Pushes</option>
-                    <option value="ci_run">CI Runs</option>
-                    <option value="doc_save">Doc Saves</option>
-                    <option value="doc_status">Doc Statuses</option>
-                    <option value="note">Notes</option>
+                    {sessionActionOptions.map((act) => (
+                      <option key={act} value={act}>
+                        {ACTION_TYPE_LABELS[act] || act}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={sessionSort}
+                    onChange={(e) =>
+                      setSessionSort(
+                        e.target.value as 'newest' | 'oldest' | 'author' | 'action' | 'status',
+                      )
+                    }
+                    aria-label="Sort timeline"
+                    className="px-2.5 py-1.5 text-xs rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="newest">Sort: Newest</option>
+                    <option value="oldest">Sort: Oldest</option>
+                    <option value="author">Sort: Author</option>
+                    <option value="action">Sort: Action</option>
+                    <option value="status">Sort: Status</option>
                   </select>
                   <button
                     type="button"
@@ -2831,46 +3168,136 @@ export function MemoryExplorer({
                 )}
 
                 <div className="divide-y divide-slate-800/75">
-                  {sessionEvents.map((ev) => (
-                    <div key={ev.eventId} className="p-4 space-y-1.5 hover:bg-slate-900/35">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              ev.visibility === 'personal' ? 'bg-blue-400' : 'bg-emerald-400'
-                            }`}
-                            title={ev.visibility === 'personal' ? 'Personal workspace' : 'Shared workspace'}
-                          />
-                          <span className="font-mono text-[11px] text-blue-300 shrink-0">
-                            {ev.actionType}
-                          </span>
-                          <span className="text-xs font-semibold text-[#e5e9f0] truncate">
-                            {ev.title}
-                          </span>
+                  {sessionEvents.map((ev) => {
+                    const meta = (ev.metadata || {}) as Record<string, unknown>;
+                    const userPrompt = typeof meta.userPrompt === 'string' ? meta.userPrompt.trim() : '';
+                    const decisions =
+                      Array.isArray(meta.decisions)
+                        ? meta.decisions.map((d) => String(d)).filter(Boolean).join('\n')
+                        : typeof meta.decisions === 'string'
+                          ? meta.decisions.trim()
+                          : '';
+                    const assistantSummary =
+                      typeof meta.assistantSummary === 'string' ? meta.assistantSummary.trim() : '';
+                    const openQuestions =
+                      Array.isArray(meta.openQuestions)
+                        ? meta.openQuestions.map((q) => String(q)).filter(Boolean).join('\n')
+                        : typeof meta.openQuestions === 'string'
+                          ? meta.openQuestions.trim()
+                          : '';
+                    const hasDetails = Boolean(
+                      userPrompt || decisions || assistantSummary || openQuestions || ev.workflowId,
+                    );
+                    const isExpanded = Boolean(expandedSessionEvents[ev.eventId]);
+
+                    return (
+                      <div key={ev.eventId} className="p-4 space-y-1.5 hover:bg-slate-900/35">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {hasDetails && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSessionEvents((prev) => ({
+                                    ...prev,
+                                    [ev.eventId]: !prev[ev.eventId],
+                                  }))
+                                }
+                                aria-expanded={isExpanded}
+                                aria-label={isExpanded ? 'Hide session details' : 'Expand session details'}
+                                className="text-slate-400 hover:text-slate-200 shrink-0"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                ev.visibility === 'personal' ? 'bg-blue-400' : 'bg-emerald-400'
+                              }`}
+                              title={ev.visibility === 'personal' ? 'Personal workspace' : 'Shared workspace'}
+                            />
+                            <span className="font-mono text-[11px] text-blue-300 shrink-0">
+                              {ev.actionType}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!hasDetails) return;
+                                setExpandedSessionEvents((prev) => ({
+                                  ...prev,
+                                  [ev.eventId]: !prev[ev.eventId],
+                                }));
+                              }}
+                              className={`text-xs font-semibold text-[#e5e9f0] truncate text-left ${
+                                hasDetails ? 'hover:text-blue-300 cursor-pointer' : 'cursor-default'
+                              }`}
+                            >
+                              {ev.title}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                            <span>{ev.githubLogin || ev.authorEmail}</span>
+                            <span className="text-slate-600">·</span>
+                            <span>{ev.branch}</span>
+                            <span className="text-slate-600">·</span>
+                            <span>{formatRelativeTime(ev.createdAt)}</span>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                          <span>{ev.githubLogin || ev.authorEmail}</span>
-                          <span className="text-slate-600">·</span>
-                          <span>{ev.branch}</span>
-                          <span className="text-slate-600">·</span>
-                          <span>{formatRelativeTime(ev.createdAt)}</span>
-                        </div>
+                        <p className="text-xs text-slate-300 leading-relaxed pl-4 whitespace-pre-wrap">
+                          {ev.summary}
+                        </p>
+                        {ev.filesChanged && ev.filesChanged.length > 0 && (
+                          <div className="pl-4 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
+                            {ev.filesChanged.slice(0, 6).map((fp) => (
+                              <span key={fp}>{fp}</span>
+                            ))}
+                            {ev.filesChanged.length > 6 && (
+                              <span>+{ev.filesChanged.length - 6} more</span>
+                            )}
+                          </div>
+                        )}
+                        {isExpanded && hasDetails && (
+                          <div className="ml-4 mt-2 p-3 rounded border border-slate-800/90 bg-slate-950/70 space-y-2 text-xs">
+                            {userPrompt && (
+                              <div>
+                                <div className="text-[11px] font-semibold text-blue-300">Prompt / Request</div>
+                                <p className="text-slate-300 whitespace-pre-wrap mt-0.5">{userPrompt}</p>
+                              </div>
+                            )}
+                            {decisions && (
+                              <div>
+                                <div className="text-[11px] font-semibold text-emerald-300">Decisions</div>
+                                <p className="text-slate-300 whitespace-pre-wrap mt-0.5">{decisions}</p>
+                              </div>
+                            )}
+                            {assistantSummary && (
+                              <div>
+                                <div className="text-[11px] font-semibold text-slate-300">Outcome Details</div>
+                                <p className="text-slate-300 whitespace-pre-wrap mt-0.5">{assistantSummary}</p>
+                              </div>
+                            )}
+                            {openQuestions && (
+                              <div>
+                                <div className="text-[11px] font-semibold text-amber-300">Open Questions</div>
+                                <p className="text-amber-100 whitespace-pre-wrap mt-0.5">{openQuestions}</p>
+                              </div>
+                            )}
+                            <div className="pt-1 border-t border-slate-800/80 flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-500">
+                              <span>Event: {ev.eventId}</span>
+                              {ev.workflowId && <span>Workflow: {ev.workflowId}</span>}
+                              <span>
+                                DBOS Checkpointed: {ev.durableViaDbos ? 'Yes' : 'Fallback'}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-300 leading-relaxed pl-4 whitespace-pre-wrap">
-                        {ev.summary}
-                      </p>
-                      {ev.filesChanged && ev.filesChanged.length > 0 && (
-                        <div className="pl-4 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
-                          {ev.filesChanged.slice(0, 6).map((fp) => (
-                            <span key={fp}>{fp}</span>
-                          ))}
-                          {ev.filesChanged.length > 6 && (
-                            <span>+{ev.filesChanged.length - 6} more</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                   {!sessionLoading && sessionEvents.length === 0 && (
                     <p className="p-6 text-xs text-slate-400 text-center">
                       No durable session events match the current filters yet.
@@ -2897,7 +3324,22 @@ export function MemoryExplorer({
                 id="panel-session-sql"
                 title="Read-Only Session SQL Analytics"
                 icon={<Terminal className="w-3.5 h-3.5 text-purple-300 shrink-0" />}
-                explanation="Run read-only SELECT or WITH analytics queries directly against session_events. Write statements, DDL, and system extensions are blocked and executed strictly in read-only isolation."
+                explanation={
+                  <div className="space-y-1.5">
+                    <p>
+                      Run live read-only analytical queries across your project&apos;s session history to inspect team activity, track decision velocity, and paginate across milestones, contributors, and DBOS workflows.
+                    </p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
+                      <li>
+                        <strong className="text-slate-200">Manual Presets &amp; Expanding Editor:</strong> Click any preset button to load its SQL into the editor for review or customization, then click blue{' '}
+                        <strong>Run SQL Query</strong> to execute up to 200 rows per page.
+                      </li>
+                      <li>
+                        <strong className="text-slate-200">Dynamic Column Filters &amp; Safe Reporting:</strong> Returned result sets automatically inspect categorical columns to create quick dropdown filters alongside targeted column search. Every query runs under strict read-only database isolation so records can never be modified or deleted from this panel.
+                      </li>
+                    </ul>
+                  </div>
+                }
                 collapsed={isPanelCollapsed('panel-session-sql')}
                 helpOpen={isHelpOpen('panel-session-sql')}
                 onToggleCollapse={() => togglePanelCollapsed('panel-session-sql')}
@@ -2905,7 +3347,7 @@ export function MemoryExplorer({
                 rightMeta={
                   sqlResult ? (
                     <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      {sqlResult.rowCount} rows · {sqlResult.durationMs}ms
+                      {sqlResult.totalRows ?? sqlResult.rowCount} rows · {sqlResult.durationMs}ms
                     </span>
                   ) : undefined
                 }
@@ -2913,44 +3355,53 @@ export function MemoryExplorer({
                 <div className="p-4 space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] text-slate-400">Presets:</span>
-                    {(
-                      [
-                        ['recent_events', 'Recent Events'],
-                        ['by_action_type', 'By Entry Type'],
-                        ['by_author', 'By Author'],
-                        ['recent_decisions', 'Recent Decisions'],
-                      ] as const
-                    ).map(([presetId, label]) => (
-                      <button
-                        key={presetId}
-                        type="button"
-                        disabled={sqlRunning}
-                        onClick={() => void handleRunSql(presetId)}
-                        className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 transition-colors"
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    {sessionSqlPresets.map((preset) => {
+                      const active = selectedSqlPresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          title={preset.description}
+                          onClick={() => handleLoadSqlPreset(preset)}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded border transition-colors ${
+                            active
+                              ? 'border-blue-500/60 bg-blue-950/50 text-blue-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
                   </div>
+                  {activeSqlPresetDesc && (
+                    <p className="text-[11px] text-slate-400">{activeSqlPresetDesc}</p>
+                  )}
                   <textarea
-                    rows={3}
+                    rows={sqlResult && !sqlResultsCollapsed ? 3 : 6}
                     value={sqlText}
-                    onChange={(e) => setSqlText(e.target.value)}
+                    onChange={(e) => {
+                      setSqlText(e.target.value);
+                      if (selectedSqlPresetId) {
+                        setSelectedSqlPresetId(null);
+                        setActiveSqlPresetDesc(null);
+                      }
+                    }}
                     spellCheck={false}
                     aria-label="Read-only SQL query"
-                    className="w-full p-2.5 text-xs font-mono rounded border border-slate-700 bg-slate-950 text-slate-100 focus:outline-none focus:border-blue-500 resize-y"
+                    className="w-full p-2.5 text-xs font-mono rounded border border-slate-700 bg-slate-950 text-slate-100 focus:outline-none focus:border-blue-500 resize-y transition-all"
                   />
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[11px] text-slate-500">
-                      Read-only SELECT / WITH only · capped at 100 rows
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[11px] text-slate-500 tabular-nums">
+                      Read-only SELECT / WITH only · up to 200 rows per page
                     </span>
                     <button
                       type="button"
                       disabled={sqlRunning || !sqlText.trim()}
-                      onClick={() => void handleRunSql()}
+                      onClick={() => void handleRunSql(1)}
                       className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
                     >
-                      {sqlRunning ? 'Running...' : 'Run Read-Only Query'}
+                      {sqlRunning ? 'Running...' : 'Run SQL Query'}
                     </button>
                   </div>
                   {sqlError && (
@@ -2958,30 +3409,169 @@ export function MemoryExplorer({
                       {sqlError}
                     </div>
                   )}
-                  {sqlResult && sqlResult.columns.length > 0 && (
-                    <div className="overflow-x-auto rounded border border-slate-800 bg-slate-950/70">
-                      <table className="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
-                        <thead>
-                          <tr className="border-b border-slate-800 bg-slate-900/70 text-slate-300">
-                            {sqlResult.columns.map((col) => (
-                              <th key={col} className="px-3 py-2 font-semibold whitespace-nowrap">
-                                {col}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                          {sqlResult.rows.map((row, rIdx) => (
-                            <tr key={rIdx} className="hover:bg-slate-900/40">
-                              {sqlResult.columns.map((col) => (
-                                <td key={col} className="px-3 py-1.5 max-w-[260px] truncate">
-                                  {row[col] === null || row[col] === undefined ? '—' : String(row[col])}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                  {sqlResult && (
+                    <div className="rounded border border-slate-800 bg-slate-950/70 overflow-hidden">
+                      {(() => {
+                        const pageSize = sqlResult.pageSize ?? 200;
+                        const currentPage = sqlResult.page ?? sqlPage;
+                        const totalRows = sqlResult.totalRows ?? sqlResult.rowCount;
+                        const totalPages = sqlResult.totalPages ?? 1;
+                        const startRow =
+                          sqlResult.rowCount === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+                        const endRow =
+                          sqlResult.rowCount === 0 ? 0 : startRow + sqlResult.rowCount - 1;
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={toggleSqlResultsCollapsed}
+                              aria-expanded={!sqlResultsCollapsed}
+                              className="w-full px-3 py-2 border-b border-slate-800 bg-slate-900/75 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-900 transition-colors"
+                            >
+                              <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
+                                {sqlResultsCollapsed ? (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                )}
+                                <span>Query Results</span>
+                              </div>
+                              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                                {startRow}–{endRow} of {totalRows} rows ({filteredSqlRows.length} shown) ·{' '}
+                                {sqlResult.durationMs}ms ·{' '}
+                                {sqlResult.engine === 'postgres' ? 'PostgreSQL READ ONLY' : 'SQLite READ ONLY'}
+                              </span>
+                            </button>
+
+                            {!sqlResultsCollapsed && (
+                              <div className="space-y-0">
+                                {sqlResult.rows.length > 0 && (
+                                  <div className="px-3 py-2.5 border-b border-slate-800/80 bg-slate-950/45 flex flex-wrap items-center gap-2">
+                                    {categoricalSqlFilterCols.map(({ col, values }) => (
+                                      <select
+                                        key={col}
+                                        value={sqlCategoryFilters[col] || ''}
+                                        aria-label={`Filter column ${col}`}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setSqlCategoryFilters((prev) => {
+                                            const next = { ...prev };
+                                            if (val) next[col] = val;
+                                            else delete next[col];
+                                            return next;
+                                          });
+                                        }}
+                                        className="px-2 py-1 text-[11px] font-mono rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500 max-w-[190px]"
+                                      >
+                                        <option value="">{col}: all</option>
+                                        {values.map(({ val, count }) => (
+                                          <option key={val} value={val}>
+                                            {val} ({count})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ))}
+                                    <select
+                                      value={sqlFilterColumn}
+                                      aria-label="Target column filter"
+                                      onChange={(e) => setSqlFilterColumn(e.target.value)}
+                                      className="px-2 py-1 text-[11px] font-mono rounded border border-slate-800 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                                    >
+                                      <option value="all">All columns</option>
+                                      {sqlResult.columns.map((col) => (
+                                        <option key={col} value={col}>
+                                          {col}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={sqlFilterText}
+                                      onChange={(e) => setSqlFilterText(e.target.value)}
+                                      placeholder="Filter returned rows..."
+                                      className="flex-1 min-w-[160px] px-2.5 py-1 text-[11px] font-mono rounded border border-slate-800 bg-slate-950 text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                                    />
+                                    {hasActiveSqlClientFilters && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSqlCategoryFilters({});
+                                          setSqlFilterColumn('all');
+                                          setSqlFilterText('');
+                                        }}
+                                        className="px-2 py-1 text-[11px] font-medium rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
+                                {sqlResult.columns.length > 0 && filteredSqlRows.length > 0 ? (
+                                  <div className="max-h-72 overflow-auto">
+                                    <table className="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
+                                      <thead className="sticky top-0 z-10 bg-slate-900">
+                                        <tr className="border-b border-slate-800 text-slate-300">
+                                          {sqlResult.columns.map((col) => (
+                                            <th key={col} className="px-3 py-2 font-semibold whitespace-nowrap">
+                                              {col}
+                                            </th>
+                                          ))}
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                                        {filteredSqlRows.map((row, rIdx) => (
+                                          <tr key={rIdx} className="hover:bg-slate-900/40">
+                                            {sqlResult.columns.map((col) => (
+                                              <td key={col} className="px-3 py-1.5 max-w-[260px] truncate">
+                                                {row[col] === null || row[col] === undefined
+                                                  ? '—'
+                                                  : typeof row[col] === 'object'
+                                                    ? JSON.stringify(row[col])
+                                                    : String(row[col])}
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                ) : (
+                                  <p className="p-4 text-xs text-slate-400 text-center">
+                                    {sqlResult.rows.length === 0
+                                      ? 'Query returned 0 rows.'
+                                      : 'No rows match the active column filters.'}
+                                  </p>
+                                )}
+
+                                {totalPages > 1 && (
+                                  <div className="px-3 py-2 border-t border-slate-800 bg-slate-900/45 flex items-center justify-between gap-2 text-xs">
+                                    <button
+                                      type="button"
+                                      disabled={sqlRunning || currentPage <= 1}
+                                      onClick={() => void handleRunSql(currentPage - 1)}
+                                      className="px-2.5 py-1 rounded border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                                    >
+                                      Previous
+                                    </button>
+                                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                      Page {currentPage} of {totalPages}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={sqlRunning || currentPage >= totalPages}
+                                      onClick={() => void handleRunSql(currentPage + 1)}
+                                      className="px-2.5 py-1 rounded border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                                    >
+                                      Next
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>

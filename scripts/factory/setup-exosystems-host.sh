@@ -163,6 +163,11 @@ PRESERVE_KEYS = (
     "GITHUB_APP_WEBHOOK_SECRET",
     "FACTORY_OWNER_LOGINS",
     "DBOS_DATABASE_URL",
+    "NEON_API_KEY",
+    "NEON_PROJECT_ID",
+    "NEON_BRANCH_NAME",
+    "NEON_DATABASE_NAME",
+    "NEON_ROLE_NAME",
 )
 
 preserved = {}
@@ -200,7 +205,10 @@ lines = [
     f"GITHUB_WEBHOOK_SECRET={shlex.quote(webhook_secret)}",
     f"FACTORY_HOME={shlex.quote(home_dir)}",
     f"HOME={shlex.quote(home_dir)}",
+    f"XDG_CONFIG_HOME={shlex.quote(home_dir + '/.config')}",
     f"XDG_CACHE_HOME={shlex.quote(home_dir + '/.cache')}",
+    f"OPENCODE_CONFIG_DIR={shlex.quote(runtime_dir + '/opencode-config')}",
+    f"OPENCODE_CONFIG={shlex.quote(runtime_dir + '/opencode-config/opencode.jsonc')}",
     f"FACTORY_RUNTIME_DIR={shlex.quote(runtime_dir)}",
     f"FACTORY_CACHE_DIR={shlex.quote(cache_dir)}",
     f"APPLET_ROOT={shlex.quote(app_dir)}",
@@ -248,9 +256,59 @@ fi
 ln -sfn "$GATEWAY_DEPS_DIR/node_modules" "$APP_DIR/node_modules"
 
 sync_ui_dist() {
-  local dist_url="${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
+  local target_sha
+  target_sha="$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")"
+  local fallback_url="${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
   local tmp_tar="/tmp/exofactory-dist.$$.tar.gz"
+  local resolved_line
+  resolved_line="$(python3 - "$REPO_URL" "$target_sha" "$fallback_url" <<'PY'
+import json, os, re, sys, urllib.request
+
+repo_url, target_sha, fallback_url = sys.argv[1:4]
+m = re.search(r'github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$', repo_url.strip())
+repo_slug = m.group(1) if m else "adamosophy/Excalidraw-rs"
+stamped_name = f"exofactory-dist-{target_sha}.tar.gz" if target_sha else ""
+chosen_url = ""
+expected_digest = ""
+
+headers = {"Accept": "application/vnd.github+json", "User-Agent": "ExoFactory"}
+gh_tok = os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or ""
+if gh_tok:
+    headers["Authorization"] = f"Bearer {gh_tok}"
+
+try:
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo_slug}/releases/tags/exofactory-dist", headers=headers)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        rel = json.loads(r.read().decode("utf-8"))
+    assets = rel.get("assets") or []
+    match = next((a for a in assets if stamped_name and a.get("name") == stamped_name), None)
+    if not match:
+        match = next((a for a in assets if a.get("name") == "exofactory-dist.tar.gz"), None)
+    if match:
+        chosen_url = str(match.get("browser_download_url") or "")
+        expected_digest = str(match.get("digest") or "")
+except Exception:
+    pass
+
+if not chosen_url:
+    chosen_url = fallback_url
+
+print(f"{chosen_url}\t{expected_digest}")
+PY
+)"
+  local dist_url expected_digest
+  dist_url="$(printf '%s' "$resolved_line" | cut -f1)"
+  expected_digest="$(printf '%s' "$resolved_line" | cut -f2)"
   if curl -fsSL --retry 2 --max-time 60 "$dist_url" -o "$tmp_tar"; then
+    if [ -n "$expected_digest" ]; then
+      local actual_digest
+      actual_digest="sha256:$(sha256sum "$tmp_tar" | awk '{print $1}')"
+      if [ "$actual_digest" != "$expected_digest" ]; then
+        rm -f "$tmp_tar"
+        echo "Warning: Web UI bundle checksum mismatch (got $actual_digest, expected $expected_digest); keeping existing dist." >&2
+        return 1
+      fi
+    fi
     rm -rf "$APP_DIR/dist.next" "$APP_DIR/dist.prev"
     mkdir -p "$APP_DIR/dist.next"
     if tar -xzf "$tmp_tar" -C "$APP_DIR/dist.next" && [ -f "$APP_DIR/dist.next/index.html" ]; then
@@ -259,7 +317,7 @@ sync_ui_dist() {
       fi
       mv "$APP_DIR/dist.next" "$APP_DIR/dist"
       rm -rf "$APP_DIR/dist.prev"
-      echo "Synced static Web UI bundle into $APP_DIR/dist"
+      echo "Synced verified Web UI bundle into $APP_DIR/dist"
     else
       rm -rf "$APP_DIR/dist.next"
       echo "Warning: Downloaded Web UI archive did not contain index.html; keeping existing dist." >&2
@@ -270,7 +328,7 @@ sync_ui_dist() {
     echo "Warning: Web UI bundle not yet available at $dist_url (will sync on next deploy)." >&2
   fi
 }
-sync_ui_dist
+sync_ui_dist || true
 
 echo "[5/7] Hydrating ExoFactory binaries, repos & models in --low-ram sequential mode..."
 set -a
@@ -428,9 +486,55 @@ if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ] || ! grep -qE '"expre
 fi
 ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
 
-DIST_URL="\${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
+FALLBACK_DIST_URL="\${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
+REPO_URL_VAL="\${EXCALIDRAW_RS_REPO_URL:-$REPO_URL}"
+RESOLVED_LINE=\$(python3 - "\$REPO_URL_VAL" "\$NEW_SHA" "\$FALLBACK_DIST_URL" <<'PY'
+import json, os, re, sys, urllib.request
+
+repo_url, target_sha, fallback_url = sys.argv[1:4]
+m = re.search(r'github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$', repo_url.strip())
+repo_slug = m.group(1) if m else "adamosophy/Excalidraw-rs"
+stamped_name = f"exofactory-dist-{target_sha}.tar.gz" if target_sha else ""
+chosen_url = ""
+expected_digest = ""
+
+headers = {"Accept": "application/vnd.github+json", "User-Agent": "ExoFactory"}
+gh_tok = os.environ.get("GITHUB_PAT") or os.environ.get("GITHUB_TOKEN") or ""
+if gh_tok:
+    headers["Authorization"] = f"Bearer {gh_tok}"
+
+try:
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo_slug}/releases/tags/exofactory-dist", headers=headers)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        rel = json.loads(r.read().decode("utf-8"))
+    assets = rel.get("assets") or []
+    match = next((a for a in assets if stamped_name and a.get("name") == stamped_name), None)
+    if not match:
+        match = next((a for a in assets if a.get("name") == "exofactory-dist.tar.gz"), None)
+    if match:
+        chosen_url = str(match.get("browser_download_url") or "")
+        expected_digest = str(match.get("digest") or "")
+except Exception:
+    pass
+
+if not chosen_url:
+    chosen_url = fallback_url
+
+print(f"{chosen_url}\t{expected_digest}")
+PY
+)
+DIST_URL="\$(printf '%s' "\$RESOLVED_LINE" | cut -f1)"
+EXPECTED_DIGEST="\$(printf '%s' "\$RESOLVED_LINE" | cut -f2)"
 TMP_TAR="/tmp/exofactory-dist.\$\$.tar.gz"
 if curl -fsSL --retry 2 --max-time 60 "\$DIST_URL" -o "\$TMP_TAR"; then
+  if [ -n "\$EXPECTED_DIGEST" ]; then
+    ACTUAL_DIGEST="sha256:\$(sha256sum "\$TMP_TAR" | awk '{print \$1}')"
+    if [ "\$ACTUAL_DIGEST" != "\$EXPECTED_DIGEST" ]; then
+      rm -f "\$TMP_TAR"
+      echo "ERROR: Web UI bundle checksum mismatch for \$DIST_URL (got \$ACTUAL_DIGEST, expected \$EXPECTED_DIGEST)" >&2
+      exit 1
+    fi
+  fi
   rm -rf "\$APP_DIR/dist.next" "\$APP_DIR/dist.prev"
   mkdir -p "\$APP_DIR/dist.next"
   if tar -xzf "\$TMP_TAR" -C "\$APP_DIR/dist.next" && [ -f "\$APP_DIR/dist.next/index.html" ]; then
