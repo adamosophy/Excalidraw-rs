@@ -2174,15 +2174,19 @@ export function MemoryExplorer({
                   </div>
                 </div>
 
-                {/* Unified 4-Tab Telemetry Section */}
+                {/* Unified 4-Tab / 4-Panel Telemetry Section */}
                 <ActivityMetricsTabs
                   effectiveActivity={effectiveActivity}
                   graph={graph}
                   memoryStats={memoryStats}
                   decision={decision}
                   totalCrates={totalCrates}
-                  helpOpen={isHelpOpen('panel-activity-metrics')}
-                  onToggleHelp={() => togglePanelHelp('panel-activity-metrics')}
+                  gridMode={isPanelCollapsed('panel-activity-grid-mode')}
+                  onToggleGridMode={() => togglePanelCollapsed('panel-activity-grid-mode')}
+                  isPanelCollapsed={isPanelCollapsed}
+                  isHelpOpen={isHelpOpen}
+                  togglePanelCollapsed={togglePanelCollapsed}
+                  togglePanelHelp={togglePanelHelp}
                   getServerDisplayName={getServerDisplayName}
                 />
               </div>

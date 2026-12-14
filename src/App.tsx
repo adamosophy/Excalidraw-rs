@@ -2262,10 +2262,15 @@ export default function App() {
 
               {logTail.length > 0 && (
                 <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-3 space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-400">Recent Service Log Tail</div>
-                  <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
-                    {logTail.join('\n')}
-                  </pre>
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+                    <span>Recent Service Log Tail</span>
+                    <span className="font-mono text-slate-500">latest at bottom</span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto flex flex-col-reverse">
+                    <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap leading-relaxed">
+                      {logTail.join('\n')}
+                    </pre>
+                  </div>
                 </div>
               )}
             </div>

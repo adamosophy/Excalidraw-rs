@@ -1662,10 +1662,10 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
     archonWebProc && archonWebProc.exitCode === null ? (archonWebProc.pid ?? null) : null;
   let systemdState = IS_SYSTEMD_MANAGED ? 'unknown' : archonWebProc ? 'supervised-child' : 'unstarted';
   let memoryBytes: number | null = null;
-  let logTail = readLogTail(ARCHON_WEB_LOG, 25);
+  let logTail = readLogTail(ARCHON_WEB_LOG, 60);
   const installTail = readLogTail(ARCHON_INSTALL_LOG, 15);
   if (installTail.length > 0 && (!hasPinoPretty || !ready)) {
-    logTail = [...installTail.map((l) => `[install] ${l}`), ...logTail].slice(-40);
+    logTail = [...installTail.map((l) => `[install] ${l}`), ...logTail].slice(-65);
   }
 
   if (IS_SYSTEMD_MANAGED) {
@@ -1697,7 +1697,7 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
     try {
       const { stdout: jOut } = await execFileAsync(
         'journalctl',
-        ['-u', 'exofactory-archon.service', '-n', '25', '--no-pager', '--output=short-iso'],
+        ['-u', 'exofactory-archon.service', '-n', '60', '--no-pager', '--output=short-iso'],
         { timeout: 5000 },
       );
       const jLines = jOut.split('\n').filter(Boolean);
@@ -1721,9 +1721,19 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
     stage = 'missing-dependencies';
     error = 'Archon package dependencies (pino-pretty) did not finish installing.';
   } else if (!ready) {
-    const failedLine = [...logTail]
-      .reverse()
-      .find((l) => /error|cannot find|failed|oom|killed|enoent/i.test(l));
+    const isBenignEnvNotice = (l: string) =>
+      /Failed to load \.env from .*\/archon\/.*\.env/i.test(l) ||
+      /Hint:\s+Copy\s+\.env\.example\s+to\s+\.env/i.test(l) ||
+      /\[dotenv@[^\]]+\]\s+injecting env \(0\)/i.test(l);
+    const isGenericSystemdExit = (l: string) =>
+      /exofactory-archon\.service:\s*(?:Failed with result|Main process exited)/i.test(l);
+    const isErrorLine = (l: string) =>
+      /"level":(?:50|60)\b|fatal|unhandled|exception|cannot find|eaddrinuse|eacces|oom|killed|err_[a-z_]+|\berror\b|\bfailed\b|\benoent\b/i.test(
+        l,
+      );
+    const nonBenignTail = [...logTail].reverse().filter((l) => !isBenignEnvNotice(l));
+    const appFailureLine = nonBenignTail.find((l) => !isGenericSystemdExit(l) && isErrorLine(l));
+    const failedLine = appFailureLine || nonBenignTail.find((l) => isErrorLine(l));
     if (systemdState.startsWith('failed') || systemdState.includes('auto-restart')) {
       stage = 'service-restarting';
       error = failedLine || `System service state: ${systemdState}`;
