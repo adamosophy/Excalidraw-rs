@@ -3,11 +3,11 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { truncateToolOutput } from '@archon/provider-contract';
 import {
   PROVIDER_PLUGIN_PROTOCOL,
   providerPluginDescriptorSchema,
   serveProvider,
-  truncateToolOutput,
   type ProviderLogSink,
 } from '@archon/provider-contract/plugin';
 
