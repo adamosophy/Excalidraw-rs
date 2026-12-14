@@ -1592,9 +1592,6 @@ function withArchonIsolatedEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     'GITHUB_APP_WEBHOOK_SECRET',
     'GITHUB_APP_SLUG',
     'GITHUB_APP_INSTALLATION_ID',
-    'GITHUB_PAT',
-    'GH_TOKEN',
-    'GITHUB_TOKEN',
   ]) {
     delete clean[key];
   }
@@ -5947,6 +5944,11 @@ async function startServer() {
 
     app.post('/api/gateway/update', (_req, res) => {
       if (IS_SYSTEMD_MANAGED && fs.existsSync('/etc/systemd/system/exofactory-update.service')) {
+        try {
+          fs.writeFileSync('/run/exofactory-update.pending', `${Date.now()}\n`);
+        } catch {
+          // ignore marker write failure
+        }
         const child = spawn('systemctl', ['start', '--no-block', 'exofactory-update.service'], {
           stdio: 'ignore',
           detached: true,
@@ -6031,6 +6033,11 @@ async function startServer() {
           return;
         }
         if (IS_SYSTEMD_MANAGED && fs.existsSync('/etc/systemd/system/exofactory-update.service')) {
+          try {
+            fs.writeFileSync('/run/exofactory-update.pending', `${Date.now()}\n`);
+          } catch {
+            // ignore marker write failure
+          }
           void recordAutoSessionEvent(undefined, {
             actionType: 'git_push',
             title: 'GitHub push webhook triggered ExoFactory deploy',

@@ -403,7 +403,7 @@ After=network-online.target exofactory-ladybug.service
 [Service]
 Type=simple
 EnvironmentFile=$ENV_FILE
-UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_APP_WEBHOOK_SECRET GITHUB_APP_SLUG GITHUB_APP_INSTALLATION_ID GITHUB_PAT GH_TOKEN GITHUB_TOKEN
+UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_APP_WEBHOOK_SECRET GITHUB_APP_SLUG GITHUB_APP_INSTALLATION_ID
 Environment=PORT=$ARCHON_PORT
 Environment=ARCHON_HOME=$RUNTIME_DIR/archon-home
 WorkingDirectory=$RUNTIME_DIR/Excalidraw-rs
@@ -459,40 +459,45 @@ APP_DIR="$APP_DIR"
 RUNTIME_DIR="$RUNTIME_DIR"
 BASE_DIR="$BASE_DIR"
 
-PREV_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
-git -C "\$APP_DIR" config core.fileMode false
-git -C "\$APP_DIR" fetch --depth 25 origin main
-git -C "\$APP_DIR" reset --hard origin/main
-NEW_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
+UPDATE_PASS=0
+while :; do
+  UPDATE_PASS=\$((UPDATE_PASS + 1))
+  rm -f /run/exofactory-update.pending
 
-if [ -d "\$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
-  git -C "\$RUNTIME_DIR/Excalidraw-rs" config core.fileMode false >/dev/null 2>&1 || true
-  git -C "\$RUNTIME_DIR/Excalidraw-rs" fetch --depth 25 origin main >/dev/null 2>&1 || true
-  git -C "\$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
-  git -C "\$RUNTIME_DIR/Excalidraw-rs" reset --hard origin/main >/dev/null 2>&1 || true
-fi
+  PREV_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
+  git -C "\$APP_DIR" config core.fileMode false
+  git -C "\$APP_DIR" fetch --depth 25 origin main
+  git -C "\$APP_DIR" reset --hard origin/main
+  NEW_SHA=\$(git -C "\$APP_DIR" rev-parse HEAD 2>/dev/null || echo "")
 
-mkdir -p "\$RUNTIME_DIR/bin" "\$RUNTIME_DIR/opencode-config"
-cp -f "\$APP_DIR/scripts/factory/ladybug_memory_mcp.py" "\$RUNTIME_DIR/bin/"
-cp -f "\$APP_DIR/scripts/factory/session_dbos.py" "\$RUNTIME_DIR/bin/"
-cp -f "\$APP_DIR/scripts/factory/decision_mcp.py" "\$RUNTIME_DIR/bin/"
-cp -f "\$APP_DIR/scripts/factory/sync_ladybug_memory.py" "\$RUNTIME_DIR/bin/"
-cp -f "\$APP_DIR/scripts/factory/record_tool_inventory.py" "\$RUNTIME_DIR/bin/"
-cp -f "\$APP_DIR/scripts/factory/archon-config.yaml" "\$RUNTIME_DIR/archon-home/config.yaml" 2>/dev/null || true
-ARCHON_CUR_FOR_PLUGIN=\$(readlink -f "\$BASE_DIR/cache/archon/current" 2>/dev/null || true)
-if [ -n "\$ARCHON_CUR_FOR_PLUGIN" ] && [ -f "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" ] && [ -x /usr/local/bin/bun ]; then
-  /usr/local/bin/bun --no-env-file "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" "\$RUNTIME_DIR/archon-home/plugins" "\$ARCHON_CUR_FOR_PLUGIN" >>"\$BASE_DIR/cache/archon-install.log" 2>&1 || true
-fi
+  if [ -d "\$RUNTIME_DIR/Excalidraw-rs/.git" ]; then
+    git -C "\$RUNTIME_DIR/Excalidraw-rs" config core.fileMode false >/dev/null 2>&1 || true
+    git -C "\$RUNTIME_DIR/Excalidraw-rs" fetch --depth 25 origin main >/dev/null 2>&1 || true
+    git -C "\$RUNTIME_DIR/Excalidraw-rs" checkout -- . >/dev/null 2>&1 || true
+    git -C "\$RUNTIME_DIR/Excalidraw-rs" reset --hard origin/main >/dev/null 2>&1 || true
+  fi
 
-if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ] || ! grep -qE '"express":\s*"\^?5\.' "\$BASE_DIR/gateway-deps/package.json" 2>/dev/null; then
-  printf '{"name":"exofactory-gateway-deps","private":true}\n' > "\$BASE_DIR/gateway-deps/package.json"
-  (cd "\$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express@latest --production >/dev/null)
-fi
-ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
+  mkdir -p "\$RUNTIME_DIR/bin" "\$RUNTIME_DIR/opencode-config"
+  cp -f "\$APP_DIR/scripts/factory/ladybug_memory_mcp.py" "\$RUNTIME_DIR/bin/"
+  cp -f "\$APP_DIR/scripts/factory/session_dbos.py" "\$RUNTIME_DIR/bin/"
+  cp -f "\$APP_DIR/scripts/factory/decision_mcp.py" "\$RUNTIME_DIR/bin/"
+  cp -f "\$APP_DIR/scripts/factory/sync_ladybug_memory.py" "\$RUNTIME_DIR/bin/"
+  cp -f "\$APP_DIR/scripts/factory/record_tool_inventory.py" "\$RUNTIME_DIR/bin/"
+  cp -f "\$APP_DIR/scripts/factory/archon-config.yaml" "\$RUNTIME_DIR/archon-home/config.yaml" 2>/dev/null || true
+  ARCHON_CUR_FOR_PLUGIN=\$(readlink -f "\$BASE_DIR/cache/archon/current" 2>/dev/null || true)
+  if [ -n "\$ARCHON_CUR_FOR_PLUGIN" ] && [ -f "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" ] && [ -x /usr/local/bin/bun ]; then
+    /usr/local/bin/bun --no-env-file "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" "\$RUNTIME_DIR/archon-home/plugins" "\$ARCHON_CUR_FOR_PLUGIN" >>"\$BASE_DIR/cache/archon-install.log" 2>&1 || true
+  fi
 
-FALLBACK_DIST_URL="\${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
-REPO_URL_VAL="\${EXCALIDRAW_RS_REPO_URL:-$REPO_URL}"
-RESOLVED_LINE=\$(python3 - "\$REPO_URL_VAL" "\$NEW_SHA" "\$FALLBACK_DIST_URL" <<'PY'
+  if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ] || ! grep -qE '"express":\s*"\^?5\.' "\$BASE_DIR/gateway-deps/package.json" 2>/dev/null; then
+    printf '{"name":"exofactory-gateway-deps","private":true}\n' > "\$BASE_DIR/gateway-deps/package.json"
+    (cd "\$BASE_DIR/gateway-deps" && /usr/local/bin/bun add express@latest --production >/dev/null)
+  fi
+  ln -sfn "\$BASE_DIR/gateway-deps/node_modules" "\$APP_DIR/node_modules"
+
+  FALLBACK_DIST_URL="\${EXOFACTORY_DIST_URL:-$UI_DIST_URL}"
+  REPO_URL_VAL="\${EXCALIDRAW_RS_REPO_URL:-$REPO_URL}"
+  RESOLVED_LINE=\$(python3 - "\$REPO_URL_VAL" "\$NEW_SHA" "\$FALLBACK_DIST_URL" <<'PY'
 import json, os, re, sys, urllib.request
 
 repo_url, target_sha, fallback_url = sys.argv[1:4]
@@ -527,43 +532,48 @@ if not chosen_url:
 print(f"{chosen_url}\t{expected_digest}")
 PY
 )
-DIST_URL="\$(printf '%s' "\$RESOLVED_LINE" | cut -f1)"
-EXPECTED_DIGEST="\$(printf '%s' "\$RESOLVED_LINE" | cut -f2)"
-TMP_TAR="/tmp/exofactory-dist.\$\$.tar.gz"
-if curl -fsSL --retry 2 --max-time 60 "\$DIST_URL" -o "\$TMP_TAR"; then
-  if [ -n "\$EXPECTED_DIGEST" ]; then
-    ACTUAL_DIGEST="sha256:\$(sha256sum "\$TMP_TAR" | awk '{print \$1}')"
-    if [ "\$ACTUAL_DIGEST" != "\$EXPECTED_DIGEST" ]; then
-      rm -f "\$TMP_TAR"
-      echo "ERROR: Web UI bundle checksum mismatch for \$DIST_URL (got \$ACTUAL_DIGEST, expected \$EXPECTED_DIGEST)" >&2
-      exit 1
+  DIST_URL="\$(printf '%s' "\$RESOLVED_LINE" | cut -f1)"
+  EXPECTED_DIGEST="\$(printf '%s' "\$RESOLVED_LINE" | cut -f2)"
+  TMP_TAR="/tmp/exofactory-dist.\$\$.tar.gz"
+  if curl -fsSL --retry 2 --max-time 60 "\$DIST_URL" -o "\$TMP_TAR"; then
+    if [ -n "\$EXPECTED_DIGEST" ]; then
+      ACTUAL_DIGEST="sha256:\$(sha256sum "\$TMP_TAR" | awk '{print \$1}')"
+      if [ "\$ACTUAL_DIGEST" != "\$EXPECTED_DIGEST" ]; then
+        rm -f "\$TMP_TAR"
+        echo "ERROR: Web UI bundle checksum mismatch for \$DIST_URL (got \$ACTUAL_DIGEST, expected \$EXPECTED_DIGEST)" >&2
+        exit 1
+      fi
+    fi
+    rm -rf "\$APP_DIR/dist.next" "\$APP_DIR/dist.prev"
+    mkdir -p "\$APP_DIR/dist.next"
+    if tar -xzf "\$TMP_TAR" -C "\$APP_DIR/dist.next" && [ -f "\$APP_DIR/dist.next/index.html" ]; then
+      if [ -d "\$APP_DIR/dist" ]; then
+        mv "\$APP_DIR/dist" "\$APP_DIR/dist.prev"
+      fi
+      mv "\$APP_DIR/dist.next" "\$APP_DIR/dist"
+      rm -rf "\$APP_DIR/dist.prev"
+    else
+      rm -rf "\$APP_DIR/dist.next"
     fi
   fi
-  rm -rf "\$APP_DIR/dist.next" "\$APP_DIR/dist.prev"
-  mkdir -p "\$APP_DIR/dist.next"
-  if tar -xzf "\$TMP_TAR" -C "\$APP_DIR/dist.next" && [ -f "\$APP_DIR/dist.next/index.html" ]; then
-    if [ -d "\$APP_DIR/dist" ]; then
-      mv "\$APP_DIR/dist" "\$APP_DIR/dist.prev"
-    fi
-    mv "\$APP_DIR/dist.next" "\$APP_DIR/dist"
-    rm -rf "\$APP_DIR/dist.prev"
-  else
-    rm -rf "\$APP_DIR/dist.next"
-  fi
-fi
-rm -f "\$TMP_TAR"
+  rm -f "\$TMP_TAR"
 
-if [ -n "\$PREV_SHA" ] && [ "\$PREV_SHA" != "\$NEW_SHA" ] && git -C "\$APP_DIR" diff --name-only "\$PREV_SHA" "\$NEW_SHA" -- scripts/factory/ .env.example | grep -q .; then
-  bash "\$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
-  systemctl restart \
-    exofactory-cbm.service \
-    exofactory-ladybug.service \
-    exofactory-decision.service \
-    exofactory-archon.service \
-    exofactory-gateway.service
-else
-  systemctl restart exofactory-gateway.service
-fi
+  if [ -n "\$PREV_SHA" ] && [ "\$PREV_SHA" != "\$NEW_SHA" ] && git -C "\$APP_DIR" diff --name-only "\$PREV_SHA" "\$NEW_SHA" -- scripts/factory/ .env.example | grep -q .; then
+    bash "\$APP_DIR/scripts/factory/rehydrate.sh" --low-ram
+    systemctl restart \
+      exofactory-cbm.service \
+      exofactory-ladybug.service \
+      exofactory-decision.service \
+      exofactory-archon.service \
+      exofactory-gateway.service
+  else
+    systemctl restart exofactory-gateway.service
+  fi
+
+  if [ ! -f /run/exofactory-update.pending ] || [ "\$UPDATE_PASS" -ge 3 ]; then
+    break
+  fi
+done
 UPDATER
 chmod 0750 /usr/local/sbin/exofactory-update.sh
 

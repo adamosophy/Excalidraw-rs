@@ -358,6 +358,9 @@ export default function App() {
   const [modelFilter, setModelFilter] = useState('');
   const [savingTier, setSavingTier] = useState(false);
   const [selectedDocPath, setSelectedDocPath] = useState<string>(readInitialDocPath);
+  const [specsReaderOpen, setSpecsReaderOpen] = useState<boolean>(() =>
+    readInitialFlag('mc.specs.readerOpen', true),
+  );
   const heatmapContainerRef = useRef<HTMLDivElement | null>(null);
   const [heatmapWidth, setHeatmapWidth] = useState<number>(0);
   const [explorerOpen, setExplorerOpen] = useState(false);
@@ -657,6 +660,14 @@ export default function App() {
     }
   }, [selectedDocPath]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('mc.specs.readerOpen', specsReaderOpen ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [specsReaderOpen]);
+
   const openMemoryExplorer = (tab: ExplorerTab) => {
     setExplorerTab(tab);
     setExplorerOpen(true);
@@ -664,6 +675,7 @@ export default function App() {
 
   const openDocumentInReader = (docPath: string) => {
     setSelectedDocPath(docPath);
+    setSpecsReaderOpen(true);
     setActiveTab('documents');
     setAppSurface('factory');
   };
@@ -3980,7 +3992,9 @@ export default function App() {
                   <SpecsEditorPane
                     documents={state.documents}
                     selectedDocPath={selectedDocPath}
+                    readerOpen={specsReaderOpen}
                     onSelectDoc={(nextPath) => setSelectedDocPath(nextPath)}
+                    onReaderOpenChange={setSpecsReaderOpen}
                     onDocSynced={() => void loadState(true)}
                     userIdentityKey={userIdentityKey}
                     sessionToken={githubSessionToken}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -7,8 +7,12 @@ import {
   FileCode,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   RotateCcw,
   Save,
+  Search,
+  X,
 } from 'lucide-react';
 import { useUserHeaderState } from '../hooks/useUserHeaderState';
 import type { RepoDocItem } from '../types';
@@ -26,7 +30,9 @@ const SPLITTER_WIDTH_PX = 12;
 interface SpecsEditorPaneProps {
   documents: RepoDocItem[];
   selectedDocPath: string;
+  readerOpen: boolean;
   onSelectDoc: (docPath: string) => void;
+  onReaderOpenChange: (open: boolean) => void;
   onDocSynced?: () => void;
   userIdentityKey?: string | null;
   sessionToken?: string | null;
@@ -35,12 +41,15 @@ interface SpecsEditorPaneProps {
 export function SpecsEditorPane({
   documents,
   selectedDocPath,
+  readerOpen,
   onSelectDoc,
+  onReaderOpenChange,
   onDocSynced,
   userIdentityKey = null,
   sessionToken = null,
 }: SpecsEditorPaneProps) {
   const [mode, setMode] = useState<DocViewMode>('rendered');
+  const [docSearch, setDocSearch] = useState('');
   const { isCollapsed, toggleCollapsed, isHelpOpen, toggleHelp } = useUserHeaderState({
     userIdentityKey,
     sessionToken,
@@ -70,10 +79,22 @@ export function SpecsEditorPane({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pendingDocSwitch, setPendingDocSwitch] = useState<string | null>(null);
+  const [pendingCloseReader, setPendingCloseReader] = useState(false);
 
   const toggleListCollapsed = () => {
     toggleCollapsed('panel-specs-list', false);
   };
+
+  const filteredDocs = useMemo(() => {
+    const q = docSearch.trim().toLowerCase();
+    if (!q) return documents;
+    return documents.filter(
+      (doc) =>
+        doc.title.toLowerCase().includes(q) ||
+        doc.path.toLowerCase().includes(q) ||
+        doc.kind.toLowerCase().includes(q),
+    );
+  }, [documents, docSearch]);
 
   useLayoutEffect(() => {
     const el = splitContainerRef.current;
@@ -166,16 +187,39 @@ export function SpecsEditorPane({
     };
   }, [selectedDocPath]);
 
-  const requestSelectDoc = (nextPath: string) => {
-    if (nextPath === selectedDocPath) return;
+  const requestCloseReader = () => {
+    if (!readerOpen) return;
     if (isDirty) {
+      setPendingDocSwitch(null);
+      setPendingCloseReader(true);
+      return;
+    }
+    setPendingDocSwitch(null);
+    setPendingCloseReader(false);
+    onReaderOpenChange(false);
+  };
+
+  const requestSelectDoc = (nextPath: string) => {
+    if (nextPath === selectedDocPath) {
+      if (readerOpen) {
+        requestCloseReader();
+      } else {
+        setPendingCloseReader(false);
+        onReaderOpenChange(true);
+      }
+      return;
+    }
+    if (readerOpen && isDirty) {
+      setPendingCloseReader(false);
       setPendingDocSwitch(nextPath);
       return;
     }
+    setPendingCloseReader(false);
     onSelectDoc(nextPath);
+    onReaderOpenChange(true);
   };
 
-  const handleSave = async (afterSaveSwitchTo?: string | null) => {
+  const handleSave = async (afterSaveAction?: { switchTo?: string; closeReader?: boolean }) => {
     if (!selectedDocPath) return;
     setSaving(true);
     setSaveError(null);
@@ -202,9 +246,13 @@ export function SpecsEditorPane({
         : 'Saved to workspace; Architecture & Policy Memory watcher will sync shortly';
       setSaveNotice(syncLabel);
       onDocSynced?.();
-      if (afterSaveSwitchTo) {
+      if (afterSaveAction?.switchTo) {
         setPendingDocSwitch(null);
-        onSelectDoc(afterSaveSwitchTo);
+        onSelectDoc(afterSaveAction.switchTo);
+        onReaderOpenChange(true);
+      } else if (afterSaveAction?.closeReader) {
+        setPendingCloseReader(false);
+        onReaderOpenChange(false);
       }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Save failed');
@@ -213,7 +261,10 @@ export function SpecsEditorPane({
     }
   };
 
+  const showReader = readerOpen && Boolean(selectedDocPath);
+  const showList = !listCollapsed || !showReader;
   const isSideBySide = containerWidth >= SIDE_BY_SIDE_MIN_CONTAINER_PX;
+  const splitActive = showList && showReader;
   const maxRenderListPx = Math.max(
     MIN_LIST_WIDTH_PX,
     containerWidth - MIN_EDITOR_WIDTH_PX - SPLITTER_WIDTH_PX,
@@ -223,14 +274,18 @@ export function SpecsEditorPane({
   return (
     <div
       ref={splitContainerRef}
-      className={`flex-1 min-h-0 h-full flex ${isSideBySide ? 'flex-row gap-0' : 'flex-col gap-3'}`}
+      className={`flex-1 min-h-0 h-full flex ${isSideBySide && splitActive ? 'flex-row gap-0' : 'flex-col gap-3'}`}
     >
       {/* Document List */}
-      {!listCollapsed && (
+      {showList && (
         <div
-          style={isSideBySide ? { width: `${renderedListWidthPx}px` } : undefined}
+          style={isSideBySide && splitActive ? { width: `${renderedListWidthPx}px` } : undefined}
           className={`${
-            isSideBySide ? 'shrink-0 h-full' : 'w-full max-h-64'
+            splitActive
+              ? isSideBySide
+                ? 'shrink-0 h-full'
+                : 'w-full max-h-64'
+              : 'flex-1 w-full min-h-0 h-full'
           } flex flex-col min-h-0`}
         >
           <CollapsibleSectionCard
@@ -238,29 +293,75 @@ export function SpecsEditorPane({
             title="Specs, ADRs & Session Log"
             titleClassName="text-sm font-semibold text-[#e5e9f0]"
             icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
-            explanation="Browse every ADR, technical guide, specification, and historical session log in the repository. Click any entry to inspect Rendered Markdown, Raw source, or edit and sync directly to Architecture & Policy Memory."
+            explanation="Browse every ADR, technical guide, specification, and historical session log in the repository. Click any row to open it in the reader beside this list, and click that row again to close the reader."
             collapsed={false}
             helpOpen={isHelpOpen('panel-specs-list')}
-            onToggleCollapse={toggleListCollapsed}
+            onToggleCollapse={() => {
+              if (showReader) toggleListCollapsed();
+            }}
             onToggleHelp={() => toggleHelp('panel-specs-list')}
             className="h-full min-h-0"
             fillHeight
             rightMeta={
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                {documents.length}
-              </span>
+              <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {docSearch.trim() ? `${filteredDocs.length} / ${documents.length}` : documents.length}
+                </span>
+                {!showReader && selectedDocPath && (
+                  <button
+                    type="button"
+                    onClick={() => onReaderOpenChange(true)}
+                    title="Open document reader"
+                    aria-label="Open document reader"
+                    className="p-1.5 rounded-md border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors cursor-pointer"
+                  >
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             }
           >
+            <div className="px-3 py-2.5 border-b border-slate-800/80 bg-slate-950/35 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={docSearch}
+                  onChange={(e) => setDocSearch(e.target.value)}
+                  placeholder="Filter specs, ADRs, or session log..."
+                  aria-label="Filter Specs, ADRs & Session Log"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                />
+                {docSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setDocSearch('')}
+                    title="Clear search filter"
+                    aria-label="Clear search filter"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div className="divide-y divide-slate-800/80 flex-1 overflow-y-auto">
-              {documents.map((doc) => {
-                const active = doc.path === selectedDocPath;
+              {filteredDocs.map((doc) => {
+                const isSelected = doc.path === selectedDocPath;
+                const active = showReader && isSelected;
                 return (
                   <button
                     key={doc.path}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => requestSelectDoc(doc.path)}
-                    className={`w-full px-4 py-2.5 text-left transition-colors ${
-                      active ? 'bg-slate-800 text-[#e5e9f0]' : 'hover:bg-slate-800/40 text-slate-300'
+                    className={`w-full px-4 py-2.5 text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-800 text-[#e5e9f0] border-l-2 border-l-blue-400'
+                        : isSelected
+                          ? 'bg-slate-900/60 hover:bg-slate-800/50 text-slate-200'
+                          : 'hover:bg-slate-800/40 text-slate-300'
                     }`}
                   >
                     <div className="text-xs font-medium truncate">{doc.title}</div>
@@ -270,13 +371,18 @@ export function SpecsEditorPane({
                   </button>
                 );
               })}
+              {filteredDocs.length === 0 && (
+                <p className="px-4 py-4 text-xs text-slate-400">
+                  No documents match "{docSearch.trim()}".
+                </p>
+              )}
             </div>
           </CollapsibleSectionCard>
         </div>
       )}
 
       {/* Side-by-Side Fixed List Width Drag Splitter */}
-      {!listCollapsed && isSideBySide && (
+      {splitActive && isSideBySide && (
         <div
           role="separator"
           tabIndex={0}
@@ -319,6 +425,7 @@ export function SpecsEditorPane({
       )}
 
       {/* Document Reader / In-Place Editor */}
+      {showReader && (
       <CollapsibleSectionCard
         id="panel-specs-reader"
         title={selectedDocPath || 'Document Reader'}
@@ -338,28 +445,39 @@ export function SpecsEditorPane({
         className="flex-1 min-w-0 min-h-0"
         fillHeight
         leftControls={
-          <button
-            type="button"
-            onClick={toggleListCollapsed}
-            title={
-              listCollapsed
-                ? 'Expand Specs, ADRs & Session Log'
-                : 'Collapse Specs, ADRs & Session Log'
-            }
-            aria-label={
-              listCollapsed
-                ? 'Expand Specs, ADRs & Session Log'
-                : 'Collapse Specs, ADRs & Session Log'
-            }
-            aria-expanded={!listCollapsed}
-            className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0"
-          >
-            {listCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
-            ) : (
-              <PanelLeftClose className="w-4 h-4" />
-            )}
-          </button>
+          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={toggleListCollapsed}
+              title={
+                listCollapsed
+                  ? 'Show Specs, ADRs & Session Log list'
+                  : 'Hide Specs, ADRs & Session Log list'
+              }
+              aria-label={
+                listCollapsed
+                  ? 'Show Specs, ADRs & Session Log list'
+                  : 'Hide Specs, ADRs & Session Log list'
+              }
+              aria-expanded={!listCollapsed}
+              className="p-1.5 rounded-md border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
+            >
+              {listCollapsed ? (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={requestCloseReader}
+              title="Close document reader"
+              aria-label="Close document reader"
+              className="p-1.5 rounded-md border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0 cursor-pointer"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+            </button>
+          </div>
         }
         rightMeta={
           <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -420,31 +538,46 @@ export function SpecsEditorPane({
           </div>
         }
       >
-        {pendingDocSwitch && (
+        {(pendingDocSwitch || pendingCloseReader) && (
           <div className="px-4 py-2.5 border-b border-amber-500/40 bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
             <span>You have unsaved edits in {selectedDocPath}.</span>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => void handleSave(pendingDocSwitch)}
+                onClick={() =>
+                  void handleSave(
+                    pendingDocSwitch
+                      ? { switchTo: pendingDocSwitch }
+                      : { closeReader: true },
+                  )
+                }
                 className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-slate-100 font-medium"
               >
-                Save & Switch
+                {pendingDocSwitch ? 'Save & Switch' : 'Save & Close'}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  const target = pendingDocSwitch;
-                  setPendingDocSwitch(null);
-                  onSelectDoc(target);
+                  if (pendingDocSwitch) {
+                    const target = pendingDocSwitch;
+                    setPendingDocSwitch(null);
+                    onSelectDoc(target);
+                    onReaderOpenChange(true);
+                  } else {
+                    setPendingCloseReader(false);
+                    onReaderOpenChange(false);
+                  }
                 }}
                 className="px-2.5 py-1 rounded border border-amber-400/50 hover:bg-amber-900/40"
               >
-                Discard & Switch
+                {pendingDocSwitch ? 'Discard & Switch' : 'Discard & Close'}
               </button>
               <button
                 type="button"
-                onClick={() => setPendingDocSwitch(null)}
+                onClick={() => {
+                  setPendingDocSwitch(null);
+                  setPendingCloseReader(false);
+                }}
                 className="px-2 py-1 text-slate-300 hover:text-[#e5e9f0]"
               >
                 Stay
@@ -505,6 +638,7 @@ export function SpecsEditorPane({
           )}
         </div>
       </CollapsibleSectionCard>
+      )}
     </div>
   );
 }

@@ -605,7 +605,7 @@ wait "$PID_JQ" "$PID_GH" "$PID_UV" "$PID_CBM" || true
 UV_BIN=$(command -v uv || echo "$CACHE_DIR/bin/uv")
 
 if command -v gh >/dev/null 2>&1 && [ -n "${GITHUB_PAT:-}" ]; then
-  if ! gh auth status >/dev/null 2>&1; then
+  if ! env -u GH_TOKEN -u GITHUB_TOKEN gh auth status >/dev/null 2>&1; then
     env -u GH_TOKEN -u GITHUB_TOKEN gh auth login --with-token < <(printf "%s" "$GITHUB_PAT") >/dev/null 2>&1 || true
   fi
   gh auth setup-git >/dev/null 2>&1 || true
@@ -991,7 +991,7 @@ fi
 
 ARCHON_UNIT="/etc/systemd/system/exofactory-archon.service"
 if [ "${FACTORY_SYSTEMD_MANAGED:-0}" = "1" ] && [ -f "$ARCHON_UNIT" ]; then
-  if grep -qE '^Memory(High|Max)=' "$ARCHON_UNIT" 2>/dev/null || ! grep -q 'UnsetEnvironment=.*GITHUB_APP_SLUG' "$ARCHON_UNIT" 2>/dev/null; then
+  if grep -qE '^Memory(High|Max)=' "$ARCHON_UNIT" 2>/dev/null || ! grep -q 'UnsetEnvironment=.*GITHUB_APP_SLUG' "$ARCHON_UNIT" 2>/dev/null || grep -q 'UnsetEnvironment=.*GITHUB_PAT' "$ARCHON_UNIT" 2>/dev/null; then
     ARCHON_UNIT_PORT="${ARCHON_WEB_PORT:-3090}"
     cat > "$ARCHON_UNIT" <<UNIT
 [Unit]
@@ -1001,7 +1001,7 @@ After=network-online.target exofactory-ladybug.service
 [Service]
 Type=simple
 EnvironmentFile=$ENV_FILE
-UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_APP_WEBHOOK_SECRET GITHUB_APP_SLUG GITHUB_APP_INSTALLATION_ID GITHUB_PAT GH_TOKEN GITHUB_TOKEN
+UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_APP_WEBHOOK_SECRET GITHUB_APP_SLUG GITHUB_APP_INSTALLATION_ID
 Environment=PORT=$ARCHON_UNIT_PORT
 Environment=ARCHON_HOME=$RUNTIME_DIR/archon-home
 WorkingDirectory=$RUNTIME_DIR/Excalidraw-rs
