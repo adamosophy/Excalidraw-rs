@@ -8281,6 +8281,7 @@ async function startServer() {
       writePendingCommitMessage('');
       recordLocalActivity(docOnly ? 'doc' : 'code', 1);
       cachedHeatmap = null;
+      cachedRepoGitStatus = null;
       ghCache.fetchedAt = 0;
       await Promise.all([
         readGitHubSnapshot(true),
@@ -8317,7 +8318,7 @@ async function startServer() {
     const repoSlug = `${GITHUB_OWNER}/${GITHUB_REPO}`;
     try {
       syncRepoFromApplet();
-      const repoStatus = await readRepoGitStatus();
+      const repoStatus = await readRepoGitStatus(true);
       if (repoStatus.aheadCount === 0 && repoStatus.uncommittedCount > 0) {
         res.status(400).json({
           ok: false,
