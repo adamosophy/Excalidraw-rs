@@ -14,14 +14,35 @@ fi
 if [ -z "${ARCHON_CUR}" ] || [ ! -d "${ARCHON_CUR}/packages/provider-contract" ]; then
   ARCHON_CUR="$(find "${CACHE_BASE}/archon" -maxdepth 4 -path "*/packages/provider-contract/package.json" 2>/dev/null | head -n 1 | xargs -r dirname | xargs -r dirname | xargs -r dirname || true)"
 fi
-if [ -z "${ARCHON_CUR}" ] || [ ! -d "${ARCHON_CUR}/node_modules" ]; then
-  echo "Archon checkout directory with node_modules not found" >&2
+if [ -z "${ARCHON_CUR}" ] || [ ! -d "${ARCHON_CUR}/packages/provider-contract" ]; then
+  echo "Archon checkout directory with packages/provider-contract not found" >&2
   exit 1
 fi
 
-if [ ! -L "${PLUGIN_DIR}/node_modules" ] || [ "$(readlink "${PLUGIN_DIR}/node_modules" 2>/dev/null || true)" != "${ARCHON_CUR}/node_modules" ]; then
-  ln -sfn "${ARCHON_CUR}/node_modules" "${PLUGIN_DIR}/node_modules"
+ZOD_DIR=""
+for cand in \
+  "${ARCHON_CUR}/packages/provider-contract/node_modules/zod" \
+  "${ARCHON_CUR}/node_modules/zod" \
+  "${ARCHON_CUR}/packages/core/node_modules/zod"; do
+  if [ -f "${cand}/package.json" ]; then
+    ZOD_DIR="${cand}"
+    break
+  fi
+done
+if [ -z "${ZOD_DIR}" ] && [ -d "${ARCHON_CUR}/node_modules/.bun" ]; then
+  ZOD_DIR="$(find "${ARCHON_CUR}/node_modules/.bun" -maxdepth 3 -path "*/zod@*/node_modules/zod/package.json" 2>/dev/null | head -n 1 | xargs -r dirname || true)"
 fi
+if [ -z "${ZOD_DIR}" ]; then
+  echo "zod package not found inside ${ARCHON_CUR}" >&2
+  exit 1
+fi
+
+if [ -L "${PLUGIN_DIR}/node_modules" ]; then
+  rm -f "${PLUGIN_DIR}/node_modules"
+fi
+mkdir -p "${PLUGIN_DIR}/node_modules/@archon"
+ln -sfn "${ZOD_DIR}" "${PLUGIN_DIR}/node_modules/zod"
+ln -sfn "${ARCHON_CUR}/packages/provider-contract" "${PLUGIN_DIR}/node_modules/@archon/provider-contract"
 
 BUN_BIN="/usr/local/bin/bun"
 if [ ! -x "${BUN_BIN}" ] && command -v bun >/dev/null 2>&1; then

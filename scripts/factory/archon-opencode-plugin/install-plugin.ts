@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 
 const pluginDirArg = process.argv[2] || '';
@@ -24,18 +25,54 @@ if (existsSync(join(archonDir, 'packages/providers/src/community/opencode'))) {
   process.exit(0);
 }
 
-const archonNodeModules = join(archonDir, 'node_modules');
-if (!existsSync(archonNodeModules)) {
-  console.error(`Archon node_modules missing at ${archonNodeModules}`);
+const providerContractDir = join(archonDir, 'packages/provider-contract');
+if (!existsSync(join(providerContractDir, 'package.json'))) {
+  console.error(`@archon/provider-contract missing at ${providerContractDir}`);
+  process.exit(1);
+}
+
+function resolveZodDir(): string | null {
+  try {
+    const req = createRequire(join(providerContractDir, 'package.json'));
+    const pkgPath = req.resolve('zod/package.json');
+    if (existsSync(pkgPath)) return dirname(pkgPath);
+  } catch {
+    // fall through to filesystem candidates
+  }
+  const directCandidates = [
+    join(providerContractDir, 'node_modules/zod'),
+    join(archonDir, 'node_modules/zod'),
+    join(archonDir, 'packages/core/node_modules/zod'),
+    join(archonDir, 'packages/providers/node_modules/zod'),
+  ];
+  for (const dir of directCandidates) {
+    if (existsSync(join(dir, 'package.json'))) return dir;
+  }
+  const bunStoreDir = join(archonDir, 'node_modules/.bun');
+  if (existsSync(bunStoreDir)) {
+    for (const entry of readdirSync(bunStoreDir)) {
+      if (!entry.startsWith('zod@')) continue;
+      const candidate = join(bunStoreDir, entry, 'node_modules/zod');
+      if (existsSync(join(candidate, 'package.json'))) return candidate;
+    }
+  }
+  return null;
+}
+
+const zodDir = resolveZodDir();
+if (!zodDir) {
+  console.error(`Could not locate zod package inside ${archonDir}`);
   process.exit(1);
 }
 
 mkdirSync(pluginsDir, { recursive: true });
 mkdirSync(receiptDir, { recursive: true });
 
-const linkTarget = join(pluginsDir, 'node_modules');
-rmSync(linkTarget, { recursive: true, force: true });
-symlinkSync(archonNodeModules, linkTarget, 'dir');
+const pluginsNodeModules = join(pluginsDir, 'node_modules');
+rmSync(pluginsNodeModules, { recursive: true, force: true });
+mkdirSync(join(pluginsNodeModules, '@archon'), { recursive: true });
+symlinkSync(zodDir, join(pluginsNodeModules, 'zod'), 'dir');
+symlinkSync(providerContractDir, join(pluginsNodeModules, '@archon/provider-contract'), 'dir');
 
 const execDest = join(pluginsDir, 'archon-provider-opencode');
 const entryDest = join(pluginsDir, 'opencode-provider.ts');

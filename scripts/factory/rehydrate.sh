@@ -778,7 +778,7 @@ PID_OC=$!
         git -C "$ARCHON_DIR" checkout "$TARGET_ARCHON_REV" >>"$ARCHON_INSTALL_LOG" 2>&1 || ARCHON_OK=0
       fi
     fi
-    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR" ] && { [ ! -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/better-auth/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/hono/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/zod/package.json" ]; }; then
+    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR" ] && { [ ! -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/better-auth/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/hono/package.json" ] || { [ ! -e "$ARCHON_DIR/node_modules/zod/package.json" ] && [ ! -e "$ARCHON_DIR/packages/provider-contract/node_modules/zod/package.json" ]; }; }; then
       printf "[%s] Installing Archon dependencies for %s (%s)...\n" "$(date -u +%FT%TZ)" "$TARGET_ARCHON_TAG" "$TARGET_ARCHON_REV" >>"$ARCHON_INSTALL_LOG"
       if ! (cd "$ARCHON_DIR" && (/usr/local/bin/bun install --frozen-lockfile >>"$ARCHON_INSTALL_LOG" 2>&1 || /usr/local/bin/bun install >>"$ARCHON_INSTALL_LOG" 2>&1)); then
         printf "[%s] ERROR: Archon bun install failed; refusing to swap current checkout.\n" "$(date -u +%FT%TZ)" >>"$ARCHON_INSTALL_LOG"
@@ -813,7 +813,7 @@ PID_OC=$!
       fi
       rm -rf "$TMP_WEB"
     fi
-    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR/.git" ] && [ -f "$WEB_DIST/index.html" ] && [ -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ] && [ -e "$ARCHON_DIR/node_modules/better-auth/package.json" ] && [ -e "$ARCHON_DIR/node_modules/hono/package.json" ] && [ -e "$ARCHON_DIR/node_modules/zod/package.json" ]; then
+    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR/.git" ] && [ -f "$WEB_DIST/index.html" ] && [ -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ] && [ -e "$ARCHON_DIR/node_modules/better-auth/package.json" ] && [ -e "$ARCHON_DIR/node_modules/hono/package.json" ] && { [ -e "$ARCHON_DIR/node_modules/zod/package.json" ] || [ -e "$ARCHON_DIR/packages/provider-contract/node_modules/zod/package.json" ]; }; then
       ln -sfn "$ARCHON_DIR" "$CACHE_DIR/archon/current"
       if [ "$ARCHON_CURRENT_REV" != "$TARGET_ARCHON_REV" ]; then
         mark_upgraded "archon"
