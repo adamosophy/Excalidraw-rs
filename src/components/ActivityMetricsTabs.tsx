@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Activity, ChevronDown, Cpu, Database, Layers, LayoutGrid, PanelTop } from 'lucide-react';
 import { CollapsibleSectionCard } from './CollapsibleSectionCard';
 import type {
@@ -11,6 +11,7 @@ import type {
 export type ActivityMetricTabId = 'footprint' | 'coverage' | 'latency' | 'retrieval';
 
 const ACTIVITY_METRIC_TAB_KEY = 'mc.explorer.activityMetricTab';
+const DEFAULT_PRIMARY_BAR_THICKNESS_PX = 14;
 
 interface ActivityMetricsTabsProps {
   effectiveActivity: MemoryActivityPayload | null;
@@ -59,6 +60,33 @@ export function ActivityMetricsTabs({
   getServerDisplayName,
 }: ActivityMetricsTabsProps) {
   const [metricTab, setMetricTab] = useState<ActivityMetricTabId>(readInitialMetricTab);
+  const [barThicknessPx, setBarThicknessPx] = useState<number>(DEFAULT_PRIMARY_BAR_THICKNESS_PX);
+  const primaryBarTrackRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = primaryBarTrackRef.current;
+    if (!el) return;
+
+    let rafId: number | null = null;
+    const syncThickness = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const measured = Math.round(el.getBoundingClientRect().height * 10) / 10;
+        if (measured > 0) {
+          setBarThicknessPx((prev) => (Math.abs(prev - measured) > 0.25 ? measured : prev));
+        }
+      });
+    };
+
+    syncThickness();
+    const observer = new ResizeObserver(syncThickness);
+    observer.observe(el);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [gridMode, metricTab, effectiveActivity, graph]);
 
   const selectTab = (next: ActivityMetricTabId) => {
     setMetricTab(next);
@@ -256,7 +284,7 @@ export function ActivityMetricsTabs({
             gridTemplateRows: `repeat(${edgeTotals.length}, minmax(30px, 1fr)) auto repeat(${leftBottomSlots}, minmax(30px, 1fr))`,
           }}
         >
-          {edgeTotals.map((edge) => (
+          {edgeTotals.map((edge, edgeIdx) => (
             <div
               key={edge.label}
               className="h-full min-h-[30px] flex flex-col justify-center gap-1"
@@ -265,7 +293,10 @@ export function ActivityMetricsTabs({
                 <span className={edge.labelClass}>{edge.label}</span>
                 <span className={`font-semibold ${edge.valueClass}`}>{edge.count}</span>
               </div>
-              <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+              <div
+                ref={edgeIdx === 0 ? primaryBarTrackRef : undefined}
+                className="h-3.5 shrink-0 rounded-md bg-slate-900 overflow-hidden"
+              >
                 <div
                   className={`h-full rounded-md transition-all ${edge.color}`}
                   style={{
@@ -287,7 +318,7 @@ export function ActivityMetricsTabs({
                 <span className="text-emerald-300 truncate">{kind}</span>
                 <span className="text-emerald-200 font-semibold">{count}</span>
               </div>
-              <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+              <div className="h-3.5 shrink-0 rounded-md bg-slate-900 overflow-hidden">
                 <div
                   className="h-full rounded-md bg-emerald-400/85 transition-all"
                   style={{ width: `${Math.max(6, Math.round((count / maxDocCount) * 100))}%` }}
@@ -328,7 +359,7 @@ export function ActivityMetricsTabs({
                     {repo.nodes.toLocaleString()} symbols · {repo.edges.toLocaleString()} links
                   </span>
                 </div>
-                <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+                <div className="h-3.5 shrink-0 rounded-md bg-slate-900 overflow-hidden">
                   <div
                     className={`h-full rounded-md transition-all ${
                       repo.name.includes('Excalidraw-rs') ? 'bg-blue-500' : 'bg-cyan-500/75'
@@ -361,7 +392,7 @@ export function ActivityMetricsTabs({
                   <span className="text-blue-300 truncate">{nl.label}</span>
                   <span className="text-blue-200 font-semibold">{nl.count}</span>
                 </div>
-                <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
+                <div className="h-3.5 shrink-0 rounded-md bg-slate-900 overflow-hidden">
                   <div
                     className="h-full rounded-md bg-blue-400/85 transition-all"
                     style={{
@@ -420,20 +451,22 @@ export function ActivityMetricsTabs({
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 <div
-                  className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                  className="rounded-md bg-slate-900 overflow-hidden"
+                  style={{ height: `${barThicknessPx}px` }}
                   title={`Spec & Upstream Blueprints: ${mod.governsDocs} governing docs, ${mod.upstreamRefs} upstream refs`}
                 >
                   <div
-                    className="h-full rounded-full bg-emerald-500/80"
+                    className="h-full rounded-md bg-emerald-500/80 transition-all"
                     style={{ width: `${specPct}%` }}
                   />
                 </div>
                 <div
-                  className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
+                  className="rounded-md bg-slate-900 overflow-hidden"
+                  style={{ height: `${barThicknessPx}px` }}
                   title={`Indexed Rust Code: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} links`}
                 >
                   <div
-                    className="h-full rounded-full bg-blue-400/85"
+                    className="h-full rounded-md bg-blue-400/85 transition-all"
                     style={{ width: `${astPct}%` }}
                   />
                 </div>
@@ -485,8 +518,8 @@ export function ActivityMetricsTabs({
                   title={`${getServerDisplayName(ev.server)} · ${ev.op} (${ev.target}): ${ev.durationMs}ms`}
                 >
                   <div
-                    className={`w-full max-w-[16px] rounded-t transition-all opacity-90 hover:opacity-100 ${barColorClass}`}
-                    style={{ height: `${pct}%` }}
+                    className={`w-full rounded-t transition-all opacity-90 hover:opacity-100 ${barColorClass}`}
+                    style={{ height: `${pct}%`, maxWidth: `${barThicknessPx}px` }}
                   />
                 </div>
               );
@@ -523,7 +556,10 @@ export function ActivityMetricsTabs({
             {events.length} observed calls
           </span>
         </div>
-        <div className="h-2.5 w-full rounded-full bg-slate-900 overflow-hidden flex">
+        <div
+          className="w-full rounded-md bg-slate-900 overflow-hidden flex"
+          style={{ height: `${barThicknessPx}px` }}
+        >
           {readOps > 0 && (
             <div
               className="bg-blue-500 h-full"
@@ -627,7 +663,10 @@ export function ActivityMetricsTabs({
             </span>
             <span className="text-slate-400">{memTotal} total lookups</span>
           </div>
-          <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
+          <div
+            className="rounded-md bg-slate-900 overflow-hidden flex"
+            style={{ height: `${barThicknessPx}px` }}
+          >
             {memOk > 0 && (
               <div
                 className="h-full bg-emerald-500"
@@ -664,7 +703,10 @@ export function ActivityMetricsTabs({
             </span>
             <span className="text-purple-300 font-semibold">{offloadPct}% offloaded</span>
           </div>
-          <div className="h-2 rounded-full bg-slate-900 overflow-hidden flex">
+          <div
+            className="rounded-md bg-slate-900 overflow-hidden flex"
+            style={{ height: `${barThicknessPx}px` }}
+          >
             {decisionCalls > 0 && (
               <div className="h-full bg-purple-400" style={{ width: `${offloadPct}%` }} />
             )}
