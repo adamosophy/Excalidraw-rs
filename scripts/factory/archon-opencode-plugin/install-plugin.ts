@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const pluginDirArg = process.argv[2] || '';
@@ -34,11 +34,7 @@ mkdirSync(pluginsDir, { recursive: true });
 mkdirSync(receiptDir, { recursive: true });
 
 const linkTarget = join(pluginsDir, 'node_modules');
-try {
-  unlinkSync(linkTarget);
-} catch {
-  // ignore if missing
-}
+rmSync(linkTarget, { recursive: true, force: true });
 symlinkSync(archonNodeModules, linkTarget, 'dir');
 
 const execDest = join(pluginsDir, 'archon-provider-opencode');

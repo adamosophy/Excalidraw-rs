@@ -1664,9 +1664,6 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
   let memoryBytes: number | null = null;
   let logTail = readLogTail(ARCHON_WEB_LOG, 60);
   const installTail = readLogTail(ARCHON_INSTALL_LOG, 15);
-  if (installTail.length > 0 && (!hasPinoPretty || !ready)) {
-    logTail = [...installTail.map((l) => `[install] ${l}`), ...logTail].slice(-65);
-  }
 
   if (IS_SYSTEMD_MANAGED) {
     try {
@@ -1705,6 +1702,9 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
     } catch {
       // fall back to ARCHON_WEB_LOG
     }
+  }
+  if (installTail.length > 0 && (!hasPinoPretty || !ready)) {
+    logTail = [...installTail.map((l) => `[install] ${l}`), ...logTail].slice(-75);
   }
 
   let error: string | null = null;
@@ -1785,6 +1785,46 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
   };
 }
 
+async function ensureArchonOpenCodePlugin(
+  checkoutDir?: string,
+  explicitBunBin?: string | null,
+): Promise<boolean> {
+  const archonPaths = checkoutDir ? { checkoutDir } : getArchonRuntimePaths();
+  const bunBin =
+    explicitBunBin || resolveBin(['/usr/local/bin/bun', path.join(FACTORY_HOME, '.bun/bin/bun')]);
+  const pluginInstaller = path.join(SEED_DIR, 'archon-opencode-plugin/install-plugin.ts');
+  if (!bunBin || !archonPaths.checkoutDir || !fs.existsSync(pluginInstaller)) {
+    return false;
+  }
+  const pluginsDir = path.join(RUNTIME_DIR, 'archon-home/plugins');
+  try {
+    fs.mkdirSync(path.dirname(ARCHON_INSTALL_LOG), { recursive: true });
+    const { stdout, stderr } = await execFileAsync(
+      bunBin,
+      ['--no-env-file', pluginInstaller, pluginsDir, archonPaths.checkoutDir],
+      { timeout: 15000 },
+    );
+    const out = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
+    if (out) {
+      fs.appendFileSync(ARCHON_INSTALL_LOG, `[${new Date().toISOString()}] ${out}\n`);
+    }
+    return true;
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    const msg = [e.stderr?.trim(), e.stdout?.trim(), e.message?.trim()].filter(Boolean).join(' | ');
+    try {
+      fs.mkdirSync(path.dirname(ARCHON_INSTALL_LOG), { recursive: true });
+      fs.appendFileSync(
+        ARCHON_INSTALL_LOG,
+        `[${new Date().toISOString()}] ERROR: OpenCode plugin install failed: ${msg || 'unknown'}\n`,
+      );
+    } catch {
+      // ignore log write failure
+    }
+    return false;
+  }
+}
+
 async function ensureArchonWebServer(): Promise<void> {
   if (shuttingDown || IS_SYSTEMD_MANAGED || REMOTE_CONFIG || isStandbyClientMode()) return;
   if (archonWebProc && !archonWebProc.killed && archonWebProc.exitCode === null) {
@@ -1828,14 +1868,7 @@ async function ensureArchonWebServer(): Promise<void> {
 
     fs.mkdirSync(path.dirname(ARCHON_WEB_LOG), { recursive: true });
     const archonHomeDir = path.join(RUNTIME_DIR, 'archon-home');
-    const pluginInstaller = path.join(SEED_DIR, 'archon-opencode-plugin/install-plugin.ts');
-    if (fs.existsSync(pluginInstaller)) {
-      await execFileAsync(
-        bunBin,
-        ['--no-env-file', pluginInstaller, path.join(archonHomeDir, 'plugins'), archonPaths.checkoutDir],
-        { timeout: 10000 },
-      ).catch(() => undefined);
-    }
+    await ensureArchonOpenCodePlugin(archonPaths.checkoutDir, bunBin);
     const logFd = fs.openSync(ARCHON_WEB_LOG, 'a');
     const env = withArchonIsolatedEnv(withOpenCodeConfigEnv(loadFactoryEnv()));
     env.PORT = String(ARCHON_WEB_PORT);
@@ -5722,6 +5755,21 @@ async function startServer() {
       void ensureDecisionServer();
       void ensureArchonWebServer();
       void triggerRehydrate(false, 'hydrate');
+    } else if (IS_SYSTEMD_MANAGED) {
+      const receiptPath = path.join(
+        RUNTIME_DIR,
+        'archon-home/plugins/installed/exofactory/provider-opencode/receipt.json',
+      );
+      if (!fs.existsSync(receiptPath)) {
+        void (async () => {
+          const ok = await ensureArchonOpenCodePlugin();
+          if (ok && fs.existsSync(receiptPath)) {
+            await execFileAsync('systemctl', ['restart', '--no-block', 'exofactory-archon.service'], {
+              timeout: 8000,
+            }).catch(() => undefined);
+          }
+        })();
+      }
     }
   }
   startBackgroundMonitor();
@@ -8108,6 +8156,7 @@ async function startServer() {
     archonStartupEvents = [];
     archonCodebaseRegistered = false;
     pushArchonStartupEvent('manual-restart', 'active', 'Manual Archon service restart requested');
+    await ensureArchonOpenCodePlugin();
     if (IS_SYSTEMD_MANAGED) {
       await execFileAsync('systemctl', ['restart', '--no-block', 'exofactory-archon.service'], {
         timeout: 8000,

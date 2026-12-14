@@ -63,6 +63,7 @@ mkdir -p \
   "$CACHE_DIR/ladybug-memory" \
   "$CACHE_DIR/decision-model/julia-1-onnx"
 chmod 700 "$RUNTIME_DIR/private" || true
+ARCHON_INSTALL_LOG="$CACHE_DIR/archon-install.log"
 
 # Sync persistent factory scripts/configs into RUNTIME_DIR
 if [ -d "$SEED_DIR" ]; then
@@ -765,7 +766,6 @@ PID_OC=$!
 
 # 2b. Archon Orchestrator + Web UI
 (
-  ARCHON_INSTALL_LOG="$CACHE_DIR/archon-install.log"
   if [ -n "$TARGET_ARCHON_REV" ] && [ -n "$TARGET_ARCHON_TAG" ]; then
     ARCHON_DIR="$CACHE_DIR/archon/$TARGET_ARCHON_REV"
     WEB_DIST="$ARCHON_DIR/packages/web/dist"
@@ -970,8 +970,19 @@ wait "$PID_OC" "$PID_ARCHON" "$PID_UPSTREAM" "$PID_DECISION" || true
 
 ARCHON_CUR_PLUGIN=$(readlink -f "$CACHE_DIR/archon/current" 2>/dev/null || true)
 [ -d "$ARCHON_CUR_PLUGIN/packages/provider-contract" ] || ARCHON_CUR_PLUGIN=$(find "$CACHE_DIR/archon" -maxdepth 4 -path "*/packages/provider-contract/package.json" 2>/dev/null | head -n 1 | xargs -r dirname | xargs -r dirname | xargs -r dirname || true)
-if [ -n "$ARCHON_CUR_PLUGIN" ] && [ -f "$SEED_DIR/archon-opencode-plugin/install-plugin.ts" ] && [ -x /usr/local/bin/bun ]; then
-  /usr/local/bin/bun --no-env-file "$SEED_DIR/archon-opencode-plugin/install-plugin.ts" "$RUNTIME_DIR/archon-home/plugins" "$ARCHON_CUR_PLUGIN" >>"$ARCHON_INSTALL_LOG" 2>&1 || true
+BUN_PLUGIN_BIN=""
+if [ -x /usr/local/bin/bun ]; then
+  BUN_PLUGIN_BIN="/usr/local/bin/bun"
+elif command -v bun >/dev/null 2>&1; then
+  BUN_PLUGIN_BIN=$(command -v bun)
+fi
+if [ -n "$ARCHON_CUR_PLUGIN" ] && [ -f "$SEED_DIR/archon-opencode-plugin/install-plugin.ts" ] && [ -n "$BUN_PLUGIN_BIN" ]; then
+  printf "[%s] Installing Archon OpenCode provider plugin from %s into %s...\n" "$(date -u +%FT%TZ)" "$ARCHON_CUR_PLUGIN" "$RUNTIME_DIR/archon-home/plugins" >>"$ARCHON_INSTALL_LOG"
+  if "$BUN_PLUGIN_BIN" --no-env-file "$SEED_DIR/archon-opencode-plugin/install-plugin.ts" "$RUNTIME_DIR/archon-home/plugins" "$ARCHON_CUR_PLUGIN" >>"$ARCHON_INSTALL_LOG" 2>&1; then
+    printf "[%s] Archon OpenCode provider plugin installed.\n" "$(date -u +%FT%TZ)" >>"$ARCHON_INSTALL_LOG"
+  else
+    printf "[%s] ERROR: Archon OpenCode provider plugin install failed.\n" "$(date -u +%FT%TZ)" >>"$ARCHON_INSTALL_LOG"
+  fi
 fi
 
 # ==============================================================================

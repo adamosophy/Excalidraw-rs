@@ -479,9 +479,9 @@ cp -f "\$APP_DIR/scripts/factory/decision_mcp.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/sync_ladybug_memory.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/record_tool_inventory.py" "\$RUNTIME_DIR/bin/"
 cp -f "\$APP_DIR/scripts/factory/archon-config.yaml" "\$RUNTIME_DIR/archon-home/config.yaml" 2>/dev/null || true
-ARCHON_CUR_FOR_PLUGIN=\$(readlink -f "\$CACHE_DIR/archon/current" 2>/dev/null || true)
+ARCHON_CUR_FOR_PLUGIN=\$(readlink -f "\$BASE_DIR/cache/archon/current" 2>/dev/null || true)
 if [ -n "\$ARCHON_CUR_FOR_PLUGIN" ] && [ -f "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" ] && [ -x /usr/local/bin/bun ]; then
-  /usr/local/bin/bun --no-env-file "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" "\$RUNTIME_DIR/archon-home/plugins" "\$ARCHON_CUR_FOR_PLUGIN" >/dev/null 2>&1 || true
+  /usr/local/bin/bun --no-env-file "\$APP_DIR/scripts/factory/archon-opencode-plugin/install-plugin.ts" "\$RUNTIME_DIR/archon-home/plugins" "\$ARCHON_CUR_FOR_PLUGIN" >>"\$BASE_DIR/cache/archon-install.log" 2>&1 || true
 fi
 
 if [ ! -d "\$BASE_DIR/gateway-deps/node_modules/express" ] || ! grep -qE '"express":\s*"\^?5\.' "\$BASE_DIR/gateway-deps/package.json" 2>/dev/null; then

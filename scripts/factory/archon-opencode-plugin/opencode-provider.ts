@@ -32,19 +32,17 @@ const configSchemas = {
   snapshot: z.object(modelFields),
 };
 
+const installSchema = z.toJSONSchema(configSchemas.install, { io: 'input' });
+
 export const descriptor = providerPluginDescriptorSchema.parse({
   protocol: PROVIDER_PLUGIN_PROTOCOL,
   id: 'opencode',
   displayName: 'OpenCode',
   version: '1.0.0',
   credentials: { kind: 'static', specs: [] },
-  configSchema: {
-    type: 'object',
-    properties: { model: { type: 'string', minLength: 1 } },
-    additionalProperties: false,
-  },
+  configSchema: installSchema,
   config: {
-    install: z.toJSONSchema(configSchemas.install, { io: 'input' }),
+    install: installSchema,
     run: z.toJSONSchema(configSchemas.run, { io: 'input' }),
     snapshot: z.toJSONSchema(configSchemas.snapshot, { io: 'input' }),
     stripUnknownKeys: true,
