@@ -223,6 +223,7 @@ export function ActivityMetricsTabs({
     id: ActivityMetricTabId;
     panelId: string;
     label: string;
+    tabLabel: string;
     icon: typeof Database;
     summary: string;
     explanation: string;
@@ -231,6 +232,7 @@ export function ActivityMetricsTabs({
       id: 'footprint',
       panelId: 'panel-dual-footprint',
       label: 'Architecture vs. Code Coverage',
+      tabLabel: 'Architecture vs. Code',
       icon: Database,
       summary: `${(memoryStats?.crates ?? totalCrates) + (memoryStats?.docs ?? docsList.length)} architecture nodes · ${cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} code symbols`,
       explanation:
@@ -240,6 +242,7 @@ export function ActivityMetricsTabs({
       id: 'coverage',
       panelId: 'panel-module-coverage',
       label: 'Per-Module Spec-to-Code Coverage',
+      tabLabel: 'Spec-to-Code Coverage',
       icon: Layers,
       summary: `${writtenOrVerified}/${coverageRows.length} code active`,
       explanation:
@@ -249,6 +252,7 @@ export function ActivityMetricsTabs({
       id: 'latency',
       panelId: 'panel-latency-mix',
       label: 'Service Latency & Operation Mix',
+      tabLabel: 'Latency & Op Mix',
       icon: Activity,
       summary: `avg ${avgLatency}ms · peak ${peakLatency}ms`,
       explanation:
@@ -258,6 +262,7 @@ export function ActivityMetricsTabs({
       id: 'retrieval',
       panelId: 'panel-retrieval-offload',
       label: 'Retrieval & Decision Offload',
+      tabLabel: 'Retrieval & Offload',
       icon: Cpu,
       summary: hitPct !== null ? `${hitPct}% hit rate` : 'Idle · ready',
       explanation:
@@ -749,7 +754,7 @@ export function ActivityMetricsTabs({
     <div
       role="group"
       aria-label="Telemetry layout mode"
-      className="inline-flex items-center rounded-md border border-slate-800 bg-slate-950/70 p-0.5 shrink-0"
+      className="flex flex-col items-stretch gap-0.5 rounded-md border border-slate-800 bg-slate-950/70 p-0.5 shrink-0"
     >
       <button
         type="button"
@@ -758,7 +763,7 @@ export function ActivityMetricsTabs({
         }}
         aria-pressed={!gridMode}
         title="Show one tabbed telemetry panel at a time"
-        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+        className={`inline-flex items-center justify-start gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
           !gridMode
             ? 'bg-slate-800 text-[#e5e9f0]'
             : 'text-slate-400 hover:text-slate-200'
@@ -774,7 +779,7 @@ export function ActivityMetricsTabs({
         }}
         aria-pressed={gridMode}
         title="Show all 4 telemetry panels side by side"
-        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+        className={`inline-flex items-center justify-start gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
           gridMode
             ? 'bg-slate-800 text-[#e5e9f0]'
             : 'text-slate-400 hover:text-slate-200'
@@ -789,11 +794,13 @@ export function ActivityMetricsTabs({
   if (gridMode) {
     return (
       <section aria-label="MCP Memory & Telemetry Insights" className="space-y-4">
-        <div className="flex items-center justify-between gap-3 px-1">
-          <span className="text-[11px] font-medium text-slate-400">
+        <div className="flex items-center justify-between gap-3 px-1 flex-nowrap">
+          <span className="text-[11px] font-medium text-slate-400 truncate min-w-0">
             Telemetry Overview · All 4 Panels
           </span>
-          {renderLayoutToggle()}
+          <div className="pl-3 border-l border-slate-800/80 flex items-center justify-end shrink-0">
+            {renderLayoutToggle()}
+          </div>
         </div>
 
         {/* Row 2: Architecture vs. Code Coverage + Per-Module Spec-to-Code Coverage */}
@@ -887,73 +894,79 @@ export function ActivityMetricsTabs({
       className="rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden"
     >
       {/* Unified 4-Tab Bar */}
-      <div className="px-4 pt-2 border-b border-slate-800 bg-slate-900/35 flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Memory telemetry views"
-          className="flex items-center gap-1 overflow-x-auto min-w-0"
-        >
-          {tabs.map((item, idx) => {
-            const Icon = item.icon;
-            const active = metricTab === item.id;
-            return (
-              <button
-                key={item.id}
-                id={`activity-metric-tab-${item.id}`}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-controls={`activity-metric-panel-${item.id}`}
-                onClick={() => selectTab(item.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowRight') {
-                    e.preventDefault();
-                    selectTab(tabs[(idx + 1) % tabs.length].id);
-                  } else if (e.key === 'ArrowLeft') {
-                    e.preventDefault();
-                    selectTab(tabs[(idx - 1 + tabs.length) % tabs.length].id);
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'border-blue-500 text-[#e5e9f0]'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
+      <div className="px-4 py-1.5 border-b border-slate-800 bg-slate-900/35 flex items-center justify-between gap-3 flex-nowrap">
+        <div className="flex-1 min-w-0 flex items-center justify-between gap-2.5">
+          <div
+            role="tablist"
+            aria-label="Memory telemetry views"
+            className="flex-1 min-w-0 flex items-center gap-1 overflow-hidden"
+          >
+            {tabs.map((item, idx) => {
+              const Icon = item.icon;
+              const active = metricTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  id={`activity-metric-tab-${item.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls={`activity-metric-panel-${item.id}`}
+                  title={item.label}
+                  onClick={() => selectTab(item.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      selectTab(tabs[(idx + 1) % tabs.length].id);
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      selectTab(tabs[(idx - 1 + tabs.length) % tabs.length].id);
+                    }
+                  }}
+                  className={`min-w-0 shrink overflow-hidden inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'border-blue-500 text-[#e5e9f0]'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate min-w-0">{item.tabLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+            <span
+              className={`text-[11px] font-mono tabular-nums whitespace-nowrap max-[620px]:max-w-[140px] max-[620px]:truncate ${
+                metricTab === 'retrieval' ? 'text-emerald-400' : 'text-slate-400'
+              }`}
+            >
+              {activeMeta.summary}
+            </span>
+            <button
+              type="button"
+              onClick={() => togglePanelHelp('panel-activity-metrics')}
+              aria-expanded={tabHelpOpen}
+              aria-controls="activity-metric-help"
+              aria-label={
+                tabHelpOpen
+                  ? `Hide description for ${activeMeta.label}`
+                  : `Show description for ${activeMeta.label}`
+              }
+              title={tabHelpOpen ? 'Hide description' : 'About this chart'}
+              className="inline-flex items-center justify-center w-5 h-5 rounded border border-transparent hover:border-slate-700 hover:bg-slate-800/80 text-slate-400 hover:text-blue-300 transition-colors shrink-0 cursor-pointer"
+            >
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                  tabHelpOpen ? 'rotate-180 text-blue-300' : ''
                 }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+              />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2.5 pb-1.5 shrink-0">
-          <span
-            className={`text-[11px] font-mono tabular-nums ${
-              metricTab === 'retrieval' ? 'text-emerald-400' : 'text-slate-400'
-            }`}
-          >
-            {activeMeta.summary}
-          </span>
-          <button
-            type="button"
-            onClick={() => togglePanelHelp('panel-activity-metrics')}
-            aria-expanded={tabHelpOpen}
-            aria-controls="activity-metric-help"
-            aria-label={
-              tabHelpOpen
-                ? `Hide description for ${activeMeta.label}`
-                : `Show description for ${activeMeta.label}`
-            }
-            title={tabHelpOpen ? 'Hide description' : 'About this chart'}
-            className="inline-flex items-center justify-center w-5 h-5 rounded border border-transparent hover:border-slate-700 hover:bg-slate-800/80 text-slate-400 hover:text-blue-300 transition-colors shrink-0 cursor-pointer"
-          >
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                tabHelpOpen ? 'rotate-180 text-blue-300' : ''
-              }`}
-            />
-          </button>
+        <div className="pl-3 border-l border-slate-800/80 flex items-center justify-end shrink-0">
           {renderLayoutToggle()}
         </div>
       </div>

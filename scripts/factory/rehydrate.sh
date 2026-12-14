@@ -1017,6 +1017,15 @@ UNIT
   fi
 fi
 
+UPDATER_DEST="/usr/local/sbin/exofactory-update.sh"
+if [ "${FACTORY_SYSTEMD_MANAGED:-0}" = "1" ] && [ -f /etc/systemd/system/exofactory-update.service ] && [ -f "$SEED_DIR/exofactory-update.sh" ]; then
+  if [ ! -f "$UPDATER_DEST" ] || ! cmp -s "$SEED_DIR/exofactory-update.sh" "$UPDATER_DEST"; then
+    cp -f "$SEED_DIR/exofactory-update.sh" "${UPDATER_DEST}.tmp"
+    chmod 0750 "${UPDATER_DEST}.tmp"
+    mv -f "${UPDATER_DEST}.tmp" "$UPDATER_DEST"
+  fi
+fi
+
 UPGRADED_COMPONENTS=""
 for flag in "$WORK_STATUS_DIR"/upgraded.*; do
   [ -e "$flag" ] || continue

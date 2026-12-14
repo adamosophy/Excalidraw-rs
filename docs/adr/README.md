@@ -14,11 +14,14 @@ This directory maintains the architectural and product decisions for **Excalidra
 | [003/003](003-p2p-collab/003-pinners.md) | Deploy Native `iroh-willow` Daemon Peers as Community Pinners and Archivers | Accepted | 2026-11-29 |
 | [004](004-collab-memory.md) | Embed LadybugDB for Live Collaborative Operational Memory and Contextual Guidance | Accepted | 2026-11-29 |
 | [005](005-factory.md) | ExoFactory: Remote Host Offloading and Thin Standby Client | Accepted (2026-12-12 revision) | 2026-12-05 (updated 2026-12-12) |
-| [005/001](005-factory/001-archon-opencode.md) | Owner-Gated Tool Upgrade Queue, Free-Tier OpenCode v2.x+ Catalog, and Permanent Archon View | Accepted (2026-12-12 revision) | 2026-12-05 (updated 2026-12-12) |
+| [005/001](005-factory/001-archon-opencode.md) | Owner-Gated Tool Upgrade Queue, Free-Tier OpenCode v2.x+ Catalog, and Permanent Archon View | Accepted (2026-12-14 revision) | 2026-12-05 (updated 2026-12-14) |
 | [005/002](005-factory/002-coding-memory.md) | Dual-Layer Coding-Agent Memory and In-Place Docs Sync | Accepted (2026-12-11 revision) | 2026-12-05 (updated 2026-12-11) |
 | [005/003](005-factory/003-decision-model.md) | Bundle Local System-1 Decision Model (`Julia-1-ONNX`) for Tier `D:` with Lazy Idle Unload | Accepted | 2026-12-05 |
 | [005/004](005-factory/004-oauth-tenancy.md) | GitHub Multi-Tenant Authentication (AOTA) and Two-Layer Memory Tenancy | Accepted (2026-12-11 revision) | 2026-12-06 (updated 2026-12-11) |
 | [005/005](005-factory/005-dbos-session-stream.md) | Replace Text-Only `docs/session.md` Tracking with DBOS Durable Session Streaming | Accepted (2026-12-12 revision) | 2026-12-10 (updated 2026-12-12) |
 | [005/006](005-factory/006-ui-standards.md) | Universal Persistent Collapsible Header Pattern, DB-Backed Per-User Preferences, Human-Oriented Operational UI Copy, and Vendor-Neutral Codebase Abstraction | Accepted | 2026-12-12 |
 | [005/007](005-factory/007-row-interaction.md) | Row-Level Expandable Drawer Consistency and Persistence | Proposed | 2026-12-12 |
+| [005/008](005-factory/008-tool-upgrade-queue.md) | Interactive Tool Inventory, Multi-Version Sequential Upgrade Queue, and ADR/Context-Aware Approval Workflow | Proposed | 2026-12-14 |
+| [005/009](005-factory/009-multi-provider-key-pool.md) | Multi-Provider Agent Routing and Multi-Key Token Pool with Mid-Stream Rotation | Proposed | 2026-12-14 |
+
 

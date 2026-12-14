@@ -1,7 +1,7 @@
 ---
 status: "accepted"
 date: 2026-12-05
-updated: 2026-12-12
+updated: 2026-12-14
 decision-makers: owner (adamosophy@gmail.com)
 ---
 
@@ -42,7 +42,7 @@ Chosen option: "**Option A (Owner-Gated Upgrade Queue, Permanent `Archon` Tab, C
    * `GET /api/archon/status` inspects real artifacts (`current.json`, `node_modules`, `webDist`), systemd service unit status (`ActiveState`, `SubState`, `ExecMainStatus`, `NRestarts`, `MemoryCurrent`) or local child PID, recent service log lines (`journalctl -u exofactory-archon` / `ARCHON_WEB_LOG`), and port `3090` health—waiting cleanly on live process state without arbitrary `20`-iteration startup attempt cutoffs or `1s` loopback probe timeouts.
    * Inside the **`Archon`** tab, replace `"Starting Archon Console automatically in the background..."` with a **chronological list of startup events** (newest or sequence-ordered plain rows, **never** a scrolling marquee), complete error details, recent log lines, and an owner restart action.
    * When Archon boots immediately after an approved tool upgrade, persist the **complete startup event list inside that upgrade's DBOS `tool-upgrade` record (`metadata.startupEvents`)** for permanent historical review.
-   * Isolate `exofactory-archon.service` in `setup-exosystems-host.sh` from host GitHub App/PAT environment variables (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_WEBHOOK_SECRET`, `GITHUB_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`) while retaining `OPENCODE_*`, `PATH`, `PORT`, `ARCHON_HOME`, and `HOME`, preventing `v0.19.0+` credential-conflict startup crashes.
+   * Isolate `exofactory-archon.service` in `setup-exosystems-host.sh`, `rehydrate.sh`, and `server.ts` from host GitHub App credentials (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_PRIVATE_KEY_PATH`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_WEBHOOK_SECRET`, `GITHUB_APP_SLUG`, `GITHUB_APP_INSTALLATION_ID`) while **preserving** `GITHUB_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`, `OPENCODE_*`, `PATH`, `PORT`, `ARCHON_HOME`, and `HOME`, and persisting `$XDG_CONFIG_HOME/gh/hosts.yml` via `env -u GH_TOKEN -u GITHUB_TOKEN gh auth login` so Archon's `gh auth token --hostname github.com` checks succeed cleanly in the `GITHUB` tab.
    * **Unrestricted Crash Visibility:** `exofactory-archon.service` sets **no `MemoryHigh`/`MemoryMax` cgroup cap** so that if Archon ever crashes or spikes in memory, systemd and logs capture the exact natural failure rather than masking it with an artificial cgroup termination.
 4. **Two-Column `Archon Orchestrator Configuration` Layout (`src/App.tsx`):**
    * On the **`Archon Orchestrator Configuration`** tab (`workflows`), render a two-column desktop layout (`grid-cols-1 lg:grid-cols-2 gap-4`):

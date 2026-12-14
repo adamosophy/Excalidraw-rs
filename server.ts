@@ -90,6 +90,7 @@ const REHYDRATE_LOG = path.join(CACHE_DIR, 'rehydrate.log');
 const ARCHON_WEB_LOG = path.join(CACHE_DIR, 'archon-web.log');
 const ARCHON_INSTALL_LOG = path.join(CACHE_DIR, 'archon-install.log');
 const QUEUED_UPGRADES_FILE = path.join(CACHE_DIR, 'queued-upgrades.json');
+const DEMO_QUEUED_UPGRADES_FILE = path.join(CACHE_DIR, 'queued-upgrades-demo.json');
 const FACTORY_ENV =
   process.env.FACTORY_REMOTE_ENV_FILE ||
   (fs.existsSync('/etc/exofactory/env')
@@ -2039,10 +2040,10 @@ async function needsRuntimeHydration(): Promise<boolean> {
   );
 }
 
-function readQueuedUpgrades(): QueuedUpgradeItem[] {
+function readQueuedUpgradesFile(filePath: string): QueuedUpgradeItem[] {
   try {
-    if (!fs.existsSync(QUEUED_UPGRADES_FILE)) return [];
-    const parsed = JSON.parse(fs.readFileSync(QUEUED_UPGRADES_FILE, 'utf-8')) as unknown;
+    if (!fs.existsSync(filePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
     if (Array.isArray(parsed)) return parsed as QueuedUpgradeItem[];
     if (
       parsed &&
@@ -2055,6 +2056,14 @@ function readQueuedUpgrades(): QueuedUpgradeItem[] {
   } catch {
     return [];
   }
+}
+
+function readQueuedUpgrades(): QueuedUpgradeItem[] {
+  const realItems = readQueuedUpgradesFile(QUEUED_UPGRADES_FILE);
+  const demoItems = readQueuedUpgradesFile(DEMO_QUEUED_UPGRADES_FILE);
+  if (demoItems.length === 0) return realItems;
+  const seen = new Set(realItems.map((item) => item.toolId));
+  return [...realItems, ...demoItems.filter((item) => !seen.has(item.toolId))];
 }
 
 async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
@@ -5767,6 +5776,21 @@ async function startServer() {
           }
         })();
       }
+      const repoUpdater = path.join(SEED_DIR, 'exofactory-update.sh');
+      const hostUpdater = '/usr/local/sbin/exofactory-update.sh';
+      if (fs.existsSync('/etc/systemd/system/exofactory-update.service') && fs.existsSync(repoUpdater)) {
+        try {
+          const desired = fs.readFileSync(repoUpdater);
+          const current = fs.existsSync(hostUpdater) ? fs.readFileSync(hostUpdater) : null;
+          if (!current || !desired.equals(current)) {
+            fs.writeFileSync(`${hostUpdater}.tmp`, desired, { mode: 0o750 });
+            fs.chmodSync(`${hostUpdater}.tmp`, 0o750);
+            fs.renameSync(`${hostUpdater}.tmp`, hostUpdater);
+          }
+        } catch {
+          // ignore if non-root or read-only filesystem
+        }
+      }
     }
   }
   startBackgroundMonitor();
@@ -8538,16 +8562,61 @@ async function startServer() {
   });
 
   app.post('/api/tools/upgrade', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     if (REMOTE_CONFIG) {
       try {
-        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/tools/upgrade', { method: 'POST' });
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/tools/upgrade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
         res.status(status).json(data);
       } catch (err) {
         res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote upgrade failed' });
       }
       return;
     }
-    const queuedBefore = readQueuedUpgrades();
+    const demoAction = typeof body.demoAction === 'string' ? body.demoAction : '';
+    const requestedToolId = typeof body.toolId === 'string' ? body.toolId : '';
+    if (demoAction === 'seed') {
+      const inv = readToolInventory();
+      const curVer = inv?.tools?.ladybug?.version || 'v0.23.1';
+      const demoItem: QueuedUpgradeItem = {
+        toolId: 'ladybug-demo',
+        toolName: 'LadybugDB (Python SDK) [Simulated Update]',
+        currentVersion: curVer,
+        availableVersion: 'v0.24.0-imaginary',
+        upstream: 'pypi:ladybug (simulated preview)',
+        releaseUrl: 'https://pypi.org/project/ladybug/#history',
+        detectedAt: new Date().toISOString(),
+      };
+      fs.mkdirSync(path.dirname(DEMO_QUEUED_UPGRADES_FILE), { recursive: true });
+      fs.writeFileSync(
+        DEMO_QUEUED_UPGRADES_FILE,
+        `${JSON.stringify({ checkedAt: demoItem.detectedAt, queued: [demoItem] }, null, 2)}\n`,
+        'utf-8',
+      );
+      void broadcastLiveSnapshot();
+      res.json({ ok: true, seeded: true, item: demoItem });
+      return;
+    }
+    if (demoAction === 'clear' || requestedToolId === 'ladybug-demo') {
+      try {
+        if (fs.existsSync(DEMO_QUEUED_UPGRADES_FILE)) {
+          fs.unlinkSync(DEMO_QUEUED_UPGRADES_FILE);
+        }
+      } catch {
+        // ignore cleanup errors
+      }
+      void broadcastLiveSnapshot();
+      res.json({
+        ok: true,
+        cleared: true,
+        message: 'Cleared simulated LadybugDB update preview (no installed package modified).',
+      });
+      return;
+    }
+    const queuedBefore = readQueuedUpgrades().filter((q) => q.toolId !== 'ladybug-demo');
     const upgradeEventId = await recordAutoSessionEvent(req, {
       actionType: 'tool_upgrade',
       title:
