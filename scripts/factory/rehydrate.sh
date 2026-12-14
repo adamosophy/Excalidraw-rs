@@ -968,6 +968,12 @@ PID_DECISION=$!
 
 wait "$PID_OC" "$PID_ARCHON" "$PID_UPSTREAM" "$PID_DECISION" || true
 
+ARCHON_CUR_PLUGIN=$(readlink -f "$CACHE_DIR/archon/current" 2>/dev/null || true)
+[ -d "$ARCHON_CUR_PLUGIN/packages/provider-contract" ] || ARCHON_CUR_PLUGIN=$(find "$CACHE_DIR/archon" -maxdepth 4 -path "*/packages/provider-contract/package.json" 2>/dev/null | head -n 1 | xargs -r dirname | xargs -r dirname | xargs -r dirname || true)
+if [ -n "$ARCHON_CUR_PLUGIN" ] && [ -f "$SEED_DIR/archon-opencode-plugin/install-plugin.ts" ] && [ -x /usr/local/bin/bun ]; then
+  /usr/local/bin/bun --no-env-file "$SEED_DIR/archon-opencode-plugin/install-plugin.ts" "$RUNTIME_DIR/archon-home/plugins" "$ARCHON_CUR_PLUGIN" >/dev/null 2>&1 || true
+fi
+
 # ==============================================================================
 # PHASE 3: Reconcile Archon Systemd Unit, Record Tool Inventory & Stamp State
 # ==============================================================================

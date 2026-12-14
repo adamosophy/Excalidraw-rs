@@ -2141,8 +2141,8 @@ export default function App() {
         const logTail = effectiveStartup?.logTail || [];
         const memLabel = formatBytes(effectiveStartup?.memoryBytes);
         return (
-          <div className="flex-1 min-h-0 overflow-y-auto p-6 flex items-start justify-center">
-            <div className="w-full max-w-3xl rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 w-full">
+            <div className="w-full rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#e5e9f0]">

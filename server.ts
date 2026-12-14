@@ -1728,7 +1728,7 @@ async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
     const isGenericSystemdExit = (l: string) =>
       /exofactory-archon\.service:\s*(?:Failed with result|Main process exited)/i.test(l);
     const isErrorLine = (l: string) =>
-      /"level":(?:50|60)\b|fatal|unhandled|exception|cannot find|eaddrinuse|eacces|oom|killed|err_[a-z_]+|\berror\b|\bfailed\b|\benoent\b/i.test(
+      /"level":(?:50|60)\b|InvalidConfigError|[A-Za-z]+Error:|fatal|unhandled|exception|cannot find|eaddrinuse|eacces|oom|killed|err_[a-z_]+|\berror\b|\bfailed\b|\benoent\b/i.test(
         l,
       );
     const nonBenignTail = [...logTail].reverse().filter((l) => !isBenignEnvNotice(l));
@@ -1827,11 +1827,20 @@ async function ensureArchonWebServer(): Promise<void> {
     }
 
     fs.mkdirSync(path.dirname(ARCHON_WEB_LOG), { recursive: true });
+    const archonHomeDir = path.join(RUNTIME_DIR, 'archon-home');
+    const pluginInstaller = path.join(SEED_DIR, 'archon-opencode-plugin/install-plugin.ts');
+    if (fs.existsSync(pluginInstaller)) {
+      await execFileAsync(
+        bunBin,
+        ['--no-env-file', pluginInstaller, path.join(archonHomeDir, 'plugins'), archonPaths.checkoutDir],
+        { timeout: 10000 },
+      ).catch(() => undefined);
+    }
     const logFd = fs.openSync(ARCHON_WEB_LOG, 'a');
     const env = withArchonIsolatedEnv(withOpenCodeConfigEnv(loadFactoryEnv()));
     env.PORT = String(ARCHON_WEB_PORT);
     env.HOME = FACTORY_HOME;
-    env.ARCHON_HOME = path.join(RUNTIME_DIR, 'archon-home');
+    env.ARCHON_HOME = archonHomeDir;
     pushArchonStartupEvent(
       'spawn',
       'active',

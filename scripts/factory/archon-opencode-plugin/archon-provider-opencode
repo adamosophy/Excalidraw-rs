@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE_BASE="${FACTORY_CACHE_DIR:-/opt/exofactory/cache}"
+if [ ! -d "${CACHE_BASE}/archon" ] && [ -d "/root/.factory-cache/archon" ]; then
+  CACHE_BASE="/root/.factory-cache"
+fi
+
+ARCHON_CUR="${ARCHON_CHECKOUT_DIR:-}"
+if [ -z "${ARCHON_CUR}" ] || [ ! -d "${ARCHON_CUR}/packages/provider-contract" ]; then
+  ARCHON_CUR="$(readlink -f "${CACHE_BASE}/archon/current" 2>/dev/null || true)"
+fi
+if [ -z "${ARCHON_CUR}" ] || [ ! -d "${ARCHON_CUR}/packages/provider-contract" ]; then
+  ARCHON_CUR="$(find "${CACHE_BASE}/archon" -maxdepth 4 -path "*/packages/provider-contract/package.json" 2>/dev/null | head -n 1 | xargs -r dirname | xargs -r dirname | xargs -r dirname || true)"
+fi
+if [ -z "${ARCHON_CUR}" ] || [ ! -d "${ARCHON_CUR}/node_modules" ]; then
+  echo "Archon checkout directory with node_modules not found" >&2
+  exit 1
+fi
+
+if [ ! -L "${PLUGIN_DIR}/node_modules" ] || [ "$(readlink "${PLUGIN_DIR}/node_modules" 2>/dev/null || true)" != "${ARCHON_CUR}/node_modules" ]; then
+  ln -sfn "${ARCHON_CUR}/node_modules" "${PLUGIN_DIR}/node_modules"
+fi
+
+BUN_BIN="/usr/local/bin/bun"
+if [ ! -x "${BUN_BIN}" ] && command -v bun >/dev/null 2>&1; then
+  BUN_BIN="$(command -v bun)"
+fi
+
+exec "${BUN_BIN}" --no-env-file "${PLUGIN_DIR}/opencode-provider.ts" "$@"
