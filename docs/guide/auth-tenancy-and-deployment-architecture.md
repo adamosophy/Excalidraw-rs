@@ -1,6 +1,6 @@
 # Whitepaper: GitHub AOTA Identity, Browser Remembrance & Zero-Staleness Deployment
 
-> **Location:** `docs/guide/auth-tenancy-and-deployment-architecture.md` · **Audience:** Project Owners, Security Reviewers, DevOps & Collaborators · **Governing ADRs:** [`005`](../adr/005-factory.md), [`005/004`](../adr/005-factory/004-oauth-tenancy.md)
+> **Location:** `docs/guide/auth-tenancy-and-deployment-architecture.md` · **Audience:** Project Owners, Security Reviewers, DevOps & Collaborators · **Governing ADRs:** [`005`](../adr/005-factory.md), [`005/001`](../adr/005-factory/001-archon-opencode.md), [`005/004`](../adr/005-factory/004-oauth-tenancy.md), [`005/006`](../adr/005-factory/006-ui-standards.md)
 
 ---
 
@@ -47,6 +47,11 @@ Because ExoFactory streams live workspace updates over Server-Sent Events (`/api
 1. Every `/api/events` SSE connection binds to its caller's authenticated identity (`githubSessionToken`, `exofactory_gw_session`, and active project/layer selection).
 2. Each `broadcastLiveSnapshot()` tick builds shared GitHub/CI telemetry once, then projects per-client `githubAuth`, `activeProject`, `projects`, `memoryLayer`, and `activeBranch` independently onto each open stream.
 3. On initial load, `App` waits for `/api/auth/gateway-session` (`gatewayChecked === true`) before rendering the workspace shell, preventing any brief pre-auth flash of protected UI elements.
+
+### 2.5 Per-User UI Preferences & Host Operations
+
+* **Server-Verified Per-User Preferences (`GET/PUT /api/user/preferences`):** Collapsible section headers and inline `?` help-panel open states persist in the DBOS `user_preferences` table keyed by the server-verified authenticated user (`github:<login>` or `operator`), rather than browser-global `localStorage`. Different users logging in on separate sessions or browsers keep clean independent layout state, and unauthenticated visitors never overwrite user preferences.
+* **Approval-Gated Tool Upgrades & Archon Service Control (`POST /api/tools/upgrade`, `POST /api/archon/restart`):** Periodic discovery runs strictly with `--check-only` so pending releases populate `queued-upgrades.json` and surface an approval notice without modifying binaries automatically. Both **Approve & Upgrade** (`POST /api/tools/upgrade`) and **Restart Archon** (`POST /api/archon/restart`) are covered by `HOST_MUTATION_PATHS` on the gateway (requiring repository write/maintainer permission or an Operator token), while **`GET /api/archon/status`** telemetry exposes startup stage, event lists, and post-upgrade boot diagnostics inside the **`Archon`** tab. If the top approval banner is dismissed, queued upgrades continue waiting inside **Tool Inventory** and **Archon Orchestrator Configuration**.
 
 ---
 
@@ -128,5 +133,5 @@ ExoFactory eliminates CDN staleness and arbitrary sleep loops completely:
 | --- | --- | --- |
 | **Virtual Memory Safety** | `1 GB zstd zram` (priority `100`) + `3 GB /swapfile` (`priority 10`) | Absorbs brief startup bursts without OOM-killing existing web services |
 | **Runtime Dependencies** | `gateway-deps` installs **`express` only** on VPS; Vite/React/Tailwind build strictly in CI | Saves hundreds of megabytes of Node dependencies and build RAM on host |
-| **Systemd Units** | 5 memory-capped services (`cbm`, `ladybug`, `decision`, `archon`, `gateway`) + detached `exofactory-update.service` | Prevents runaway growth and lets `exofactory-gateway.service` update and restart itself safely |
+| **Systemd Units & Archon Diagnostics** | Memory-capped supporting services (`cbm`, `architecture-store`, `decision`, `gateway`) + uncapped `exofactory-archon` (preserving natural crash diagnostics) + detached `exofactory-update.service`, monitored via `/api/archon/status` | Isolates supporting daemons on the `2 GB` server while leaving `exofactory-archon` uncapped by OS cgroups so genuine crash causes and post-upgrade startup event history remain directly visible |
 | **Reverse Proxy (`Nginx` / `Caddy`)** | Blocks `/internal/*` (`403`), disables buffering (`X-Accel-Buffering: no`) for `/api/events` & Archon SSE, supports `sites-enabled` and `conf.d` with `nginx -t` rollback | Protects internal routes and guarantees real-time SSE responsiveness without breaking existing `:80`/`:443` sites |

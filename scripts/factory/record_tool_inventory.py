@@ -65,7 +65,7 @@ def _venv_versions(py_path: Path, pkgs: list[str]) -> dict[str, str]:
 
 def _read_existing_inventory() -> dict[str, Any]:
     candidates = [CACHE_DIR / "tool-inventory.json", APPLET_ROOT / JSON_REL, REPO_DIR / JSON_REL]
-    best: dict[str, Any] = {"schemaVersion": 1, "policy": "unpinned-auto-upgrade", "tools": {}, "history": []}
+    best: dict[str, Any] = {"schemaVersion": 1, "policy": "approval-gated-upgrade", "tools": {}, "history": []}
     for path in candidates:
         if not path.is_file():
             continue
@@ -76,7 +76,7 @@ def _read_existing_inventory() -> dict[str, Any]:
         except Exception:
             pass
     best.setdefault("schemaVersion", 1)
-    best["policy"] = "unpinned-auto-upgrade"
+    best["policy"] = "approval-gated-upgrade"
     best.setdefault("tools", {})
     best.setdefault("history", [])
     return best
@@ -284,13 +284,13 @@ def render_markdown(inv: dict[str, Any]) -> str:
     lines = [
         "# Factory Tech Stack Inventory & Upgrade History",
         "",
-        "All Mission Control facilitator tools run **unpinned** on an automatic-upgrade policy so the Software Factory always adopts compatible upstream improvements, capabilities, and protocol expectations across resets and scheduled checks.",
+        "All ExoFactory facilitator tools use an **approval-gated upgrade policy**: upstream updates are discovered and queued automatically, then applied strictly after explicit approval.",
         "",
-        f"- **Policy:** `{inv.get('policy', 'unpinned-auto-upgrade')}`",
+        f"- **Policy:** `{inv.get('policy', 'approval-gated-upgrade')}`",
         f"- **Last Checked:** `{inv.get('lastCheckedAt', '')}`",
         f"- **Tracked Tools:** `{len(tools)}`",
         "",
-        "## Active Unpinned Tool Inventory",
+        "## Active Tool Inventory",
         "",
         "| Tool | Active Version | Upstream Source | Role | Last Updated (UTC) |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -338,9 +338,9 @@ def main() -> None:
         if cur_ver and cur_ver not in ("not-installed", "pending"):
             if prev_ver != cur_ver:
                 reason = (
-                    "Automatic upstream upgrade (unpinned policy)"
+                    "Approved upstream upgrade"
                     if prev_ver and prev_ver not in ("not-installed", "pending")
-                    else "Baseline unpinned inventory recorded"
+                    else "Baseline tool inventory recorded"
                 )
                 entry = {
                     "timestamp": now,

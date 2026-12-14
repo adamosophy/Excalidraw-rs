@@ -446,13 +446,25 @@ def _normalize_files(files: Any) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for item in files:
-        cleaned = _clean_text(item, 260)
+        cleaned = _clean_text(item, 512)
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             out.append(cleaned)
-        if len(out) >= 120:
-            break
     return out
+
+
+def _normalize_metadata_value(val: Any) -> Any:
+    if isinstance(val, (str, int, float, bool)) or val is None:
+        return _clean_text(val, 16000) if isinstance(val, str) else val
+    if isinstance(val, list):
+        return [_normalize_metadata_value(x) for x in val]
+    if isinstance(val, dict):
+        return {
+            _clean_text(sk, 120): _normalize_metadata_value(sv)
+            for sk, sv in val.items()
+            if _clean_text(sk, 120)
+        }
+    return _clean_text(val, 4000)
 
 
 def _normalize_metadata(meta: Any) -> dict[str, Any]:
@@ -464,19 +476,11 @@ def _normalize_metadata(meta: Any) -> dict[str, Any]:
     if not isinstance(meta, dict):
         return {}
     clean: dict[str, Any] = {}
-    for k, v in list(meta.items())[:40]:
-        key = _clean_text(k, 80)
+    for k, v in meta.items():
+        key = _clean_text(k, 120)
         if not key:
             continue
-        if isinstance(v, (str, int, float, bool)) or v is None:
-            clean[key] = _clean_text(v, 4000) if isinstance(v, str) else v
-        elif isinstance(v, list):
-            clean[key] = [_clean_text(x, 600) for x in v[:30]]
-        elif isinstance(v, dict):
-            sub = {}
-            for sk, sv in list(v.items())[:20]:
-                sub[_clean_text(sk, 80)] = _clean_text(sv, 1000)
-            clean[key] = sub
+        clean[key] = _normalize_metadata_value(v)
     return clean
 
 
@@ -506,8 +510,8 @@ def _build_metadata_search_text(meta: dict[str, Any]) -> str:
         if isinstance(val, str) and val.strip():
             parts.append(val.strip())
         elif isinstance(val, list):
-            parts.extend(str(item).strip() for item in val[:10] if str(item).strip())
-    return "\n".join(parts)[:16000]
+            parts.extend(str(item).strip() for item in val if str(item).strip())
+    return "\n".join(parts)[:32000]
 
 
 def _compute_deterministic_ids(payload: dict[str, Any]) -> tuple[str, str]:
@@ -640,6 +644,31 @@ def _init_sqlite_schema() -> None:
                     new.repo_id, new.branch, new.action_type, new.files_text, new.metadata_search_text
                 );
             END;
+
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_key TEXT NOT NULL,
+                pref_key TEXT NOT NULL,
+                pref_value TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_key, pref_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS resolved_questions (
+                question_key TEXT PRIMARY KEY,
+                parent_event_id TEXT NOT NULL,
+                question_text TEXT NOT NULL,
+                resolution_decision_id TEXT NOT NULL DEFAULT '',
+                answer_text TEXT NOT NULL DEFAULT '',
+                resolved_by_login TEXT NOT NULL DEFAULT '',
+                resolved_by_email TEXT NOT NULL DEFAULT '',
+                doc_path TEXT NOT NULL DEFAULT '',
+                repo_id TEXT NOT NULL DEFAULT 'excalidraw-rs',
+                branch TEXT NOT NULL DEFAULT 'main',
+                visibility TEXT NOT NULL DEFAULT 'shared',
+                resolved_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_resolved_questions_repo
+                ON resolved_questions(repo_id, resolved_at DESC);
             """
         )
         conn.commit()
@@ -685,6 +714,31 @@ def _init_postgres_schema(pg_url: str) -> None:
                     ON session_events(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_pg_session_events_tsv
                     ON session_events USING GIN (search_tsv);
+
+                CREATE TABLE IF NOT EXISTS user_preferences (
+                    user_key TEXT NOT NULL,
+                    pref_key TEXT NOT NULL,
+                    pref_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (user_key, pref_key)
+                );
+
+                CREATE TABLE IF NOT EXISTS resolved_questions (
+                    question_key TEXT PRIMARY KEY,
+                    parent_event_id TEXT NOT NULL,
+                    question_text TEXT NOT NULL,
+                    resolution_decision_id TEXT NOT NULL DEFAULT '',
+                    answer_text TEXT NOT NULL DEFAULT '',
+                    resolved_by_login TEXT NOT NULL DEFAULT '',
+                    resolved_by_email TEXT NOT NULL DEFAULT '',
+                    doc_path TEXT NOT NULL DEFAULT '',
+                    repo_id TEXT NOT NULL DEFAULT 'excalidraw-rs',
+                    branch TEXT NOT NULL DEFAULT 'main',
+                    visibility TEXT NOT NULL DEFAULT 'shared',
+                    resolved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_pg_resolved_questions_repo
+                    ON resolved_questions(repo_id, resolved_at DESC);
                 """
             )
         conn.commit()
@@ -1361,6 +1415,425 @@ def get_session_status(repo_id: str | None = None) -> dict[str, Any]:
     }
 
 
+def _question_key(parent_event_id: str, question_text: str) -> str:
+    seed = f"{parent_event_id.strip()}::{question_text.strip().lower()}"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+
+
+def _normalize_user_key(user_key: str | None) -> str:
+    raw = _clean_text(user_key, 160).lower()
+    if not raw:
+        raise ValueError("user_key is required")
+    return raw
+
+
+def get_user_preferences(user_key: str) -> dict[str, Any]:
+    info = ensure_initialized()
+    norm_user = _normalize_user_key(user_key)
+    pg_url = _resolve_postgres_url()
+    prefs: dict[str, Any] = {}
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT pref_key, pref_value FROM user_preferences WHERE user_key = %s",
+                        (norm_user,),
+                    )
+                    for row in cur.fetchall():
+                        prefs[str(row["pref_key"])] = row["pref_value"]
+            return {"ok": True, "userKey": norm_user, "preferences": prefs, **info}
+        except Exception as exc:
+            logger.warning("Postgres get_user_preferences failed, reading SQLite: %s", exc)
+
+    with _connect_sqlite(read_only=True) as conn:
+        for row in conn.execute(
+            "SELECT pref_key, pref_value FROM user_preferences WHERE user_key = ?",
+            (norm_user,),
+        ).fetchall():
+            try:
+                prefs[str(row["pref_key"])] = json.loads(row["pref_value"])
+            except Exception:
+                prefs[str(row["pref_key"])] = row["pref_value"]
+    return {"ok": True, "userKey": norm_user, "preferences": prefs, **info}
+
+
+def set_user_preference(user_key: str, pref_key: str, pref_value: Any) -> dict[str, Any]:
+    ensure_initialized()
+    norm_user = _normalize_user_key(user_key)
+    norm_key = _clean_text(pref_key, 120)
+    if not norm_key:
+        raise ValueError("pref_key is required")
+    now = _iso_now()
+    encoded = json.dumps(pref_value)
+    pg_url = _resolve_postgres_url()
+
+    with _connect_sqlite(read_only=False) as conn:
+        conn.execute(
+            """
+            INSERT INTO user_preferences (user_key, pref_key, pref_value, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_key, pref_key) DO UPDATE SET
+                pref_value = excluded.pref_value,
+                updated_at = excluded.updated_at
+            """,
+            (norm_user, norm_key, encoded, now),
+        )
+        conn.commit()
+
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=6) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO user_preferences (user_key, pref_key, pref_value, updated_at)
+                        VALUES (%s, %s, %s::jsonb, %s::timestamptz)
+                        ON CONFLICT(user_key, pref_key) DO UPDATE SET
+                            pref_value = EXCLUDED.pref_value,
+                            updated_at = EXCLUDED.updated_at
+                        """,
+                        (norm_user, norm_key, encoded, now),
+                    )
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Postgres set_user_preference failed (saved to SQLite): %s", exc)
+
+    return get_user_preferences(norm_user)
+
+
+def list_open_questions(
+    *,
+    repo_id: str | None = None,
+    branch: str | None = None,
+    visibility: str | None = "all",
+    github_login: str | None = None,
+    author_email: str | None = None,
+    include_resolved: bool = False,
+) -> dict[str, Any]:
+    info = ensure_initialized()
+    pg_url = _resolve_postgres_url()
+
+    where_parts: list[str] = []
+    params: list[Any] = []
+    is_pg = bool(_dbos_mode == "postgres" and pg_url and HAS_PSYCOPG)
+
+    if repo_id:
+        where_parts.append("repo_id = %s" if is_pg else "repo_id = ?")
+        params.append(_normalize_repo(repo_id))
+    if branch:
+        where_parts.append("branch = %s" if is_pg else "branch = ?")
+        params.append(_normalize_branch(branch))
+    vis_sql, vis_params = _build_visibility_clause(visibility, github_login, author_email, pg=is_pg)
+    where_parts.append(vis_sql)
+    params.extend(vis_params)
+    where_sql = " AND ".join(where_parts) if where_parts else "1=1"
+
+    event_rows: list[dict[str, Any]] = []
+    resolved_map: dict[str, dict[str, Any]] = {}
+
+    if is_pg and pg_url:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"""
+                        SELECT * FROM session_events
+                        WHERE {where_sql}
+                          AND (
+                            (jsonb_typeof(metadata->'openQuestions') = 'array' AND jsonb_array_length(metadata->'openQuestions') > 0)
+                            OR (jsonb_typeof(metadata->'openQuestions') = 'string' AND COALESCE(metadata->>'openQuestions', '') <> '')
+                          )
+                        ORDER BY created_at DESC, id DESC
+                        """,
+                        params,
+                    )
+                    event_rows = [dict(r) for r in cur.fetchall()]
+                    cur.execute("SELECT * FROM resolved_questions")
+                    for r in cur.fetchall():
+                        resolved_map[str(r["question_key"])] = dict(r)
+        except Exception as exc:
+            logger.warning("Postgres list_open_questions failed, reading SQLite: %s", exc)
+            is_pg = False
+
+    if not is_pg:
+        with _connect_sqlite(read_only=True) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM session_events
+                WHERE {where_sql}
+                  AND COALESCE(json_extract(metadata, '$.openQuestions'), '') <> ''
+                ORDER BY created_at DESC, id DESC
+                """,
+                params,
+            ).fetchall()
+            event_rows = [dict(r) for r in rows]
+            for r in conn.execute("SELECT * FROM resolved_questions").fetchall():
+                resolved_map[str(r["question_key"])] = dict(r)
+
+    items: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    unresolved_count = 0
+    resolved_count = 0
+
+    for raw_row in event_rows:
+        ev = _row_to_event(raw_row)
+        raw_qs = ev.get("metadata", {}).get("openQuestions")
+        q_list: list[str] = []
+        if isinstance(raw_qs, list):
+            q_list = [str(x).strip() for x in raw_qs if str(x).strip()]
+        elif isinstance(raw_qs, str) and raw_qs.strip():
+            q_list = [line.strip().lstrip("-*• ").strip() for line in raw_qs.splitlines() if line.strip()]
+        for q_text in q_list:
+            q_key = _question_key(ev["eventId"], q_text)
+            if q_key in seen_keys:
+                continue
+            seen_keys.add(q_key)
+            res_row = resolved_map.get(q_key)
+            is_resolved = res_row is not None
+            if is_resolved:
+                resolved_count += 1
+            else:
+                unresolved_count += 1
+            if is_resolved and not include_resolved:
+                continue
+            res_at_raw = res_row.get("resolved_at") if res_row else None
+            res_at_iso = (
+                res_at_raw.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+                if isinstance(res_at_raw, datetime.datetime)
+                else (str(res_at_raw) if res_at_raw else None)
+            )
+            items.append(
+                {
+                    "questionKey": q_key,
+                    "eventId": ev["eventId"],
+                    "eventTitle": ev["title"],
+                    "question": q_text,
+                    "author": ev["githubLogin"] or ev["authorEmail"],
+                    "githubLogin": ev["githubLogin"],
+                    "authorEmail": ev["authorEmail"],
+                    "repoId": ev["repoId"],
+                    "branch": ev["branch"],
+                    "visibility": ev["visibility"],
+                    "filesChanged": ev["filesChanged"],
+                    "createdAt": ev["createdAt"],
+                    "resolved": is_resolved,
+                    "answer": str(res_row.get("answer_text") or "") if res_row else "",
+                    "resolutionDecisionId": str(res_row.get("resolution_decision_id") or "") if res_row else "",
+                    "resolvedBy": (
+                        str(res_row.get("resolved_by_login") or res_row.get("resolved_by_email") or "")
+                        if res_row
+                        else ""
+                    ),
+                    "resolvedAt": res_at_iso,
+                    "docPath": str(res_row.get("doc_path") or "") if res_row else "",
+                }
+            )
+
+    return {
+        "ok": True,
+        "openQuestions": items,
+        "unresolvedCount": unresolved_count,
+        "resolvedCount": resolved_count,
+        **info,
+    }
+
+
+def resolve_open_question(
+    *,
+    parent_event_id: str,
+    question: str,
+    answer: str,
+    doc_path: str = "",
+    repo_id: str | None = None,
+    branch: str = "main",
+    visibility: str = "shared",
+    github_login: str = "",
+    author_email: str = "",
+    update_workflow: bool = True,
+) -> dict[str, Any]:
+    clean_parent = _clean_text(parent_event_id, 120)
+    clean_q = _clean_text(question, 4000)
+    clean_a = _clean_text(answer, 8000)
+    clean_doc = _clean_text(doc_path, 400)
+    if not clean_parent or not clean_q or not clean_a:
+        raise ValueError("parentEventId, question, and answer are required")
+
+    q_key = _question_key(clean_parent, clean_q)
+    norm_repo = _normalize_repo(repo_id)
+    norm_branch = _normalize_branch(branch)
+    norm_vis = _normalize_visibility(visibility)
+    now = _iso_now()
+
+    decision_event = record_session_event(
+        {
+            "repoId": norm_repo,
+            "branch": norm_branch,
+            "visibility": norm_vis,
+            "githubLogin": github_login,
+            "authorEmail": author_email,
+            "sessionId": "open-question-resolution",
+            "actionType": "decision",
+            "title": f"Resolved open question: {clean_q[:120]}",
+            "summary": f"Question: {clean_q}\n\nOwner Decision: {clean_a}",
+            "filesChanged": [clean_doc] if clean_doc else [],
+            "status": "ok",
+            "metadata": {
+                "resolvedQuestionKey": q_key,
+                "parentEventId": clean_parent,
+                "resolvedQuestion": clean_q,
+                "decisions": clean_a,
+                "docPath": clean_doc,
+                "feedDocsAndWorkflows": bool(update_workflow),
+            },
+        }
+    )
+
+    decision_id = str(decision_event.get("eventId") or "")
+    pg_url = _resolve_postgres_url()
+
+    with _connect_sqlite(read_only=False) as conn:
+        conn.execute(
+            """
+            INSERT INTO resolved_questions (
+                question_key, parent_event_id, question_text, resolution_decision_id,
+                answer_text, resolved_by_login, resolved_by_email, doc_path,
+                repo_id, branch, visibility, resolved_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(question_key) DO UPDATE SET
+                resolution_decision_id = excluded.resolution_decision_id,
+                answer_text = excluded.answer_text,
+                resolved_by_login = excluded.resolved_by_login,
+                resolved_by_email = excluded.resolved_by_email,
+                doc_path = excluded.doc_path,
+                resolved_at = excluded.resolved_at
+            """,
+            (
+                q_key,
+                clean_parent,
+                clean_q,
+                decision_id,
+                clean_a,
+                _clean_text(github_login, 80),
+                _clean_text(author_email, 160),
+                clean_doc,
+                norm_repo,
+                norm_branch,
+                norm_vis,
+                now,
+            ),
+        )
+        conn.commit()
+
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=6) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO resolved_questions (
+                            question_key, parent_event_id, question_text, resolution_decision_id,
+                            answer_text, resolved_by_login, resolved_by_email, doc_path,
+                            repo_id, branch, visibility, resolved_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz)
+                        ON CONFLICT(question_key) DO UPDATE SET
+                            resolution_decision_id = EXCLUDED.resolution_decision_id,
+                            answer_text = EXCLUDED.answer_text,
+                            resolved_by_login = EXCLUDED.resolved_by_login,
+                            resolved_by_email = EXCLUDED.resolved_by_email,
+                            doc_path = EXCLUDED.doc_path,
+                            resolved_at = EXCLUDED.resolved_at
+                        """,
+                        (
+                            q_key,
+                            clean_parent,
+                            clean_q,
+                            decision_id,
+                            clean_a,
+                            _clean_text(github_login, 80),
+                            _clean_text(author_email, 160),
+                            clean_doc,
+                            norm_repo,
+                            norm_branch,
+                            norm_vis,
+                            now,
+                        ),
+                    )
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Postgres resolve_open_question failed (saved to SQLite): %s", exc)
+
+    refreshed = list_open_questions(
+        repo_id=repo_id,
+        branch=branch,
+        visibility=visibility,
+        github_login=github_login,
+        author_email=author_email,
+    )
+    return {
+        "ok": True,
+        "questionKey": q_key,
+        "resolutionDecisionId": decision_id,
+        "event": decision_event,
+        **refreshed,
+    }
+
+
+def append_event_metadata(event_id: str, extra_meta: dict[str, Any]) -> dict[str, Any]:
+    info = ensure_initialized()
+    clean_id = _clean_text(event_id, 120)
+    if not clean_id:
+        raise ValueError("eventId is required")
+    clean_extra = _normalize_metadata(extra_meta)
+    pg_url = _resolve_postgres_url()
+    updated_event: dict[str, Any] | None = None
+
+    with _connect_sqlite(read_only=False) as conn:
+        row = conn.execute("SELECT * FROM session_events WHERE event_id = ?", (clean_id,)).fetchone()
+        if row:
+            ev = _row_to_event(dict(row))
+            merged = {**(ev.get("metadata") or {}), **clean_extra}
+            search_text = _build_metadata_search_text(merged)
+            conn.execute(
+                "UPDATE session_events SET metadata = ?, metadata_search_text = ? WHERE event_id = ?",
+                (json.dumps(merged), search_text, clean_id),
+            )
+            conn.commit()
+            updated_row = conn.execute("SELECT * FROM session_events WHERE event_id = ?", (clean_id,)).fetchone()
+            if updated_row:
+                updated_event = _row_to_event(dict(updated_row))
+
+    if _dbos_mode == "postgres" and pg_url and HAS_PSYCOPG:
+        try:
+            with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT * FROM session_events WHERE event_id = %s", (clean_id,))
+                    row = cur.fetchone()
+                    if row:
+                        ev = _row_to_event(dict(row))
+                        merged = {**(ev.get("metadata") or {}), **clean_extra}
+                        search_text = _build_metadata_search_text(merged)
+                        cur.execute(
+                            """
+                            UPDATE session_events
+                            SET metadata = %s::jsonb, metadata_search_text = %s
+                            WHERE event_id = %s
+                            RETURNING *
+                            """,
+                            (json.dumps(merged), search_text, clean_id),
+                        )
+                        u_row = cur.fetchone()
+                        if u_row:
+                            updated_event = _row_to_event(dict(u_row))
+                conn.commit()
+        except Exception as exc:
+            logger.warning("Postgres append_event_metadata failed: %s", exc)
+
+    if updated_event is None:
+        return {"ok": False, "error": f"Event '{clean_id}' not found", **info}
+    return {"ok": True, "event": updated_event, **info}
+
+
 def get_session_context(
     *,
     repo_id: str | None = None,
@@ -1383,26 +1856,25 @@ def get_session_context(
         visibility="shared",
         branch=branch,
         action_type="decision,discussion,chat-turn",
-        limit=10,
+        limit=40,
     )
     status = get_session_status(repo_id=repo_id)
-
-    open_questions: list[dict[str, str]] = []
-    for ev in recent_res["events"]:
-        qs = ev.get("metadata", {}).get("openQuestions")
-        if isinstance(qs, list):
-            for q in qs:
-                if str(q).strip():
-                    open_questions.append({"eventId": ev["eventId"], "question": str(q).strip(), "createdAt": ev["createdAt"]})
-        elif isinstance(qs, str) and qs.strip():
-            open_questions.append({"eventId": ev["eventId"], "question": qs.strip(), "createdAt": ev["createdAt"]})
+    oq_res = list_open_questions(
+        repo_id=repo_id,
+        branch=branch,
+        visibility=visibility,
+        github_login=github_login,
+        author_email=author_email,
+        include_resolved=False,
+    )
 
     return {
         "ok": True,
         "status": status,
         "recentEvents": recent_res["events"],
         "recentDecisions": decisions_res["events"],
-        "openQuestions": open_questions[:15],
+        "openQuestions": oq_res["openQuestions"],
+        "unresolvedOpenQuestionCount": oq_res["unresolvedCount"],
     }
 
 
@@ -1519,6 +1991,7 @@ def execute_read_only_sql(
 
     clean_sql = validate_read_only_sql(raw_sql or "")
     requested_page = max(1, int(page or 1))
+    # Justified UI pagination window: 200 rows per page keeps browser DOM snappy while Previous/Next reach 100% of totalRows.
     effective_page_size = max(1, min(200, int(page_size or limit or 200)))
     t0 = time.monotonic()
 
@@ -1530,6 +2003,7 @@ def execute_read_only_sql(
         with psycopg.connect(pg_url, connect_timeout=6, row_factory=dict_row) as conn:
             with conn.cursor() as cur:
                 cur.execute("BEGIN READ ONLY")
+                # Justified VPS safety bound: stops runaway ad-hoc read-only user SQL queries after 3s on shared 2 GB hardware.
                 cur.execute("SET LOCAL statement_timeout = '3000ms'")
                 cur.execute(count_sql)
                 count_row = cur.fetchone()
@@ -1732,7 +2206,7 @@ def run_opencode_with_dbos(
             "actionType": "work",
             "title": f"OpenCode ({tier.upper()}: {chosen_model}) — {clean_prompt[:90]}",
             "summary": summary_tail or f"OpenCode run completed with exit code {proc.returncode}.",
-            "filesChanged": touched_files[:60],
+            "filesChanged": touched_files,
             "status": status_label,
             "metadata": {
                 "userPrompt": clean_prompt,
@@ -1832,6 +2306,29 @@ def _cli_main(argv: list[str]) -> int:
     p_oc.add_argument("--login", default="")
     p_oc.add_argument("--workdir", default=None)
     p_oc.add_argument("--timeout", type=int, default=240)
+
+    p_prefs_get = sub.add_parser("prefs-get")
+    p_prefs_get.add_argument("--user-key", required=True)
+
+    p_prefs_set = sub.add_parser("prefs-set")
+    p_prefs_set.add_argument("--json-stdin", action="store_true")
+    p_prefs_set.add_argument("--user-key", default="")
+    p_prefs_set.add_argument("--pref-key", default="")
+    p_prefs_set.add_argument("--pref-value", default="{}")
+
+    p_oq = sub.add_parser("open-questions")
+    p_oq.add_argument("--repo", default=None)
+    p_oq.add_argument("--branch", default=None)
+    p_oq.add_argument("--visibility", default="all")
+    p_oq.add_argument("--login", default=None)
+    p_oq.add_argument("--email", default=None)
+    p_oq.add_argument("--include-resolved", action="store_true")
+
+    p_oq_res = sub.add_parser("resolve-question")
+    p_oq_res.add_argument("--json-stdin", action="store_true")
+
+    p_app_meta = sub.add_parser("append-metadata")
+    p_app_meta.add_argument("--json-stdin", action="store_true")
 
     args = parser.parse_args(argv)
     try:
@@ -1952,6 +2449,40 @@ def _cli_main(argv: list[str]) -> int:
                 workdir=args.workdir,
                 timeout_sec=args.timeout,
             )
+        elif args.cmd == "prefs-get":
+            out = get_user_preferences(args.user_key)
+        elif args.cmd == "prefs-set":
+            if args.json_stdin:
+                pr = json.loads(sys.stdin.read() or "{}")
+                out = set_user_preference(pr.get("userKey") or "", pr.get("prefKey") or "", pr.get("prefValue"))
+            else:
+                out = set_user_preference(args.user_key, args.pref_key, json.loads(args.pref_value or "{}"))
+        elif args.cmd == "open-questions":
+            out = list_open_questions(
+                repo_id=args.repo,
+                branch=args.branch,
+                visibility=args.visibility,
+                github_login=args.login,
+                author_email=args.email,
+                include_resolved=args.include_resolved,
+            )
+        elif args.cmd == "resolve-question":
+            rq = json.loads(sys.stdin.read() or "{}") if args.json_stdin else {}
+            out = resolve_open_question(
+                parent_event_id=rq.get("parentEventId") or "",
+                question=rq.get("question") or "",
+                answer=rq.get("answer") or "",
+                doc_path=rq.get("docPath") or "",
+                repo_id=rq.get("repoId"),
+                branch=rq.get("branch") or "main",
+                visibility=rq.get("visibility") or "shared",
+                github_login=rq.get("githubLogin") or "",
+                author_email=rq.get("authorEmail") or "",
+                update_workflow=bool(rq.get("updateWorkflow", True)),
+            )
+        elif args.cmd == "append-metadata":
+            am = json.loads(sys.stdin.read() or "{}") if args.json_stdin else {}
+            out = append_event_metadata(am.get("eventId") or "", am.get("metadata") or {})
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 

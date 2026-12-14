@@ -397,20 +397,20 @@ UNIT
 
 cat > /etc/systemd/system/exofactory-archon.service <<UNIT
 [Unit]
-Description=ExoFactory Archon Console Backend & Web Server (127.0.0.1:$ARCHON_PORT)
+Description=ExoFactory Archon Backend & Web Server (127.0.0.1:$ARCHON_PORT)
 After=network-online.target exofactory-ladybug.service
 
 [Service]
 Type=simple
 EnvironmentFile=$ENV_FILE
+UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_APP_WEBHOOK_SECRET GITHUB_APP_SLUG GITHUB_APP_INSTALLATION_ID GITHUB_PAT GH_TOKEN GITHUB_TOKEN
 Environment=PORT=$ARCHON_PORT
 Environment=ARCHON_HOME=$RUNTIME_DIR/archon-home
 WorkingDirectory=$RUNTIME_DIR/Excalidraw-rs
 ExecStart=/bin/bash -c 'ARCHON_CUR=\$(readlink -f "$CACHE_DIR/archon/current" 2>/dev/null || true); [ -f "\$ARCHON_CUR/packages/cli/src/cli.ts" ] || ARCHON_CUR=\$(find "$CACHE_DIR/archon" -maxdepth 4 -path "*/packages/cli/src/cli.ts" | head -n 1 | xargs -r dirname | xargs -r dirname | xargs -r dirname); exec /usr/local/bin/bun "\$ARCHON_CUR/packages/cli/src/cli.ts" serve --port $ARCHON_PORT'
 Restart=always
 RestartSec=5
-MemoryHigh=260M
-MemoryMax=420M
+# No OS cgroup memory cap on exofactory-archon.service so crash causes remain directly observable.
 
 [Install]
 WantedBy=multi-user.target

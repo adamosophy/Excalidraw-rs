@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Edit3,
   Eye,
@@ -9,11 +10,12 @@ import {
   RotateCcw,
   Save,
 } from 'lucide-react';
+import { useUserHeaderState } from '../hooks/useUserHeaderState';
 import type { RepoDocItem } from '../types';
+import { CollapsibleSectionCard } from './CollapsibleSectionCard';
 import { MarkdownViewer } from './MarkdownViewer';
 
 type DocViewMode = 'rendered' | 'raw' | 'edit';
-const SPECS_LIST_COLLAPSED_KEY = 'mc.specs.listCollapsed';
 const SPECS_LIST_WIDTH_PX_KEY = 'mc.specs.listWidthPx';
 const DEFAULT_LIST_WIDTH_PX = 310;
 const MIN_LIST_WIDTH_PX = 210;
@@ -26,6 +28,8 @@ interface SpecsEditorPaneProps {
   selectedDocPath: string;
   onSelectDoc: (docPath: string) => void;
   onDocSynced?: () => void;
+  userIdentityKey?: string | null;
+  sessionToken?: string | null;
 }
 
 export function SpecsEditorPane({
@@ -33,15 +37,15 @@ export function SpecsEditorPane({
   selectedDocPath,
   onSelectDoc,
   onDocSynced,
+  userIdentityKey = null,
+  sessionToken = null,
 }: SpecsEditorPaneProps) {
   const [mode, setMode] = useState<DocViewMode>('rendered');
-  const [listCollapsed, setListCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(SPECS_LIST_COLLAPSED_KEY) === '1';
-    } catch {
-      return false;
-    }
+  const { isCollapsed, toggleCollapsed, isHelpOpen, toggleHelp } = useUserHeaderState({
+    userIdentityKey,
+    sessionToken,
   });
+  const listCollapsed = isCollapsed('panel-specs-list', false);
   const [listWidthPx, setListWidthPx] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem(SPECS_LIST_WIDTH_PX_KEY));
@@ -68,15 +72,7 @@ export function SpecsEditorPane({
   const [pendingDocSwitch, setPendingDocSwitch] = useState<string | null>(null);
 
   const toggleListCollapsed = () => {
-    setListCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(SPECS_LIST_COLLAPSED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore storage restrictions
-      }
-      return next;
-    });
+    toggleCollapsed('panel-specs-list', false);
   };
 
   useLayoutEffect(() => {
@@ -202,8 +198,8 @@ export function SpecsEditorPane({
       }
       setDocContent(draftContent);
       const syncLabel = payload.synced
-        ? `Saved & synced to LadybugDB (${payload.docsIndexed ?? documents.length} docs indexed)`
-        : 'Saved to workspace; LadybugDB watcher will sync shortly';
+        ? `Saved & synced to Architecture & Policy Memory (${payload.docsIndexed ?? documents.length} docs indexed)`
+        : 'Saved to workspace; Architecture & Policy Memory watcher will sync shortly';
       setSaveNotice(syncLabel);
       onDocSynced?.();
       if (afterSaveSwitchTo) {
@@ -231,41 +227,52 @@ export function SpecsEditorPane({
     >
       {/* Document List */}
       {!listCollapsed && (
-        <section
+        <div
           style={isSideBySide ? { width: `${renderedListWidthPx}px` } : undefined}
           className={`${
             isSideBySide ? 'shrink-0 h-full' : 'w-full max-h-64'
-          } rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden flex flex-col min-h-0`}
+          } flex flex-col min-h-0`}
         >
-          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
-            <h3 className="text-sm font-semibold text-[#e5e9f0] truncate">
-              Specs, ADRs &amp; Session Log
-            </h3>
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0 ml-2">
-              {documents.length}
-            </span>
-          </div>
-          <div className="divide-y divide-slate-800/80 flex-1 overflow-y-auto">
-            {documents.map((doc) => {
-              const active = doc.path === selectedDocPath;
-              return (
-                <button
-                  key={doc.path}
-                  type="button"
-                  onClick={() => requestSelectDoc(doc.path)}
-                  className={`w-full px-4 py-2.5 text-left transition-colors ${
-                    active ? 'bg-slate-800 text-[#e5e9f0]' : 'hover:bg-slate-800/40 text-slate-300'
-                  }`}
-                >
-                  <div className="text-xs font-medium truncate">{doc.title}</div>
-                  <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
-                    {doc.kind} · {doc.path}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+          <CollapsibleSectionCard
+            id="panel-specs-list"
+            title="Specs, ADRs & Session Log"
+            titleClassName="text-sm font-semibold text-[#e5e9f0]"
+            icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
+            explanation="Browse every ADR, technical guide, specification, and historical session log in the repository. Click any entry to inspect Rendered Markdown, Raw source, or edit and sync directly to Architecture & Policy Memory."
+            collapsed={false}
+            helpOpen={isHelpOpen('panel-specs-list')}
+            onToggleCollapse={toggleListCollapsed}
+            onToggleHelp={() => toggleHelp('panel-specs-list')}
+            className="h-full min-h-0"
+            fillHeight
+            rightMeta={
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {documents.length}
+              </span>
+            }
+          >
+            <div className="divide-y divide-slate-800/80 flex-1 overflow-y-auto">
+              {documents.map((doc) => {
+                const active = doc.path === selectedDocPath;
+                return (
+                  <button
+                    key={doc.path}
+                    type="button"
+                    onClick={() => requestSelectDoc(doc.path)}
+                    className={`w-full px-4 py-2.5 text-left transition-colors ${
+                      active ? 'bg-slate-800 text-[#e5e9f0]' : 'hover:bg-slate-800/40 text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-medium truncate">{doc.title}</div>
+                    <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                      {doc.kind} · {doc.path}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </CollapsibleSectionCard>
+        </div>
       )}
 
       {/* Side-by-Side Fixed List Width Drag Splitter */}
@@ -312,40 +319,50 @@ export function SpecsEditorPane({
       )}
 
       {/* Document Reader / In-Place Editor */}
-      <section className="flex-1 min-w-0 min-h-0 rounded-lg border border-slate-800 bg-slate-900/40 flex flex-col overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={toggleListCollapsed}
-              title={
-                listCollapsed
-                  ? 'Expand Specs, ADRs & Session Log'
-                  : 'Collapse Specs, ADRs & Session Log'
-              }
-              aria-label={
-                listCollapsed
-                  ? 'Expand Specs, ADRs & Session Log'
-                  : 'Collapse Specs, ADRs & Session Log'
-              }
-              aria-expanded={!listCollapsed}
-              className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0"
-            >
-              {listCollapsed ? (
-                <PanelLeftOpen className="w-4 h-4" />
-              ) : (
-                <PanelLeftClose className="w-4 h-4" />
-              )}
-            </button>
-            <span className="text-xs font-mono text-slate-300 truncate">{selectedDocPath}</span>
-            {isDirty && (
-              <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap shrink-0">
-                · Unsaved changes
-              </span>
+      <CollapsibleSectionCard
+        id="panel-specs-reader"
+        title={selectedDocPath || 'Document Reader'}
+        titleClassName="font-mono text-xs text-slate-200"
+        titleSuffix={
+          isDirty ? (
+            <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap shrink-0">
+              · Unsaved changes
+            </span>
+          ) : undefined
+        }
+        explanation="Read formatted Rendered Markdown, inspect Raw text, or Edit this document directly. Saving writes the file and updates Architecture & Policy Memory immediately."
+        collapsed={isCollapsed('panel-specs-reader', false)}
+        helpOpen={isHelpOpen('panel-specs-reader')}
+        onToggleCollapse={() => toggleCollapsed('panel-specs-reader', false)}
+        onToggleHelp={() => toggleHelp('panel-specs-reader')}
+        className="flex-1 min-w-0 min-h-0"
+        fillHeight
+        leftControls={
+          <button
+            type="button"
+            onClick={toggleListCollapsed}
+            title={
+              listCollapsed
+                ? 'Expand Specs, ADRs & Session Log'
+                : 'Collapse Specs, ADRs & Session Log'
+            }
+            aria-label={
+              listCollapsed
+                ? 'Expand Specs, ADRs & Session Log'
+                : 'Collapse Specs, ADRs & Session Log'
+            }
+            aria-expanded={!listCollapsed}
+            className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors shrink-0"
+          >
+            {listCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
             )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+          </button>
+        }
+        rightMeta={
+          <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
             <div className="inline-flex items-center p-0.5 rounded-md border border-slate-800 bg-slate-950">
               {(
                 [
@@ -401,8 +418,8 @@ export function SpecsEditorPane({
               </>
             )}
           </div>
-        </div>
-
+        }
+      >
         {pendingDocSwitch && (
           <div className="px-4 py-2.5 border-b border-amber-500/40 bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200">
             <span>You have unsaved edits in {selectedDocPath}.</span>
@@ -471,7 +488,7 @@ export function SpecsEditorPane({
                 className="w-full flex-1 min-h-[24rem] p-3.5 rounded-lg border border-slate-800 bg-slate-950 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none focus:border-blue-500 resize-y"
               />
               <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums shrink-0">
-                <span>Saving updates the workspace, runtime repo, and LadybugDB memory graph automatically.</span>
+                <span>Saving updates the workspace, runtime repo, and Architecture &amp; Policy Memory graph automatically.</span>
                 <span>{draftContent.split('\n').length} lines · Ctrl/Cmd+S to save</span>
               </div>
             </div>
@@ -487,7 +504,7 @@ export function SpecsEditorPane({
             />
           )}
         </div>
-      </section>
+      </CollapsibleSectionCard>
     </div>
   );
 }

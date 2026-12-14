@@ -8,6 +8,8 @@ import os from 'node:os';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
+  ArchonStartupEvent,
+  ArchonStartupStatus,
   ArchonTiers,
   BootstrapStatus,
   CodebaseRepoStats,
@@ -24,7 +26,6 @@ import type {
   GitHubPull,
   GitHubPushEvent,
   GitHubWorkflowRun,
-  LadybugVolumesSummary,
   McpActivityEvent,
   McpServerActivity,
   McpServerStatus,
@@ -38,6 +39,7 @@ import type {
   MemoryLayerMode,
   MemoryLesson,
   MemoryUpstreamMap,
+  MemoryVolumesSummary,
   ModuleCoverageItem,
   MonitorStatus,
   PendingChangeFile,
@@ -45,9 +47,11 @@ import type {
   PendingChangeStatus,
   PendingSideBySideRow,
   ProjectMemoryProfile,
+  QueuedUpgradeItem,
   RepoDocItem,
   RetrievalMetrics,
   ToolInventorySummary,
+  UserPreferencesPayload,
   WorkspaceState,
 } from './src/types';
 
@@ -84,27 +88,29 @@ const SEED_ARCHON_CONFIG = path.join(SEED_DIR, 'archon-config.yaml');
 const REHYDRATE_SCRIPT = path.join(RUNTIME_DIR, 'rehydrate.sh');
 const REHYDRATE_LOG = path.join(CACHE_DIR, 'rehydrate.log');
 const ARCHON_WEB_LOG = path.join(CACHE_DIR, 'archon-web.log');
+const ARCHON_INSTALL_LOG = path.join(CACHE_DIR, 'archon-install.log');
+const QUEUED_UPGRADES_FILE = path.join(CACHE_DIR, 'queued-upgrades.json');
 const FACTORY_ENV =
   process.env.FACTORY_REMOTE_ENV_FILE ||
   (fs.existsSync('/etc/exofactory/env')
     ? '/etc/exofactory/env'
     : path.join(FACTORY_HOME, '.factory-env'));
-const LADYBUG_HOST = '127.0.0.1';
-const LADYBUG_PORT = 3177;
-const LADYBUG_BASE_URL = `http://${LADYBUG_HOST}:${LADYBUG_PORT}`;
-const LADYBUG_HEALTH_URL = `${LADYBUG_BASE_URL}/health`;
-const LADYBUG_VOLUMES_URL = `${LADYBUG_BASE_URL}/volumes`;
-const LADYBUG_ACTIVITY_URL = `${LADYBUG_BASE_URL}/activity`;
-const LADYBUG_GRAPH_URL = `${LADYBUG_BASE_URL}/graph`;
-const LADYBUG_SYNC_URL = `${LADYBUG_BASE_URL}/sync`;
-const LADYBUG_PID_FILE = process.env.LADYBUG_PID_FILE || '/tmp/ladybug-mcp.pid';
-const LADYBUG_VENV_PY = path.join(CACHE_DIR, 'ladybug-venv/bin/python');
-const LADYBUG_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/ladybug_memory_mcp.py');
+const MEMORY_GRAPH_HOST = '127.0.0.1';
+const MEMORY_GRAPH_PORT = 3177;
+const MEMORY_GRAPH_BASE_URL = `http://${MEMORY_GRAPH_HOST}:${MEMORY_GRAPH_PORT}`;
+const MEMORY_GRAPH_HEALTH_URL = `${MEMORY_GRAPH_BASE_URL}/health`;
+const MEMORY_GRAPH_VOLUMES_URL = `${MEMORY_GRAPH_BASE_URL}/volumes`;
+const MEMORY_GRAPH_ACTIVITY_URL = `${MEMORY_GRAPH_BASE_URL}/activity`;
+const MEMORY_GRAPH_GRAPH_URL = `${MEMORY_GRAPH_BASE_URL}/graph`;
+const MEMORY_GRAPH_SYNC_URL = `${MEMORY_GRAPH_BASE_URL}/sync`;
+const MEMORY_GRAPH_PID_FILE = process.env.LADYBUG_PID_FILE || '/tmp/ladybug-mcp.pid';
+const MEMORY_GRAPH_VENV_PY = path.join(CACHE_DIR, 'ladybug-venv/bin/python');
+const MEMORY_GRAPH_MCP_SCRIPT = path.join(RUNTIME_DIR, 'bin/ladybug_memory_mcp.py');
 const SESSION_DBOS_SCRIPT = path.join(RUNTIME_DIR, 'bin/session_dbos.py');
-const LADYBUG_DB_PATH =
+const MEMORY_GRAPH_DB_PATH =
   process.env.LADYBUG_DB_PATH ||
   path.join(CACHE_DIR, 'ladybug-memory', `${GITHUB_REPO.toLowerCase()}.lbug`);
-const LADYBUG_LOG_FILE = path.join(CACHE_DIR, 'ladybug-memory/mcp-sse.log');
+const MEMORY_GRAPH_LOG_FILE = path.join(CACHE_DIR, 'ladybug-memory/mcp-sse.log');
 
 interface ServerAuthSession {
   token: string;
@@ -126,7 +132,7 @@ const BOOTSTRAP_PROJECT: ProjectMemoryProfile = {
   repoSlug: `${GITHUB_OWNER}/${GITHUB_REPO}`,
   githubRepoId: GITHUB_REPO.toLowerCase(),
   defaultBranch: 'main',
-  ladybugDb: path.basename(LADYBUG_DB_PATH),
+  memoryStoreId: path.basename(MEMORY_GRAPH_DB_PATH),
   cbmDbPath: `${GITHUB_REPO.toLowerCase()}.db`,
   canWriteCanonical: true,
   source: 'bootstrap',
@@ -614,7 +620,7 @@ function resolveActiveVolumeContext(req?: express.Request): ActiveVolumeContext 
   };
 }
 
-function buildLadybugVolumeUrl(baseUrl: string, ctx: ActiveVolumeContext): string {
+function buildMemoryVolumeUrl(baseUrl: string, ctx: ActiveVolumeContext): string {
   const url = new URL(baseUrl);
   url.searchParams.set('repoId', ctx.repoId);
   url.searchParams.set('layer', ctx.layer);
@@ -632,14 +638,14 @@ function buildRemoteVolumeHeaders(ctx: ActiveVolumeContext): Record<string, stri
   };
 }
 
-async function readLocalLadybugVolumes(): Promise<LadybugVolumesSummary> {
+async function readArchitectureVolumes(): Promise<MemoryVolumesSummary> {
   try {
-    const r = await fetch(LADYBUG_VOLUMES_URL, { signal: AbortSignal.timeout(1200) });
+    const r = await fetch(MEMORY_GRAPH_VOLUMES_URL, { signal: AbortSignal.timeout(5000) });
     if (r.ok) {
-      return (await r.json()) as LadybugVolumesSummary;
+      return (await r.json()) as MemoryVolumesSummary;
     }
   } catch {
-    // fallback summary when LadybugDB daemon is stopped/standby
+    // fallback summary when Architecture & Policy Store daemon is stopped/standby
   }
   return {
     ok: false,
@@ -670,7 +676,7 @@ function runSessionDbosCli<T>(
       });
       return;
     }
-    const pythonBin = fs.existsSync(LADYBUG_VENV_PY) ? LADYBUG_VENV_PY : 'python3';
+    const pythonBin = fs.existsSync(MEMORY_GRAPH_VENV_PY) ? MEMORY_GRAPH_VENV_PY : 'python3';
     const child = spawn(pythonBin, [scriptPath, ...args], {
       env: { ...withOpenCodeConfigEnv(loadFactoryEnv()), FACTORY_CACHE_DIR: CACHE_DIR },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -721,25 +727,26 @@ function runSessionDbosCli<T>(
 }
 
 async function callLocalSessionEngine<T>(
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT',
   pathWithQuery: string,
   cliArgs: string[],
   body?: unknown,
   stdinPayload?: unknown,
 ): Promise<{ status: number; data: T }> {
   try {
-    const res = await fetch(`${LADYBUG_BASE_URL}${pathWithQuery}`, {
+    const hasJsonBody = method === 'POST' || method === 'PUT';
+    const res = await fetch(`${MEMORY_GRAPH_BASE_URL}${pathWithQuery}`, {
       method,
-      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
-      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
-      signal: AbortSignal.timeout(4500),
+      headers: hasJsonBody ? { 'Content-Type': 'application/json' } : undefined,
+      body: hasJsonBody ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(6000),
     });
     const parsed = (await res.json()) as T;
     if (res.status !== 404) {
       return { status: res.status, data: parsed };
     }
   } catch {
-    // LadybugDB + DBOS daemon is not running (e.g. Thin Standby); execute DBOS SQLite script directly
+    // Architecture & Policy Store daemon unavailable; fall back to direct DBOS CLI
   }
   return runSessionDbosCli<T>(cliArgs, stdinPayload);
 }
@@ -781,6 +788,32 @@ function isRequestOperatorOrBearer(req?: express.Request): boolean {
   return isOperatorCookieValid(req);
 }
 
+function isOwnerOrOperator(req?: express.Request): boolean {
+  if (!IS_GATEWAY_MODE) return true;
+  if (!req) return true;
+  if (isRequestOperatorOrBearer(req)) return true;
+  const session = getSessionFromReq(req);
+  return Boolean(session?.user?.login && getOwnerLoginsSet().has(session.user.login.toLowerCase()));
+}
+
+function resolvePreferencesUserKey(req?: express.Request): string | null {
+  const session = getSessionFromReq(req);
+  if (session?.user?.login) {
+    return `github:${session.user.login.trim().toLowerCase()}`;
+  }
+  const headerUserKey = req ? String(req.headers['x-exo-pref-user'] || '').trim() : '';
+  if (IS_GATEWAY_MODE && headerUserKey && isRequestOperatorOrBearer(req)) {
+    return headerUserKey;
+  }
+  if (!IS_GATEWAY_MODE) {
+    return 'local-owner';
+  }
+  if (isRequestOperatorOrBearer(req)) {
+    return 'operator';
+  }
+  return null;
+}
+
 async function recordAutoSessionEvent(
   req: express.Request | undefined,
   event: {
@@ -791,7 +824,7 @@ async function recordAutoSessionEvent(
     metadata?: Record<string, unknown>;
     visibility?: 'shared' | 'personal';
   },
-): Promise<void> {
+): Promise<string | null> {
   try {
     const volCtx = resolveActiveVolumeContext(req);
     const actor = resolveSessionActorContext(req);
@@ -810,22 +843,23 @@ async function recordAutoSessionEvent(
       metadata: event.metadata || {},
     };
     if (REMOTE_CONFIG) {
-      await fetchRemoteJson('/api/session/events', {
+      const resp = await fetchRemoteJson<{ event?: { eventId?: string } }>('/api/session/events', {
         method: 'POST',
         headers: buildRemoteVolumeHeaders(volCtx),
         body: JSON.stringify(body),
-      }).catch(() => undefined);
-      return;
+      }).catch(() => null);
+      return resp?.data?.event?.eventId || null;
     }
-    await callLocalSessionEngine(
+    const localResp = await callLocalSessionEngine<{ event?: { eventId?: string } }>(
       'POST',
       '/session/events',
       ['record', '--json-stdin'],
       body,
       body,
     );
+    return localResp?.data?.event?.eventId || null;
   } catch {
-    // Non-blocking lifecycle telemetry
+    return null;
   }
 }
 const DECISION_HOST = '127.0.0.1';
@@ -1127,7 +1161,7 @@ function syncFactorySeedFiles(): void {
 
     const copies: Array<[string, string, number?, boolean?]> = [
       ['rehydrate.sh', REHYDRATE_SCRIPT, 0o755, true],
-      ['ladybug_memory_mcp.py', LADYBUG_MCP_SCRIPT, 0o755, true],
+      ['ladybug_memory_mcp.py', MEMORY_GRAPH_MCP_SCRIPT, 0o755, true],
       ['session_dbos.py', SESSION_DBOS_SCRIPT, 0o755, true],
       ['sync_ladybug_memory.py', path.join(RUNTIME_DIR, 'bin/sync_ladybug_memory.py'), 0o755, true],
       ['decision_mcp.py', DECISION_MCP_SCRIPT, 0o755, true],
@@ -1247,24 +1281,28 @@ function timingSafeTokenMatch(expected: string, actual: string): boolean {
 
 function hasLocalRuntimeCached(): boolean {
   const hasOc = Boolean(resolveBin(['/usr/local/bin/opencode', path.join(CACHE_DIR, 'bin/opencode')]));
-  const hasLb = fs.existsSync(LADYBUG_VENV_PY);
+  const hasMemoryGraph = fs.existsSync(MEMORY_GRAPH_VENV_PY);
   const archonPaths = getArchonRuntimePaths();
   const hasArchon = Boolean(archonPaths.webDist && fs.existsSync(path.join(archonPaths.webDist, 'index.html')));
-  return hasOc && hasLb && hasArchon;
+  return hasOc && hasMemoryGraph && hasArchon;
 }
 
 function isStandbyClientMode(): boolean {
   return !REMOTE_CONFIG && !IS_GATEWAY_MODE && !IS_SYSTEMD_MANAGED && !hasLocalRuntimeCached() && !rehydratePromise;
 }
 
-let ladybugProc: ChildProcess | null = null;
-let ladybugStarting: Promise<void> | null = null;
+let architectureGraphProc: ChildProcess | null = null;
+let architectureGraphStarting: Promise<void> | null = null;
 let decisionProc: ChildProcess | null = null;
 let decisionStarting: Promise<void> | null = null;
 let archonWebProc: ChildProcess | null = null;
 let archonWebStarting: Promise<void> | null = null;
 let cbmKeepaliveProc: ChildProcess | null = null;
 let shuttingDown = false;
+let archonStartupEvents: ArchonStartupEvent[] = [];
+let pendingUpgradeEventId: string | null = null;
+let pendingUpgradeBootFlushed = false;
+let lastNotifiedUpgradeSignature = '';
 
 let lastUpstreamCheckAt: string | null = null;
 let lastMemorySyncAt: string | null = null;
@@ -1319,9 +1357,9 @@ function ensureCodebaseMemoryKeepalive(): void {
   }
 }
 
-async function triggerLadybugSync(): Promise<{ ok: boolean; statusCode: number; stats?: Record<string, unknown> }> {
+async function syncArchitectureGraph(): Promise<{ ok: boolean; statusCode: number; stats?: Record<string, unknown> }> {
   try {
-    const res = await fetch(LADYBUG_SYNC_URL, {
+    const res = await fetch(MEMORY_GRAPH_SYNC_URL, {
       method: 'POST',
       signal: AbortSignal.timeout(8000),
     });
@@ -1334,28 +1372,27 @@ async function triggerLadybugSync(): Promise<{ ok: boolean; statusCode: number; 
   }
 }
 
-async function isLadybugHealthy(): Promise<boolean> {
+async function isArchitectureGraphHealthy(): Promise<boolean> {
   try {
-    const res = await fetch(LADYBUG_HEALTH_URL, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(MEMORY_GRAPH_HEALTH_URL, { signal: AbortSignal.timeout(5000) });
     return res.ok;
   } catch {
     return false;
   }
 }
 
-async function ensureLadybugMemoryServer(): Promise<void> {
+async function ensureArchitectureGraphServer(): Promise<void> {
   if (shuttingDown || IS_SYSTEMD_MANAGED || REMOTE_CONFIG || isStandbyClientMode()) return;
-  if (ladybugProc && !ladybugProc.killed && ladybugProc.exitCode === null) return;
-  if (ladybugStarting) return ladybugStarting;
+  if (architectureGraphProc && !architectureGraphProc.killed && architectureGraphProc.exitCode === null) return;
+  if (architectureGraphStarting) return architectureGraphStarting;
 
-  ladybugStarting = (async () => {
+  architectureGraphStarting = (async () => {
     syncFactorySeedFiles();
-    if (await isLadybugHealthy()) {
-      const syncCheck = await triggerLadybugSync();
-      // If a legacy LadybugDB daemon without /sync is running, upgrade only its recorded PID cleanly.
-      if (!syncCheck.ok && syncCheck.statusCode === 404 && fs.existsSync(LADYBUG_PID_FILE)) {
+    if (await isArchitectureGraphHealthy()) {
+      const syncCheck = await syncArchitectureGraph();
+      if (!syncCheck.ok && syncCheck.statusCode === 404 && fs.existsSync(MEMORY_GRAPH_PID_FILE)) {
         try {
-          const oldPid = Number(fs.readFileSync(LADYBUG_PID_FILE, 'utf-8').trim());
+          const oldPid = Number(fs.readFileSync(MEMORY_GRAPH_PID_FILE, 'utf-8').trim());
           if (Number.isInteger(oldPid) && oldPid > 1 && oldPid !== process.pid) {
             process.kill(oldPid, 'SIGTERM');
             await new Promise((r) => setTimeout(r, 800));
@@ -1367,20 +1404,20 @@ async function ensureLadybugMemoryServer(): Promise<void> {
         return;
       }
     }
-    if (!fs.existsSync(LADYBUG_VENV_PY) || !fs.existsSync(LADYBUG_MCP_SCRIPT)) return;
+    if (!fs.existsSync(MEMORY_GRAPH_VENV_PY) || !fs.existsSync(MEMORY_GRAPH_MCP_SCRIPT)) return;
 
-    fs.mkdirSync(path.dirname(LADYBUG_LOG_FILE), { recursive: true });
-    const logFd = fs.openSync(LADYBUG_LOG_FILE, 'a');
+    fs.mkdirSync(path.dirname(MEMORY_GRAPH_LOG_FILE), { recursive: true });
+    const logFd = fs.openSync(MEMORY_GRAPH_LOG_FILE, 'a');
     const child = spawn(
-      LADYBUG_VENV_PY,
+      MEMORY_GRAPH_VENV_PY,
       [
-        LADYBUG_MCP_SCRIPT,
+        MEMORY_GRAPH_MCP_SCRIPT,
         '--transport',
         'sse',
         '--host',
-        LADYBUG_HOST,
+        MEMORY_GRAPH_HOST,
         '--port',
-        String(LADYBUG_PORT),
+        String(MEMORY_GRAPH_PORT),
       ],
       {
         cwd: RUNTIME_DIR,
@@ -1389,20 +1426,19 @@ async function ensureLadybugMemoryServer(): Promise<void> {
       },
     );
     fs.closeSync(logFd);
-    ladybugProc = child;
+    architectureGraphProc = child;
 
     child.on('exit', (code) => {
-      if (ladybugProc === child) ladybugProc = null;
+      if (architectureGraphProc === child) architectureGraphProc = null;
       if (!shuttingDown && code !== 0) {
         setTimeout(() => {
-          void ensureLadybugMemoryServer();
+          void ensureArchitectureGraphServer();
         }, 3000);
       }
     });
 
-    for (let i = 0; i < 60; i += 1) {
-      if (child.exitCode !== null) break;
-      if (await isLadybugHealthy()) {
+    while (!shuttingDown && child.exitCode === null) {
+      if (await isArchitectureGraphHealthy()) {
         if (!rehydratePromise && fs.existsSync('/usr/local/bin/opencode')) {
           void execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
             env: loadFactoryEnv(),
@@ -1414,15 +1450,15 @@ async function ensureLadybugMemoryServer(): Promise<void> {
       await new Promise((r) => setTimeout(r, 250));
     }
   })().finally(() => {
-    ladybugStarting = null;
+    architectureGraphStarting = null;
   });
 
-  return ladybugStarting;
+  return architectureGraphStarting;
 }
 
 async function isDecisionHealthy(): Promise<boolean> {
   try {
-    const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(5000) });
     return res.ok;
   } catch {
     return false;
@@ -1447,12 +1483,12 @@ async function fetchDecisionHealth(): Promise<DecisionModelState> {
     error: standby
       ? 'Paused in Thin Standby Mode'
       : filesPresent
-        ? 'Starting decision server'
+        ? 'Starting decision evaluator'
         : 'Downloading Julia-1-ONNX weights',
   };
   if (standby) return fallback;
   try {
-    const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(DECISION_HEALTH_URL, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return { ...fallback, error: `HTTP ${res.status}` };
     return (await res.json()) as DecisionModelState;
   } catch {
@@ -1501,8 +1537,7 @@ async function ensureDecisionServer(): Promise<void> {
       }
     });
 
-    for (let i = 0; i < 80; i += 1) {
-      if (child.exitCode !== null) break;
+    while (!shuttingDown && child.exitCode === null) {
       if (await isDecisionHealthy()) {
         if (!rehydratePromise && fs.existsSync('/usr/local/bin/opencode')) {
           void execFileAsync('/usr/local/bin/opencode', ['service', 'restart'], {
@@ -1521,10 +1556,55 @@ async function ensureDecisionServer(): Promise<void> {
   return decisionStarting;
 }
 
+function pushArchonStartupEvent(
+  stage: string,
+  status: ArchonStartupEvent['status'],
+  message: string,
+  detail?: string,
+): void {
+  const prev = archonStartupEvents[archonStartupEvents.length - 1];
+  if (
+    prev &&
+    prev.stage === stage &&
+    prev.status === status &&
+    prev.message === message &&
+    (prev.detail || '') === (detail || '')
+  ) {
+    return;
+  }
+  archonStartupEvents.push({
+    ts: new Date().toISOString(),
+    stage,
+    status,
+    message,
+    ...(detail ? { detail } : {}),
+  });
+}
+
+function withArchonIsolatedEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of [
+    'GITHUB_APP_ID',
+    'GITHUB_APP_PRIVATE_KEY',
+    'GITHUB_APP_PRIVATE_KEY_PATH',
+    'GITHUB_APP_CLIENT_ID',
+    'GITHUB_APP_CLIENT_SECRET',
+    'GITHUB_APP_WEBHOOK_SECRET',
+    'GITHUB_APP_SLUG',
+    'GITHUB_APP_INSTALLATION_ID',
+    'GITHUB_PAT',
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+  ]) {
+    delete clean[key];
+  }
+  return clean;
+}
+
 async function isArchonWebHealthy(): Promise<boolean> {
   try {
     const res = await fetch(`http://127.0.0.1:${ARCHON_WEB_PORT}/api/health`, {
-      signal: AbortSignal.timeout(1000),
+      signal: AbortSignal.timeout(5000),
     });
     return res.ok;
   } catch {
@@ -1539,7 +1619,7 @@ async function ensureArchonCodebaseRegistered(): Promise<void> {
   if (!fs.existsSync(path.join(REPO_DIR, '.git'))) return;
   try {
     const listRes = await fetch(`http://127.0.0.1:${ARCHON_WEB_PORT}/api/codebases`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(5000),
     });
     if (!listRes.ok) return;
     const items = (await listRes.json()) as Array<{ path?: string; name?: string }>;
@@ -1554,7 +1634,7 @@ async function ensureArchonCodebaseRegistered(): Promise<void> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: REPO_DIR }),
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(6000),
     });
     if (addRes.ok) {
       archonCodebaseRegistered = true;
@@ -1562,6 +1642,137 @@ async function ensureArchonCodebaseRegistered(): Promise<void> {
   } catch {
     // Ignore transient startup error
   }
+}
+
+async function readArchonStartupStatus(): Promise<ArchonStartupStatus> {
+  const archonPaths = getArchonRuntimePaths();
+  const ready = await isArchonWebHealthy();
+  const hasCheckout = Boolean(archonPaths.checkoutDir && fs.existsSync(archonPaths.checkoutDir));
+  const hasCli = Boolean(
+    hasCheckout && fs.existsSync(path.join(archonPaths.checkoutDir, 'packages/cli/src/cli.ts')),
+  );
+  const hasPinoPretty = Boolean(
+    hasCheckout && fs.existsSync(path.join(archonPaths.checkoutDir, 'node_modules/pino-pretty')),
+  );
+  const hasWebDist = Boolean(
+    archonPaths.webDist && fs.existsSync(path.join(archonPaths.webDist, 'index.html')),
+  );
+
+  let pid: number | null =
+    archonWebProc && archonWebProc.exitCode === null ? (archonWebProc.pid ?? null) : null;
+  let systemdState = IS_SYSTEMD_MANAGED ? 'unknown' : archonWebProc ? 'supervised-child' : 'unstarted';
+  let memoryBytes: number | null = null;
+  let logTail = readLogTail(ARCHON_WEB_LOG, 25);
+  const installTail = readLogTail(ARCHON_INSTALL_LOG, 15);
+  if (installTail.length > 0 && (!hasPinoPretty || !ready)) {
+    logTail = [...installTail.map((l) => `[install] ${l}`), ...logTail].slice(-40);
+  }
+
+  if (IS_SYSTEMD_MANAGED) {
+    try {
+      const { stdout } = await execFileAsync(
+        'systemctl',
+        [
+          'show',
+          'exofactory-archon.service',
+          '--property=ActiveState,SubState,MainPID,MemoryCurrent,ExecMainStatus',
+        ],
+        { timeout: 5000 },
+      );
+      const props: Record<string, string> = {};
+      for (const line of stdout.split('\n')) {
+        const eq = line.indexOf('=');
+        if (eq > 0) props[line.slice(0, eq)] = line.slice(eq + 1).trim();
+      }
+      if (props.ActiveState) {
+        systemdState = props.SubState ? `${props.ActiveState} (${props.SubState})` : props.ActiveState;
+      }
+      const parsedPid = Number(props.MainPID || 0);
+      if (Number.isInteger(parsedPid) && parsedPid > 0) pid = parsedPid;
+      const parsedMem = Number(props.MemoryCurrent || '');
+      if (Number.isFinite(parsedMem) && parsedMem > 0) memoryBytes = parsedMem;
+    } catch {
+      // non-fatal if systemctl show unavailable
+    }
+    try {
+      const { stdout: jOut } = await execFileAsync(
+        'journalctl',
+        ['-u', 'exofactory-archon.service', '-n', '25', '--no-pager', '--output=short-iso'],
+        { timeout: 5000 },
+      );
+      const jLines = jOut.split('\n').filter(Boolean);
+      if (jLines.length > 0) logTail = jLines;
+    } catch {
+      // fall back to ARCHON_WEB_LOG
+    }
+  }
+
+  let error: string | null = null;
+  let stage = ready ? 'ready' : 'starting';
+  if (!hasCheckout) {
+    stage = 'missing-checkout';
+    error = 'Archon runtime checkout directory is missing.';
+  } else if (!hasCli || !hasWebDist) {
+    stage = 'missing-build';
+    error = !hasCli
+      ? 'Archon CLI entrypoint is missing from the runtime directory.'
+      : 'Archon web bundle (dist/index.html) is missing.';
+  } else if (!hasPinoPretty) {
+    stage = 'missing-dependencies';
+    error = 'Archon package dependencies (pino-pretty) did not finish installing.';
+  } else if (!ready) {
+    const failedLine = [...logTail]
+      .reverse()
+      .find((l) => /error|cannot find|failed|oom|killed|enoent/i.test(l));
+    if (systemdState.startsWith('failed') || systemdState.includes('auto-restart')) {
+      stage = 'service-restarting';
+      error = failedLine || `System service state: ${systemdState}`;
+    } else if (failedLine) {
+      error = failedLine;
+    }
+  }
+
+  if (ready) {
+    pushArchonStartupEvent(
+      'ready',
+      'done',
+      `Archon web server ready on port ${ARCHON_WEB_PORT}`,
+      archonPaths.tag || archonPaths.revision || undefined,
+    );
+  } else if (error) {
+    pushArchonStartupEvent(stage, 'error', error);
+  } else if (archonStartupEvents.length === 0) {
+    pushArchonStartupEvent('boot', 'active', 'Waiting for Archon web server health check');
+  }
+
+  const events = [...archonStartupEvents];
+  if (ready && pendingUpgradeEventId && !pendingUpgradeBootFlushed) {
+    pendingUpgradeBootFlushed = true;
+    void callLocalSessionEngine(
+      'POST',
+      '/session/events/append-metadata',
+      ['append-metadata', '--json-stdin'],
+      { eventId: pendingUpgradeEventId, metadata: { startupEvents: events } },
+      { eventId: pendingUpgradeEventId, metadata: { startupEvents: events } },
+    ).catch(() => {
+      pendingUpgradeBootFlushed = false;
+    });
+  }
+
+  return {
+    ok: true,
+    ready,
+    stage,
+    checkoutDir: archonPaths.checkoutDir || undefined,
+    tag: archonPaths.tag || undefined,
+    revision: archonPaths.revision || undefined,
+    pid,
+    systemdState,
+    memoryBytes,
+    error,
+    logTail,
+    events,
+  };
 }
 
 async function ensureArchonWebServer(): Promise<void> {
@@ -1573,7 +1784,9 @@ async function ensureArchonWebServer(): Promise<void> {
   if (archonWebStarting) return archonWebStarting;
 
   archonWebStarting = (async () => {
+    pushArchonStartupEvent('install-check', 'active', 'Checking Archon installation and web bundle');
     if (await isArchonWebHealthy()) {
+      pushArchonStartupEvent('ready', 'done', `Archon web server responding on :${ARCHON_WEB_PORT}`);
       await ensureArchonCodebaseRegistered();
       return;
     }
@@ -1585,15 +1798,36 @@ async function ensureArchonWebServer(): Promise<void> {
       !fs.existsSync(path.join(archonPaths.checkoutDir, 'packages/cli/src/cli.ts')) ||
       !fs.existsSync(path.join(archonPaths.webDist, 'index.html'))
     ) {
+      pushArchonStartupEvent(
+        'install-check',
+        'error',
+        'Archon runtime files or Bun executable missing',
+      );
       return;
+    }
+    pushArchonStartupEvent('install-check', 'done', 'Verified Archon runtime files and web bundle');
+    if (!fs.existsSync(path.join(archonPaths.checkoutDir, 'node_modules/pino-pretty'))) {
+      pushArchonStartupEvent(
+        'dependencies-check',
+        'error',
+        'Archon runtime dependencies missing (pino-pretty)',
+      );
+    } else {
+      pushArchonStartupEvent('dependencies-check', 'done', 'Verified Archon runtime dependencies');
     }
 
     fs.mkdirSync(path.dirname(ARCHON_WEB_LOG), { recursive: true });
     const logFd = fs.openSync(ARCHON_WEB_LOG, 'a');
-    const env = withOpenCodeConfigEnv(loadFactoryEnv());
+    const env = withArchonIsolatedEnv(withOpenCodeConfigEnv(loadFactoryEnv()));
     env.PORT = String(ARCHON_WEB_PORT);
     env.HOME = FACTORY_HOME;
     env.ARCHON_HOME = path.join(RUNTIME_DIR, 'archon-home');
+    pushArchonStartupEvent(
+      'spawn',
+      'active',
+      `Starting Archon process on port ${ARCHON_WEB_PORT}`,
+      archonPaths.tag || archonPaths.revision,
+    );
     const child = spawn(
       bunBin,
       [
@@ -1613,6 +1847,11 @@ async function ensureArchonWebServer(): Promise<void> {
 
     child.on('exit', (code) => {
       if (archonWebProc === child) archonWebProc = null;
+      pushArchonStartupEvent(
+        'process-exit',
+        code === 0 ? 'done' : 'error',
+        `Archon process exited with code ${code ?? 'signal'}`,
+      );
       if (!shuttingDown && !IS_SYSTEMD_MANAGED && !REMOTE_CONFIG && !isStandbyClientMode() && code !== 0) {
         setTimeout(() => {
           void ensureArchonWebServer();
@@ -1620,9 +1859,11 @@ async function ensureArchonWebServer(): Promise<void> {
       }
     });
 
-    for (let i = 0; i < 20; i += 1) {
+    while (!shuttingDown && child.exitCode === null) {
       if (await isArchonWebHealthy()) {
+        pushArchonStartupEvent('ready', 'done', `Archon web server ready on port ${ARCHON_WEB_PORT}`);
         await ensureArchonCodebaseRegistered();
+        await readArchonStartupStatus();
         return;
       }
       await new Promise((r) => setTimeout(r, 250));
@@ -1738,7 +1979,7 @@ async function needsRuntimeHydration(): Promise<boolean> {
     !hasMission ||
     !hasSession ||
     !fs.existsSync(FACTORY_ENV) ||
-    !fs.existsSync(LADYBUG_VENV_PY) ||
+    !fs.existsSync(MEMORY_GRAPH_VENV_PY) ||
     !fs.existsSync(DECISION_VENV_PY) ||
     !fs.existsSync(path.join(DECISION_MODEL_DIR, 'model.onnx.data')) ||
     !hasGh ||
@@ -1747,6 +1988,24 @@ async function needsRuntimeHydration(): Promise<boolean> {
     !fs.existsSync(path.join(archonPaths.webDist, 'index.html')) ||
     !fs.existsSync(UPSTREAM_DIR)
   );
+}
+
+function readQueuedUpgrades(): QueuedUpgradeItem[] {
+  try {
+    if (!fs.existsSync(QUEUED_UPGRADES_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(QUEUED_UPGRADES_FILE, 'utf-8')) as unknown;
+    if (Array.isArray(parsed)) return parsed as QueuedUpgradeItem[];
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      Array.isArray((parsed as { queued?: unknown }).queued)
+    ) {
+      return (parsed as { queued: QueuedUpgradeItem[] }).queued;
+    }
+    return [];
+  } catch {
+    return [];
+  }
 }
 
 async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
@@ -1758,8 +2017,20 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
   } catch {
     return;
   }
-  if (!upgraded || IS_SYSTEMD_MANAGED) return;
+  if (!upgraded) return;
   console.log(`Factory upgraded components (${upgraded}); recycling daemons cleanly...`);
+
+  if (IS_SYSTEMD_MANAGED) {
+    if (/\barchon\b/.test(upgraded)) {
+      archonStartupEvents = [];
+      pendingUpgradeBootFlushed = false;
+      pushArchonStartupEvent('upgrade-restart', 'active', 'Restarting Archon service after approved upgrade');
+      await execFileAsync('systemctl', ['restart', '--no-block', 'exofactory-archon.service'], {
+        timeout: 8000,
+      }).catch(() => undefined);
+    }
+    return;
+  }
 
   const killChild = (proc: ChildProcess | null): void => {
     if (proc && proc.exitCode === null) {
@@ -1772,11 +2043,11 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
   };
 
   if (/\b(ladybug|mcp-sdk)\b/.test(upgraded)) {
-    killChild(ladybugProc);
-    ladybugProc = null;
-    if (fs.existsSync(LADYBUG_PID_FILE)) {
+    killChild(architectureGraphProc);
+    architectureGraphProc = null;
+    if (fs.existsSync(MEMORY_GRAPH_PID_FILE)) {
       try {
-        const oldPid = Number(fs.readFileSync(LADYBUG_PID_FILE, 'utf-8').trim());
+        const oldPid = Number(fs.readFileSync(MEMORY_GRAPH_PID_FILE, 'utf-8').trim());
         if (Number.isInteger(oldPid) && oldPid > 1 && oldPid !== process.pid) {
           process.kill(oldPid, 'SIGTERM');
         }
@@ -1792,6 +2063,9 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
   }
 
   if (/\barchon\b/.test(upgraded)) {
+    archonStartupEvents = [];
+    pendingUpgradeBootFlushed = false;
+    pushArchonStartupEvent('upgrade-restart', 'active', 'Recycling Archon process after approved upgrade');
     killChild(archonWebProc);
     archonWebProc = null;
     archonCodebaseRegistered = false;
@@ -1804,7 +2078,7 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
   await new Promise((r) => setTimeout(r, 900));
 
   await Promise.all([
-    ensureLadybugMemoryServer(),
+    ensureArchitectureGraphServer(),
     ensureDecisionServer(),
     ensureArchonWebServer(),
   ]);
@@ -1817,13 +2091,18 @@ async function restartSupervisedDaemonsAfterUpgrade(): Promise<void> {
   }
 }
 
-function triggerRehydrate(force = false, upgrade = false): Promise<void> {
+type RehydrateMode = 'hydrate' | 'check' | 'upgrade';
+
+function triggerRehydrate(force = false, mode: RehydrateMode | boolean = 'hydrate'): Promise<void> {
+  const normalizedMode: RehydrateMode =
+    typeof mode === 'boolean' ? (mode ? 'upgrade' : 'hydrate') : mode;
   if (REMOTE_CONFIG) return Promise.resolve();
   if (rehydratePromise) return rehydratePromise;
   syncFactorySeedFiles();
 
   rehydratePromise = (async () => {
-    const shouldRun = force || upgrade || (await needsRuntimeHydration());
+    const shouldRun =
+      force || normalizedMode === 'check' || normalizedMode === 'upgrade' || (await needsRuntimeHydration());
     if (!shouldRun || !fs.existsSync(REHYDRATE_SCRIPT)) {
       rehydrateStatus = 'ready';
       rehydratePhase = 'Runtime ready';
@@ -1831,14 +2110,18 @@ function triggerRehydrate(force = false, upgrade = false): Promise<void> {
     }
 
     rehydrateStatus = 'running';
-    rehydratePhase = upgrade
-      ? 'Checking upstream releases & upgrading unpinned tools'
-      : 'Restoring binaries, repos & MCP indexes';
+    rehydratePhase =
+      normalizedMode === 'upgrade'
+        ? 'Applying owner-approved tool upgrades'
+        : normalizedMode === 'check'
+          ? 'Checking upstream releases (discovery only)'
+          : 'Restoring binaries, repos & operational memory';
     rehydrateError = '';
     fs.mkdirSync(path.dirname(REHYDRATE_LOG), { recursive: true });
 
     const args = [REHYDRATE_SCRIPT];
-    if (upgrade) args.push('--upgrade');
+    if (normalizedMode === 'upgrade') args.push('--upgrade');
+    else if (normalizedMode === 'check') args.push('--check-only');
     if (IS_LOW_RAM) args.push('--low-ram');
     await new Promise<void>((resolve, reject) => {
       const logFd = fs.openSync(REHYDRATE_LOG, 'w');
@@ -1873,7 +2156,21 @@ function triggerRehydrate(force = false, upgrade = false): Promise<void> {
       });
     });
 
-    await restartSupervisedDaemonsAfterUpgrade();
+    if (normalizedMode === 'check') {
+      const queued = readQueuedUpgrades();
+      const signature = queued.map((q) => `${q.toolId}:${q.availableVersion}`).join(',');
+      if (queued.length > 0 && signature !== lastNotifiedUpgradeSignature) {
+        lastNotifiedUpgradeSignature = signature;
+        await recordAutoSessionEvent(undefined, {
+          actionType: 'tool_upgrade_available',
+          title: `Upstream tool update available (${queued.map((q) => `${q.toolName} ${q.availableVersion}`).join(', ')})`,
+          summary: 'Queued upstream release(s) for Owner audit and approval before installation.',
+          metadata: { queuedUpgrades: queued },
+        });
+      }
+    } else {
+      await restartSupervisedDaemonsAfterUpgrade();
+    }
     rehydrateStatus = 'ready';
     rehydratePhase = 'Runtime ready';
   })()
@@ -1886,9 +2183,11 @@ function triggerRehydrate(force = false, upgrade = false): Promise<void> {
     .finally(() => {
       rehydratePromise = null;
       cachedModels = null;
-      void ensureLadybugMemoryServer();
-      void ensureDecisionServer();
-      void ensureArchonWebServer();
+      if (normalizedMode !== 'check') {
+        void ensureArchitectureGraphServer();
+        void ensureDecisionServer();
+        void ensureArchonWebServer();
+      }
       void broadcastLiveSnapshot();
     });
 
@@ -1978,7 +2277,7 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
         servers: {
           'ladybug-memory': {
             type: 'remote',
-            url: `http://${LADYBUG_HOST}:${LADYBUG_PORT}/mcp`,
+            url: `http://${MEMORY_GRAPH_HOST}:${MEMORY_GRAPH_PORT}/mcp`,
             disabled: false,
           },
           'codebase-memory': {
@@ -2309,6 +2608,20 @@ function updateFrontmatterStatusAndDate(rawText: string, nextStatus: string, dat
 }
 
 function resolveDocFile(relPath: string): string | null {
+  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (cleanRel === 'docs/tool-inventory.md' || cleanRel === 'docs/tool-inventory.json') {
+    const cacheName = cleanRel.endsWith('.json') ? 'tool-inventory.json' : 'tool-inventory.md';
+    const invCandidates = [
+      path.join(CACHE_DIR, cacheName),
+      path.join(path.resolve(REPO_DIR), cleanRel),
+      path.join(path.resolve(import.meta.dirname), cleanRel),
+    ];
+    for (const candidate of invCandidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+  }
   const roots = [path.resolve(import.meta.dirname), path.resolve(REPO_DIR)];
   for (const base of roots) {
     const target = path.resolve(base, relPath);
@@ -2685,7 +2998,7 @@ async function readRepoGitStatus(force = false): Promise<{
         aheadCount,
         localCommits,
         uncommittedCount: changedFiles.length,
-        changedFiles: changedFiles.slice(0, 40),
+        changedFiles,
       };
       cachedRepoGitStatus = { fetchedAt: Date.now(), data };
       return data;
@@ -3170,7 +3483,7 @@ function buildSortedGitHubPushes(
     mergedPushes.push(p);
   }
   mergedPushes.sort((a, b) => parseEpochMs(b.timestamp) - parseEpochMs(a.timestamp));
-  return mergedPushes.slice(0, 25);
+  return mergedPushes;
 }
 
 async function runReadGitHubSnapshot(): Promise<CachedGitHubState> {
@@ -3715,22 +4028,22 @@ function countCrateStatuses(statuses: CrateBuildStatus[]): CrateStatusCounts {
   return counts;
 }
 
-let lastGoodLadybugActivity: {
+let lastGoodGraphActivity: {
   ok: boolean;
   activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
   events: McpActivityEvent[];
 } | null = null;
 
-async function fetchLadybugActivity(): Promise<{
+async function fetchArchitectureGraphActivity(): Promise<{
   ok: boolean;
   activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
   events: McpActivityEvent[];
 }> {
   try {
-    const res = await fetch(LADYBUG_ACTIVITY_URL, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(MEMORY_GRAPH_ACTIVITY_URL, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) {
-      return lastGoodLadybugActivity
-        ? { ...lastGoodLadybugActivity, ok: false }
+      return lastGoodGraphActivity
+        ? { ...lastGoodGraphActivity, ok: false }
         : { ok: false, activeOp: null, events: [] };
     }
     const data = (await res.json()) as {
@@ -3738,16 +4051,16 @@ async function fetchLadybugActivity(): Promise<{
       activeOp: { id: number | string; op: string; target: string; startedAt: string } | null;
       events: McpActivityEvent[];
     };
-    if (data.events.length > 0 || !lastGoodLadybugActivity) {
-      lastGoodLadybugActivity = data;
+    if (data.events.length > 0 || !lastGoodGraphActivity) {
+      lastGoodGraphActivity = data;
     }
     return {
       ...data,
-      events: data.events.length > 0 ? data.events : (lastGoodLadybugActivity?.events ?? []),
+      events: data.events.length > 0 ? data.events : (lastGoodGraphActivity?.events ?? []),
     };
   } catch {
-    return lastGoodLadybugActivity
-      ? { ...lastGoodLadybugActivity, ok: false }
+    return lastGoodGraphActivity
+      ? { ...lastGoodGraphActivity, ok: false }
       : { ok: false, activeOp: null, events: [] };
   }
 }
@@ -3767,7 +4080,7 @@ import json, re, sqlite3, sys
 try:
     con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=1.0)
     rows = con.execute(
-        "SELECT id, ts, source, message, project FROM daemon_logs ORDER BY id DESC LIMIT 30"
+        "SELECT id, ts, source, message, project FROM daemon_logs ORDER BY id DESC"
     ).fetchall()
     out = []
     for row_id, ts, source, msg, proj in rows:
@@ -3781,7 +4094,7 @@ try:
             continue
         status = status_m.group(1) if status_m else "ok"
         dur = int(dur_m.group(1)) if dur_m else 0
-        target = proj or ("2 indexed repos" if source in ("daemon.start", "watcher.start") else "codebase graph")
+        target = proj or ("2 indexed repos" if source in ("daemon.start", "watcher.start") else "code structure index")
         out.append({
             "id": f"cbm-{row_id}",
             "server": "codebase-memory",
@@ -3792,8 +4105,6 @@ try:
             "durationMs": dur,
             "detail": source,
         })
-        if len(out) >= 15:
-            break
     print(json.dumps(out))
 except Exception:
     print("[]")
@@ -3903,11 +4214,11 @@ for item in items:
         vectors = con.execute("SELECT COUNT(*) FROM node_vectors").fetchone()[0]
         node_labels = [
             {"label": r[0] or "Other", "count": int(r[1])}
-            for r in con.execute("SELECT label, COUNT(*) c FROM nodes GROUP BY label ORDER BY c DESC LIMIT 6").fetchall()
+            for r in con.execute("SELECT label, COUNT(*) c FROM nodes GROUP BY label ORDER BY c DESC").fetchall()
         ]
         edge_types = [
             {"type": r[0] or "OTHER", "count": int(r[1])}
-            for r in con.execute("SELECT type, COUNT(*) c FROM edges GROUP BY type ORDER BY c DESC LIMIT 6").fetchall()
+            for r in con.execute("SELECT type, COUNT(*) c FROM edges GROUP BY type ORDER BY c DESC").fetchall()
         ]
         out.append({
             "name": item["name"],
@@ -3999,6 +4310,18 @@ print(json.dumps(out))
   return perCrateAstInFlight;
 }
 
+function pickFresherToolInventory(
+  a?: ToolInventorySummary | null,
+  b?: ToolInventorySummary | null,
+): ToolInventorySummary | undefined {
+  if (!a || !a.tools) return b && b.tools ? b : undefined;
+  if (!b || !b.tools) return a;
+  const aHist = a.history?.length ?? 0;
+  const bHist = b.history?.length ?? 0;
+  if (aHist !== bHist) return aHist > bHist ? a : b;
+  return (a.lastCheckedAt || '') >= (b.lastCheckedAt || '') ? a : b;
+}
+
 function readToolInventory(): ToolInventorySummary | undefined {
   const candidates = [
     path.join(CACHE_DIR, 'tool-inventory.json'),
@@ -4010,21 +4333,56 @@ function readToolInventory(): ToolInventorySummary | undefined {
     try {
       if (!fs.existsSync(filePath)) continue;
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as ToolInventorySummary;
-      if (parsed && parsed.tools) {
-        if (
-          !best ||
-          (parsed.history?.length ?? 0) > (best.history?.length ?? 0) ||
-          ((parsed.history?.length ?? 0) === (best.history?.length ?? 0) &&
-            (parsed.lastCheckedAt || '') > (best.lastCheckedAt || ''))
-        ) {
-          best = parsed;
-        }
-      }
+      best = pickFresherToolInventory(best, parsed);
     } catch {
       // ignore invalid inventory json
     }
   }
   return best;
+}
+
+function renderToolInventoryMarkdown(inv: ToolInventorySummary): string {
+  const tools = Object.values(inv.tools || {});
+  const history = Array.isArray(inv.history) ? inv.history : [];
+  const lines = [
+    '# Factory Tech Stack Inventory & Upgrade History',
+    '',
+    'All ExoFactory facilitator tools use an **approval-gated upgrade policy**: upstream updates are discovered and queued automatically, then applied strictly after explicit approval.',
+    '',
+    `- **Policy:** \`${inv.policy || 'approval-gated-upgrade'}\``,
+    `- **Last Checked:** \`${inv.lastCheckedAt || ''}\``,
+    `- **Tracked Tools:** \`${tools.length}\``,
+    '',
+    '## Active Tool Inventory',
+    '',
+    '| Tool | Active Version | Upstream Source | Role | Last Updated (UTC) |',
+    '| :--- | :--- | :--- | :--- | :--- |',
+  ];
+  for (const t of tools) {
+    const ver = t.releaseUrl ? `[${t.version}](${t.releaseUrl})` : t.version;
+    const upd = t.updatedAt ? `${t.updatedAt.slice(0, 19)}Z` : '';
+    lines.push(`| ${t.name} | ${ver} | \`${t.upstream}\` | ${t.role} | \`${upd}\` |`);
+  }
+  lines.push(
+    '',
+    '## Historical Upgrade Log (Append-Only)',
+    '',
+    '| Timestamp (UTC) | Tool | Change | Trigger / Notes |',
+    '| :--- | :--- | :--- | :--- |',
+  );
+  for (const ev of history) {
+    const prevV = ev.fromVersion || 'initial';
+    const newV = ev.toVersion || 'unknown';
+    const change = ev.releaseUrl
+      ? `[${prevV} -> ${newV}](${ev.releaseUrl})`
+      : `\`${prevV}\` -> \`${newV}\``;
+    const ts = ev.timestamp ? `${ev.timestamp.slice(0, 19)}Z` : '';
+    lines.push(
+      `| \`${ts}\` | ${ev.toolName || ev.toolId} | ${change} | ${ev.reason || 'Approved upstream upgrade'} |`,
+    );
+  }
+  lines.push('');
+  return lines.join('\n');
 }
 
 async function buildDailyActivityHeatmap(
@@ -4217,7 +4575,7 @@ async function fetchDecisionActivity(): Promise<{
   events: McpActivityEvent[];
 }> {
   try {
-    const res = await fetch(DECISION_ACTIVITY_URL, { signal: AbortSignal.timeout(1500) });
+    const res = await fetch(DECISION_ACTIVITY_URL, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) {
       return lastGoodDecisionActivity
         ? { ...lastGoodDecisionActivity, ok: false }
@@ -4248,7 +4606,7 @@ let memoryActivityInFlight: Promise<MemoryActivityPayload> | null = null;
 async function buildMemoryActivityPayload(
   mcpServers: McpServerStatus[],
   indexedRepos: string[],
-  ladybugOk: boolean,
+  architectureGraphOk: boolean,
   decisionState?: DecisionModelState,
   mainCiGreen = false,
 ): Promise<MemoryActivityPayload> {
@@ -4259,7 +4617,7 @@ async function buildMemoryActivityPayload(
   memoryActivityInFlight = runBuildMemoryActivityPayload(
     mcpServers,
     indexedRepos,
-    ladybugOk,
+    architectureGraphOk,
     decisionState,
     mainCiGreen,
   ).finally(() => {
@@ -4271,23 +4629,25 @@ async function buildMemoryActivityPayload(
 async function runBuildMemoryActivityPayload(
   mcpServers: McpServerStatus[],
   indexedRepos: string[],
-  ladybugOk: boolean,
+  architectureGraphOk: boolean,
   decisionState?: DecisionModelState,
   mainCiGreen = false,
 ): Promise<MemoryActivityPayload> {
-  const [lbAct, cbmEvents, decAct, codebaseStats, perCrateAst, liveGraphData] = await Promise.all([
-    fetchLadybugActivity(),
+  const [graphAct, cbmEvents, decAct, codebaseStats, perCrateAst, liveGraphData] = await Promise.all([
+    fetchArchitectureGraphActivity(),
     readCodebaseMemoryActivity(),
     fetchDecisionActivity(),
     readCodebaseMemoryRepoStats(false),
     readPerCrateCodebaseStats(),
-    fetch(LADYBUG_GRAPH_URL, { signal: AbortSignal.timeout(1800) })
+    fetch(MEMORY_GRAPH_GRAPH_URL, { signal: AbortSignal.timeout(6000) })
       .then(async (r) => (r.ok ? ((await r.json()) as MemoryGraphPayload) : null))
       .catch(() => null),
   ]);
   const graphData = liveGraphData || buildLocalFallbackGraphPayload(mainCiGreen);
 
-  const lbStatus = mcpServers.find((s) => s.name === 'ladybug-memory')?.status || (ladybugOk ? 'connected' : 'offline');
+  const graphStatus =
+    mcpServers.find((s) => s.name === 'architecture-graph' || s.name === 'ladybug-memory')?.status ||
+    (architectureGraphOk ? 'connected' : 'offline');
   const cbmStatus = mcpServers.find((s) => s.name === 'codebase-memory')?.status || (indexedRepos.length > 0 ? 'connected' : 'pending');
   const decStatus =
     mcpServers.find((s) => s.name === 'decision-model')?.status ||
@@ -4295,16 +4655,16 @@ async function runBuildMemoryActivityPayload(
 
   const servers: McpServerActivity[] = [
     {
-      name: 'ladybug-memory',
-      status: lbStatus,
-      stateLabel: lbAct.activeOp
-        ? `Running ${lbAct.activeOp.op} (${lbAct.activeOp.target})`
-        : ladybugOk
-          ? 'Listening on :3177 (/mcp & /sse)'
+      name: 'architecture-graph',
+      status: graphStatus,
+      stateLabel: graphAct.activeOp
+        ? `Running ${graphAct.activeOp.op} (${graphAct.activeOp.target})`
+        : architectureGraphOk
+          ? 'Architecture & Policy Store ready on :3177'
           : 'Starting daemon',
-      activeOp: lbAct.activeOp,
-      lastEvent: lbAct.events[0] ?? null,
-      recentEvents: lbAct.events.slice(0, 10),
+      activeOp: graphAct.activeOp,
+      lastEvent: graphAct.events[0] ?? null,
+      recentEvents: graphAct.events,
     },
     {
       name: 'codebase-memory',
@@ -4316,7 +4676,7 @@ async function runBuildMemoryActivityPayload(
       activeOp: null,
       lastEvent: cbmEvents[0] ?? null,
       indexedRepos,
-      recentEvents: cbmEvents.slice(0, 10),
+      recentEvents: cbmEvents,
     },
     {
       name: 'decision-model',
@@ -4324,19 +4684,19 @@ async function runBuildMemoryActivityPayload(
       stateLabel: decAct.activeOp
         ? `Running ${decAct.activeOp.op} (${decAct.activeOp.target})`
         : decisionState?.ready
-          ? 'Julia-1-ONNX ready on :3178 (/mcp & /decide)'
+          ? 'Decision Evaluator ready on :3178'
           : decisionState?.filesPresent
-            ? 'Warming ONNX session on :3178'
+            ? 'Warming Decision Evaluator on :3178'
             : 'Downloading Julia-1-ONNX weights',
       activeOp: decAct.activeOp,
       lastEvent: decAct.events[0] ?? null,
-      recentEvents: decAct.events.slice(0, 10),
+      recentEvents: decAct.events,
     },
   ];
 
-  const mergedEvents = [...lbAct.events, ...cbmEvents, ...decAct.events]
-    .sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
-    .slice(0, 30);
+  const mergedEvents = [...graphAct.events, ...cbmEvents, ...decAct.events].sort((a, b) =>
+    (b.ts || '').localeCompare(a.ts || ''),
+  );
 
   const governsCountByCrate = new Map<string, number>();
   for (const g of graphData.governs || []) {
@@ -4361,7 +4721,10 @@ async function runBuildMemoryActivityPayload(
   });
 
   const memoryCalls = mergedEvents.filter(
-    (e) => e.server === 'ladybug-memory' || e.server === 'codebase-memory',
+    (e) =>
+      e.server === 'architecture-graph' ||
+      e.server === 'ladybug-memory' ||
+      e.server === 'codebase-memory',
   );
   const successfulCalls = memoryCalls.filter((e) => e.status === 'ok').length;
   const failedCalls = memoryCalls.length - successfulCalls;
@@ -4421,7 +4784,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
   const volCtx = resolveActiveVolumeContext(req);
   const githubAuth = getGitHubAuthStatus(req);
 
-  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState, memoryVolumes] = await Promise.all([
+  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState, memoryVolumes, archonStartup] = await Promise.all([
     getOpenCodeInfo(),
     readOpenCodeFreeModels(refreshGitHub),
     repoDirExists
@@ -4439,7 +4802,8 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
     needsRuntimeHydration(),
     isArchonWebHealthy(),
     fetchDecisionHealth(),
-    readLocalLadybugVolumes(),
+    readArchitectureVolumes(),
+    readArchonStartupStatus(),
   ]);
   const ocVersion = ocInfo.version;
   const seenCommitShas = new Set<string>();
@@ -4474,9 +4838,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
       ? null
       : rehydrateStatus === 'running'
         ? rehydratePhase
-        : !webReady
-          ? 'Starting Archon console in background'
-          : null);
+        : null);
 
   const computedBootstrapStatus: BootstrapStatus['status'] =
     rehydrateStatus === 'running'
@@ -4499,6 +4861,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
 
   const archonPaths = getArchonRuntimePaths();
   const toolInventory = readToolInventory();
+  const queuedUpgrades = readQueuedUpgrades();
   const activeProject = volCtx.activeProject;
 
   return {
@@ -4552,6 +4915,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
       webReady,
       webPort: ARCHON_WEB_PORT,
       decision: decisionState,
+      startup: archonStartup,
     },
     crates,
     crateStatusCounts,
@@ -4563,7 +4927,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
       opencodeKeyPresent: Boolean(env.OPENCODE_API_KEY),
       geminiKeyPresent: Boolean(env.GEMINI_API_KEY),
       error: ghData.error,
-      commits: combinedCommits.slice(0, 12),
+      commits: combinedCommits,
       pushes: ghData.pushes,
       aheadCount: repoGitStatus.aheadCount,
       uncommittedCount: repoGitStatus.uncommittedCount,
@@ -4576,6 +4940,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
     pagesStatus: ghData.pagesStatus,
     activityHeatmap,
     toolInventory,
+    queuedUpgrades,
   };
 }
 
@@ -4606,9 +4971,14 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/session/context',
   '/api/session/events',
   '/api/session/sql',
+  '/api/session/open-questions',
+  '/api/session/open-questions/resolve',
+  '/api/user/preferences',
   '/api/documents/file',
   '/api/documents/status',
   '/api/documents/asset',
+  '/api/archon/status',
+  '/api/archon/restart',
   '/api/archon/models/refresh',
   '/api/archon/config',
   '/api/decision/health',
@@ -4621,6 +4991,7 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/github/workflow-run',
   '/api/rehydrate',
   '/api/tools/upgrade',
+  '/api/gateway/update',
 ]);
 
 function isArchonAssetPath(reqPath: string): boolean {
@@ -4781,6 +5152,28 @@ const sseClients = new Set<SseClient>();
 let lastRemoteSnapshot: { state: WorkspaceState; memoryHealth?: MemoryHealth } | null = null;
 let remoteSseConnected = false;
 
+type LegacyAwareMemoryHealth = MemoryHealth & {
+  ladybug?: MemoryHealth['architectureGraph'];
+};
+
+function normalizeMemoryHealthPayload(raw?: LegacyAwareMemoryHealth | null): MemoryHealth | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const fallbackGraph: MemoryHealth['architectureGraph'] = {
+    ok: false,
+    error: 'Architecture memory status unavailable',
+  };
+  const fallbackCbm: MemoryHealth['codebaseMemory'] = {
+    ok: false,
+    projects: [],
+  };
+  return {
+    ...raw,
+    architectureGraph: raw.architectureGraph || raw.ladybug || fallbackGraph,
+    codebaseMemory: raw.codebaseMemory || fallbackCbm,
+    mcpServers: Array.isArray(raw.mcpServers) ? raw.mcpServers : [],
+  };
+}
+
 function decorateRemoteState(state: WorkspaceState, req?: express.Request): WorkspaceState {
   if (!REMOTE_CONFIG) return state;
   const volCtx = resolveActiveVolumeContext(req);
@@ -4795,6 +5188,7 @@ function decorateRemoteState(state: WorkspaceState, req?: express.Request): Work
     hostMode: 'remote',
     remoteHost: REMOTE_CONFIG.host,
     remoteConnected: remoteSseConnected,
+    queuedUpgrades: Array.isArray(state.queuedUpgrades) ? state.queuedUpgrades : [],
   };
 }
 
@@ -4982,18 +5376,19 @@ function startRemoteSseRelay(): void {
               try {
                 const parsed = JSON.parse(dataLines.join('\n')) as {
                   state?: WorkspaceState;
-                  memoryHealth?: MemoryHealth;
+                  memoryHealth?: LegacyAwareMemoryHealth;
                 };
                 if (parsed.state) {
+                  const normalizedMh = normalizeMemoryHealthPayload(parsed.memoryHealth);
                   lastRemoteSnapshot = {
                     state: parsed.state,
-                    memoryHealth: parsed.memoryHealth,
+                    memoryHealth: normalizedMh,
                   };
                   for (const client of sseClients) {
                     if (!client.res.writableEnded) {
                       const clientSnapshot = {
                         state: projectWorkspaceStateForReq(parsed.state, client.req),
-                        memoryHealth: parsed.memoryHealth,
+                        memoryHealth: normalizedMh,
                       };
                       client.res.write(`event: snapshot\ndata: ${JSON.stringify(clientSnapshot)}\n\n`);
                     }
@@ -5030,27 +5425,30 @@ function startRemoteSseRelay(): void {
 
 async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHealth> {
   if (!rehydratePromise) {
-    void ensureLadybugMemoryServer();
+    void ensureArchitectureGraphServer();
     void ensureDecisionServer();
     void ensureArchonWebServer();
   }
 
   const volCtx = resolveActiveVolumeContext(req);
-  const ladybugPromise: Promise<MemoryHealth['ladybug']> = fetch(buildLadybugVolumeUrl(LADYBUG_HEALTH_URL, volCtx), {
-    signal: AbortSignal.timeout(1500),
-  })
+  const graphPromise: Promise<MemoryHealth['architectureGraph']> = fetch(
+    buildMemoryVolumeUrl(MEMORY_GRAPH_HEALTH_URL, volCtx),
+    {
+      signal: AbortSignal.timeout(5000),
+    },
+  )
     .then(async (r) =>
       r.ok
-        ? ((await r.json()) as MemoryHealth['ladybug'])
-        : ({ ok: false, error: `HTTP ${r.status}` } as MemoryHealth['ladybug']),
+        ? ((await r.json()) as MemoryHealth['architectureGraph'])
+        : ({ ok: false, error: `HTTP ${r.status}` } as MemoryHealth['architectureGraph']),
     )
     .catch((err) => ({
       ok: false,
       error: err instanceof Error ? err.message : 'Connection refused on :3177',
     }));
 
-  const [ladybug, codebaseMemory, mcpServers, ghData, decisionState] = await Promise.all([
-    ladybugPromise,
+  const [architectureGraph, codebaseMemory, mcpServers, ghData, decisionState] = await Promise.all([
+    graphPromise,
     probeCodebaseMemory(false),
     probeMcpServers(false),
     readGitHubSnapshot(false),
@@ -5064,7 +5462,7 @@ async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHea
   const activity = await buildMemoryActivityPayload(
     mcpServers,
     codebaseMemory.projects,
-    Boolean(ladybug.ok),
+    Boolean(architectureGraph.ok),
     decisionState,
     mainCiGreen,
   );
@@ -5085,10 +5483,10 @@ async function readMemoryHealthPayload(req?: express.Request): Promise<MemoryHea
   }
 
   return {
-    ok: Boolean(ladybug.ok && codebaseMemory.ok),
+    ok: Boolean(architectureGraph.ok && codebaseMemory.ok),
     checkedAt: new Date().toISOString(),
-    ladybug: {
-      ...ladybug,
+    architectureGraph: {
+      ...architectureGraph,
       implementedCrates,
       statusCounts,
     },
@@ -5184,7 +5582,7 @@ async function syncGitReposInBackground(): Promise<void> {
     ).catch(() => undefined);
   }
   if (changed) {
-    await triggerLadybugSync();
+    await syncArchitectureGraph();
     await broadcastLiveSnapshot();
   }
 }
@@ -5208,7 +5606,7 @@ function startBackgroundMonitor(): void {
             if (await needsRuntimeHydration()) {
               lastAutoRehydrateAt = Date.now();
               monitorHealingAction = 'Self-healing runtime dependencies';
-              void triggerRehydrate(false).finally(() => {
+              void triggerRehydrate(false, 'hydrate').finally(() => {
                 monitorHealingAction = null;
                 void broadcastLiveSnapshot();
               });
@@ -5216,20 +5614,18 @@ function startBackgroundMonitor(): void {
           }
           if (canSelfHeal) {
             ensureCodebaseMemoryKeepalive();
-            if (!(await isLadybugHealthy())) {
-              monitorHealingAction = 'Restarting LadybugDB memory service';
-              await ensureLadybugMemoryServer();
+            if (!(await isArchitectureGraphHealthy())) {
+              monitorHealingAction = 'Restarting Architecture & Policy Store';
+              await ensureArchitectureGraphServer();
               monitorHealingAction = null;
             }
             if (!(await isDecisionHealthy())) {
-              monitorHealingAction = 'Starting local Julia-1 decision service';
+              monitorHealingAction = 'Starting Decision Evaluator service';
               await ensureDecisionServer();
               monitorHealingAction = null;
             }
             if (!(await isArchonWebHealthy())) {
-              monitorHealingAction = 'Starting Archon console service';
               await ensureArchonWebServer();
-              monitorHealingAction = null;
             } else if (!archonCodebaseRegistered) {
               await ensureArchonCodebaseRegistered();
             }
@@ -5261,10 +5657,15 @@ function startBackgroundMonitor(): void {
     void syncGitReposInBackground();
   }, 600_000);
 
-  // Automatic unpinned upstream check & upgrade every 6 hours (only when runtime is hosted/active)
+  // Discovery-only upstream release check at boot + every 6 hours (strictly approval-gated; zero silent upgrades)
+  setTimeout(() => {
+    if (!shuttingDown && !rehydratePromise && (IS_GATEWAY_MODE || IS_SYSTEMD_MANAGED || hasLocalRuntimeCached())) {
+      void triggerRehydrate(true, 'check');
+    }
+  }, 15_000);
   setInterval(() => {
     if (!shuttingDown && !rehydratePromise && (IS_GATEWAY_MODE || IS_SYSTEMD_MANAGED || hasLocalRuntimeCached())) {
-      void triggerRehydrate(true, true);
+      void triggerRehydrate(true, 'check');
     }
   }, 6 * 3600_000);
 }
@@ -5298,10 +5699,10 @@ async function startServer() {
     cleanOrphanedCbmStageFiles();
     if (!IS_SYSTEMD_MANAGED && (IS_GATEWAY_MODE || hasLocalRuntimeCached())) {
       ensureCodebaseMemoryKeepalive();
-      void ensureLadybugMemoryServer();
+      void ensureArchitectureGraphServer();
       void ensureDecisionServer();
       void ensureArchonWebServer();
-      void triggerRehydrate(false);
+      void triggerRehydrate(false, 'hydrate');
     }
   }
   startBackgroundMonitor();
@@ -5312,8 +5713,8 @@ async function startServer() {
       if (cbmKeepaliveProc && cbmKeepaliveProc.exitCode === null) {
         cbmKeepaliveProc.kill('SIGTERM');
       }
-      if (ladybugProc && ladybugProc.exitCode === null) {
-        ladybugProc.kill('SIGTERM');
+      if (architectureGraphProc && architectureGraphProc.exitCode === null) {
+        architectureGraphProc.kill('SIGTERM');
       }
       if (decisionProc && decisionProc.exitCode === null) {
         decisionProc.kill('SIGTERM');
@@ -5409,6 +5810,7 @@ async function startServer() {
       '/api/github/push',
       '/api/github/workflow-run',
       '/api/archon/config',
+      '/api/archon/restart',
       '/api/archon/models/refresh',
       '/api/rehydrate',
       '/api/tools/upgrade',
@@ -5460,8 +5862,8 @@ async function startServer() {
     });
 
     app.get('/api/gateway/health', async (_req, res) => {
-      const [ladybugOk, decisionOk, archonReady] = await Promise.all([
-        isLadybugHealthy(),
+      const [architectureGraphOk, decisionOk, archonReady] = await Promise.all([
+        isArchitectureGraphHealthy(),
         isDecisionHealthy(),
         isArchonWebHealthy(),
       ]);
@@ -5470,7 +5872,7 @@ async function startServer() {
         mode: 'gateway',
         lowRam: IS_LOW_RAM,
         systemdManaged: IS_SYSTEMD_MANAGED,
-        ladybugOk,
+        architectureGraphOk,
         decisionOk,
         archonReady,
       });
@@ -5806,23 +6208,24 @@ async function startServer() {
       if (lastRemoteSnapshot) {
         const snapshot = {
           state: projectWorkspaceStateForReq(lastRemoteSnapshot.state, req),
-          memoryHealth: lastRemoteSnapshot.memoryHealth,
+          memoryHealth: normalizeMemoryHealthPayload(lastRemoteSnapshot.memoryHealth),
         };
         res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
       } else {
         void Promise.all([
           fetchRemoteJson<WorkspaceState>('/api/state'),
-          fetchRemoteJson<MemoryHealth>('/api/memory/health'),
+          fetchRemoteJson<LegacyAwareMemoryHealth>('/api/memory/health'),
         ])
           .then(([st, mh]) => {
             if (!res.writableEnded && st.status < 400) {
+              const normalizedMh = mh.status < 400 ? normalizeMemoryHealthPayload(mh.data) : undefined;
               lastRemoteSnapshot = {
                 state: st.data,
-                memoryHealth: mh.status < 400 ? mh.data : undefined,
+                memoryHealth: normalizedMh,
               };
               const snapshot = {
                 state: projectWorkspaceStateForReq(st.data, req),
-                memoryHealth: lastRemoteSnapshot.memoryHealth,
+                memoryHealth: normalizedMh,
               };
               res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
             }
@@ -6011,7 +6414,7 @@ async function startServer() {
           repoSlug: r.full_name,
           githubRepoId: String(r.id),
           defaultBranch: r.default_branch || 'main',
-          ladybugDb: `repo-${r.id}/canonical.lbug`,
+          memoryStoreId: `repo-${r.id}/canonical.lbug`,
           cbmDbPath: `${sanitizeVolumeSegment(slug, id)}.db`,
           canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
           source: 'github_app',
@@ -6034,7 +6437,7 @@ async function startServer() {
           repoSlug: r.full_name,
           githubRepoId: String(r.id),
           defaultBranch: r.default_branch || 'main',
-          ladybugDb: `repo-${r.id}/canonical.lbug`,
+          memoryStoreId: `repo-${r.id}/canonical.lbug`,
           cbmDbPath: `${sanitizeVolumeSegment(r.full_name, id)}.db`,
           canWriteCanonical: Boolean(r.permissions?.push || r.permissions?.maintain || r.permissions?.admin),
           source: matchedInst ? 'github_app' : 'oauth',
@@ -6643,7 +7046,7 @@ async function startServer() {
               ...decorated.github,
               aheadCount: localStatus?.aheadCount ?? decorated.github.aheadCount,
               uncommittedCount: localPending.files.length,
-              changedFiles: localPending.files.map((f) => f.path).slice(0, 40),
+              changedFiles: localPending.files.map((f) => f.path),
               pendingCommitMessage: readPendingCommitMessage(),
             };
           }
@@ -6673,10 +7076,10 @@ async function startServer() {
     const volCtx = resolveActiveVolumeContext(req);
     if (REMOTE_CONFIG) {
       try {
-        const { status, data } = await fetchRemoteJson<MemoryHealth>('/api/memory/health', {
+        const { status, data } = await fetchRemoteJson<LegacyAwareMemoryHealth>('/api/memory/health', {
           headers: buildRemoteVolumeHeaders(volCtx),
         });
-        res.status(status).json(data);
+        res.status(status).json(status < 400 ? normalizeMemoryHealthPayload(data) ?? data : data);
       } catch (err) {
         res.status(502).json({
           ok: false,
@@ -6691,7 +7094,7 @@ async function startServer() {
   app.get('/api/memory/volumes', async (_req, res) => {
     if (REMOTE_CONFIG) {
       try {
-        const { status, data } = await fetchRemoteJson<LadybugVolumesSummary>('/api/memory/volumes');
+        const { status, data } = await fetchRemoteJson<MemoryVolumesSummary>('/api/memory/volumes');
         res.status(status).json(data);
       } catch (err) {
         res.status(502).json({
@@ -6701,7 +7104,7 @@ async function startServer() {
       }
       return;
     }
-    res.json(await readLocalLadybugVolumes());
+    res.json(await readArchitectureVolumes());
   });
 
   app.post('/api/memory/promote', async (req, res) => {
@@ -6730,7 +7133,7 @@ async function startServer() {
       return;
     }
     try {
-      const r = await fetch(buildLadybugVolumeUrl(LADYBUG_SYNC_URL, { ...volCtx, layer: 'canonical' }), {
+      const r = await fetch(buildMemoryVolumeUrl(MEMORY_GRAPH_SYNC_URL, { ...volCtx, layer: 'canonical' }), {
         method: 'POST',
         signal: AbortSignal.timeout(8000),
       });
@@ -6787,17 +7190,17 @@ async function startServer() {
     }
     if (!gatewayActivityInFlight) {
       gatewayActivityInFlight = (async () => {
-        const [cbm, mcpServers, ladybugUp, decisionState, ghData] = await Promise.all([
+        const [cbm, mcpServers, architectureGraphUp, decisionState, ghData] = await Promise.all([
           probeCodebaseMemory(false),
           probeMcpServers(false),
-          isLadybugHealthy(),
+          isArchitectureGraphHealthy(),
           fetchDecisionHealth(),
           readGitHubSnapshot(false),
         ]);
         return buildMemoryActivityPayload(
           mcpServers,
           cbm.projects,
-          ladybugUp,
+          architectureGraphUp,
           decisionState,
           isMainCiPassing(ghData.workflowRuns),
         );
@@ -6852,7 +7255,7 @@ async function startServer() {
     } catch (err) {
       res.status(503).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Decision server unavailable',
+        error: err instanceof Error ? err.message : 'Decision evaluator unavailable',
       });
     }
   });
@@ -6888,7 +7291,9 @@ async function startServer() {
     const ghData = await readGitHubSnapshot(false).catch(() => ghCache);
     const mainCiGreen = isMainCiPassing(ghData.workflowRuns);
     try {
-      const r = await fetch(buildLadybugVolumeUrl(LADYBUG_GRAPH_URL, volCtx), { signal: AbortSignal.timeout(2500) });
+      const r = await fetch(buildMemoryVolumeUrl(MEMORY_GRAPH_GRAPH_URL, volCtx), {
+        signal: AbortSignal.timeout(6000),
+      });
       if (r.ok) {
         const data = (await r.json()) as MemoryGraphPayload;
         const crates = (data.crates || []).map((c) => {
@@ -6912,12 +7317,12 @@ async function startServer() {
         return;
       }
     } catch {
-      // Fall through to instant deterministic local graph while LadybugDB boots
+      // Fall through to deterministic local graph while Architecture & Policy Store starts
     }
     const fallback = buildLocalFallbackGraphPayload(mainCiGreen);
     res.json({
       ...fallback,
-      error: 'LadybugDB warming — showing local architecture & document index',
+      error: 'Architecture & Policy Store warming — showing local architecture & document index',
     });
   });
 
@@ -6961,7 +7366,7 @@ async function startServer() {
     const branch = typeof req.query.branch === 'string' && req.query.branch.trim()
       ? req.query.branch.trim()
       : volCtx.branch;
-    const limit = Math.max(1, Math.min(50, Number(req.query.limit || 12)));
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
     const qs = new URLSearchParams({
       repoId,
       visibility,
@@ -7014,7 +7419,7 @@ async function startServer() {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const beforeIdRaw = typeof req.query.beforeId === 'string' ? req.query.beforeId.trim() : '';
     const beforeId = beforeIdRaw && /^\d+$/.test(beforeIdRaw) ? Number(beforeIdRaw) : undefined;
-    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 40)));
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 200)));
 
     const qs = new URLSearchParams({
       repoId,
@@ -7138,6 +7543,198 @@ async function startServer() {
     res.status(status).json(data);
   });
 
+  app.get('/api/session/open-questions', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    const actor = resolveSessionActorContext(req);
+    const repoId = typeof req.query.repoId === 'string' && req.query.repoId.trim()
+      ? req.query.repoId.trim()
+      : volCtx.repoId;
+    const visibility = typeof req.query.visibility === 'string' && req.query.visibility.trim()
+      ? req.query.visibility.trim()
+      : 'all';
+    const branch = typeof req.query.branch === 'string' && req.query.branch.trim()
+      ? req.query.branch.trim()
+      : volCtx.branch;
+    const includeResolved = String(req.query.includeResolved || '') === '1' || req.query.includeResolved === 'true';
+    const qs = new URLSearchParams({
+      repoId,
+      visibility,
+      branch,
+      includeResolved: includeResolved ? '1' : '0',
+    });
+    if (actor.isGitHubUser) {
+      qs.set('githubLogin', actor.githubLogin);
+      qs.set('authorEmail', actor.authorEmail);
+    }
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          `/api/session/open-questions?${qs.toString()}`,
+          { headers: buildRemoteVolumeHeaders(volCtx) },
+        );
+        if (status !== 404 && status < 500) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch {
+        // Remote gateway lacks route or returned non-JSON; serve local session engine cleanly.
+      }
+    }
+    const cliArgs = ['open-questions', '--repo', repoId, '--visibility', visibility, '--branch', branch];
+    if (actor.isGitHubUser) {
+      cliArgs.push('--login', actor.githubLogin, '--email', actor.authorEmail);
+    }
+    if (includeResolved) cliArgs.push('--include-resolved');
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'GET',
+      `/session/open-questions?${qs.toString()}`,
+      cliArgs,
+    );
+    res.status(status).json(data);
+  });
+
+  app.post('/api/session/open-questions/resolve', async (req, res) => {
+    const volCtx = resolveActiveVolumeContext(req);
+    const actor = resolveSessionActorContext(req);
+    const raw = (req.body || {}) as Record<string, unknown>;
+    const parentEventId = typeof raw.parentEventId === 'string' ? raw.parentEventId.trim() : '';
+    const question = typeof raw.question === 'string' ? raw.question.trim() : '';
+    const answer = typeof raw.answer === 'string' ? raw.answer.trim() : '';
+    const docPath = typeof raw.docPath === 'string' ? raw.docPath.trim() : '';
+    if (!question || !answer) {
+      res.status(400).json({ ok: false, error: 'Question and answer are required.' });
+      return;
+    }
+    const requestedVisibility =
+      String(raw.visibility || (volCtx.layer === 'overlay' ? 'personal' : 'shared')).toLowerCase() === 'personal'
+        ? 'personal'
+        : 'shared';
+    if (
+      requestedVisibility === 'shared' &&
+      IS_GATEWAY_MODE &&
+      !isOwnerOrOperator(req) &&
+      !volCtx.canWriteCanonical
+    ) {
+      res.status(403).json({
+        ok: false,
+        error: 'Resolving Shared open questions requires repository maintainer/owner access or Operator elevation.',
+      });
+      return;
+    }
+    const body = {
+      parentEventId,
+      question,
+      answer,
+      docPath,
+      repoId: typeof raw.repoId === 'string' && raw.repoId.trim() ? raw.repoId.trim() : volCtx.repoId,
+      branch: typeof raw.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : volCtx.branch,
+      visibility: requestedVisibility,
+      githubLogin: actor.githubLogin,
+      authorEmail: actor.authorEmail,
+      updateWorkflow: raw.updateWorkflow !== false,
+    };
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          '/api/session/open-questions/resolve',
+          {
+            method: 'POST',
+            headers: buildRemoteVolumeHeaders(volCtx),
+            body: JSON.stringify(body),
+          },
+        );
+        if (status !== 404 && status < 500) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch {
+        // Fall through to local session engine if remote gateway lacks this endpoint
+      }
+    }
+    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
+      'POST',
+      '/session/open-questions/resolve',
+      ['resolve-question', '--json-stdin'],
+      body,
+      body,
+    );
+    if (status < 300) {
+      void broadcastLiveSnapshot();
+    }
+    res.status(status).json(data);
+  });
+
+  app.get('/api/user/preferences', async (req, res) => {
+    const userKey = resolvePreferencesUserKey(req);
+    if (!userKey) {
+      res.status(401).json({ ok: false, error: 'Sign in required to load user preferences.' });
+      return;
+    }
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<UserPreferencesPayload>('/api/user/preferences', {
+          headers: {
+            ...buildRemoteVolumeHeaders(resolveActiveVolumeContext(req)),
+            'X-Exo-Pref-User': userKey,
+          },
+        });
+        if (status !== 404 && status < 500) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch {
+        // Remote gateway lacks route or returned non-JSON; persist via local session engine cleanly.
+      }
+    }
+    const { status, data } = await callLocalSessionEngine<UserPreferencesPayload>(
+      'GET',
+      `/session/preferences?userKey=${encodeURIComponent(userKey)}`,
+      ['prefs-get', '--user-key', userKey],
+    );
+    res.status(status).json(data);
+  });
+
+  app.put('/api/user/preferences', async (req, res) => {
+    const userKey = resolvePreferencesUserKey(req);
+    if (!userKey) {
+      res.status(401).json({ ok: false, error: 'Sign in required to save user preferences.' });
+      return;
+    }
+    const raw = (req.body || {}) as { key?: unknown; value?: unknown };
+    const prefKey = typeof raw.key === 'string' ? raw.key.trim() : '';
+    if (!prefKey || prefKey.length > 160 || !/^[a-zA-Z0-9._:/-]+$/.test(prefKey)) {
+      res.status(400).json({ ok: false, error: 'Valid preference key is required.' });
+      return;
+    }
+    const body = { userKey, prefKey, prefValue: raw.value ?? null };
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<UserPreferencesPayload>('/api/user/preferences', {
+          method: 'PUT',
+          headers: {
+            ...buildRemoteVolumeHeaders(resolveActiveVolumeContext(req)),
+            'X-Exo-Pref-User': userKey,
+          },
+          body: JSON.stringify({ key: prefKey, value: raw.value ?? null }),
+        });
+        if (status !== 404 && status < 500) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch {
+        // Remote gateway lacks route or returned non-JSON; persist via local session engine cleanly.
+      }
+    }
+    const { status, data } = await callLocalSessionEngine<UserPreferencesPayload>(
+      'PUT',
+      '/session/preferences',
+      ['prefs-set', '--json-stdin'],
+      body,
+      body,
+    );
+    res.status(status).json(data);
+  });
+
   app.post('/api/session/sql', async (req, res) => {
     const raw = (req.body || {}) as {
       query?: string;
@@ -7149,6 +7746,7 @@ async function startServer() {
     };
     const page = Math.max(1, Number.isFinite(Number(raw.page)) ? Math.floor(Number(raw.page)) : 1);
     const requestedSize = raw.pageSize ?? raw.limit ?? 200;
+    // Bounded query result page size (max 200 rows/page per ADR 005/005)
     const pageSize = Math.max(
       1,
       Math.min(200, Number.isFinite(Number(requestedSize)) ? Math.floor(Number(requestedSize)) : 200),
@@ -7190,6 +7788,27 @@ async function startServer() {
     if (!rel) {
       res.status(400).json({ error: 'Missing path parameter' });
       return;
+    }
+    const normRel = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (normRel === 'docs/tool-inventory.md' || normRel === 'docs/tool-inventory.json') {
+      let liveInv = readToolInventory();
+      if (REMOTE_CONFIG) {
+        let remoteInv = lastRemoteSnapshot?.state?.toolInventory;
+        if (!remoteInv) {
+          const remoteState = await fetchRemoteJson<WorkspaceState>('/api/state').catch(() => null);
+          if (remoteState && remoteState.status < 400 && remoteState.data?.toolInventory) {
+            remoteInv = remoteState.data.toolInventory;
+          }
+        }
+        liveInv = pickFresherToolInventory(remoteInv, liveInv);
+      }
+      if (liveInv && liveInv.tools) {
+        const content = normRel.endsWith('.json')
+          ? JSON.stringify(liveInv, null, 2) + '\n'
+          : renderToolInventoryMarkdown(liveInv);
+        res.json({ content });
+        return;
+      }
     }
     const target =
       rel === 'session.md' || rel === 'docs/session.md'
@@ -7250,7 +7869,7 @@ async function startServer() {
       recordLocalActivity('doc', 1);
       cachedHeatmap = null;
       const [syncRes] = await Promise.all([
-        triggerLadybugSync(),
+        syncArchitectureGraph(),
         triggerCodebaseMemoryReindex().then((ok) => {
           if (ok) recordLocalActivity('mcp', 1);
           return ok;
@@ -7340,7 +7959,7 @@ async function startServer() {
       recordLocalActivity('doc', 1);
       cachedHeatmap = null;
       const [syncRes] = await Promise.all([
-        triggerLadybugSync(),
+        syncArchitectureGraph(),
         triggerCodebaseMemoryReindex().then((ok) => {
           if (ok) recordLocalActivity('mcp', 1);
           return ok;
@@ -7387,6 +8006,108 @@ async function startServer() {
     res.status(404).json({ error: 'Asset not found' });
   });
 
+  app.get('/api/archon/status', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<ArchonStartupStatus>('/api/archon/status');
+        if (status < 500 && status !== 404 && data && typeof data === 'object' && 'stage' in data) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch {
+        // Older remote host may not expose /api/archon/status; fall back cleanly using live gateway state.
+      }
+      const [fallbackState, gwHealth] = await Promise.all([
+        lastRemoteSnapshot?.state
+          ? Promise.resolve(null)
+          : fetchRemoteJson<WorkspaceState>('/api/state').catch(() => null),
+        fetchRemoteJson<{ archonReady?: boolean }>('/api/gateway/health').catch(() => null),
+      ]);
+      const snapState = lastRemoteSnapshot?.state || (fallbackState && fallbackState.status < 400 ? fallbackState.data : null);
+      const ready = Boolean(
+        gwHealth && gwHealth.status < 400 && typeof gwHealth.data?.archonReady === 'boolean'
+          ? gwHealth.data.archonReady
+          : snapState?.archon?.webReady,
+      );
+      const healing = snapState?.monitor?.healingAction || null;
+      const nowIso = new Date().toISOString();
+      res.json({
+        ok: true,
+        ready,
+        stage: ready ? 'ready' : 'remote-starting',
+        tag: snapState?.archon?.tag || undefined,
+        revision: snapState?.archon?.revision || undefined,
+        systemdState: ready ? 'active' : 'starting',
+        error: ready
+          ? null
+          : healing
+            ? `${healing} on ${REMOTE_CONFIG.host} — Archon web service on port 3090 is not responding yet.`
+            : `Archon web service on ${REMOTE_CONFIG.host} is not responding on port 3090 yet.`,
+        logTail: [],
+        events: [
+          {
+            ts: nowIso,
+            stage: ready ? 'ready' : 'remote-starting',
+            status: ready ? 'done' : 'active',
+            message: ready
+              ? `Archon web service ready on ${REMOTE_CONFIG.host}`
+              : `Waiting for Archon web service on ${REMOTE_CONFIG.host}`,
+            detail: snapState?.archon?.tag
+              ? `Release ${snapState.archon.tag}${snapState.archon.revision ? ` (${snapState.archon.revision.slice(0, 7)})` : ''}`
+              : undefined,
+          },
+        ],
+      } satisfies ArchonStartupStatus);
+      return;
+    }
+    res.json(await readArchonStartupStatus());
+  });
+
+  app.post('/api/archon/restart', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<ArchonStartupStatus>('/api/archon/restart', {
+          method: 'POST',
+        });
+        res.status(status).json(data);
+      } catch (err) {
+        const rawErr = err instanceof Error ? err.message : 'Remote /api/archon/restart failed';
+        const hint = rawErr.includes('non-JSON')
+          ? `Remote host ${REMOTE_CONFIG.host} could not handle Archon restart yet (push pending changes to update the live gateway service).`
+          : rawErr;
+        res.status(502).json({
+          ok: false,
+          ready: false,
+          stage: 'unreachable',
+          logTail: [],
+          events: [],
+          error: hint,
+        });
+      }
+      return;
+    }
+    archonStartupEvents = [];
+    archonCodebaseRegistered = false;
+    pushArchonStartupEvent('manual-restart', 'active', 'Manual Archon service restart requested');
+    if (IS_SYSTEMD_MANAGED) {
+      await execFileAsync('systemctl', ['restart', '--no-block', 'exofactory-archon.service'], {
+        timeout: 8000,
+      }).catch(() => undefined);
+    } else {
+      if (archonWebProc && archonWebProc.exitCode === null) {
+        try {
+          archonWebProc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+      archonWebProc = null;
+      void ensureArchonWebServer();
+    }
+    void broadcastLiveSnapshot();
+    res.json(await readArchonStartupStatus());
+  });
+
   app.post('/api/archon/models/refresh', async (_req, res) => {
     if (REMOTE_CONFIG) {
       try {
@@ -7404,7 +8125,7 @@ async function startServer() {
     cachedMcp = null;
     cachedCbm = null;
     ghCache.fetchedAt = 0;
-    void ensureLadybugMemoryServer();
+    void ensureArchitectureGraphServer();
     void ensureDecisionServer();
     void ensureArchonWebServer();
     const models = await readOpenCodeFreeModels(true);
@@ -7553,7 +8274,7 @@ async function startServer() {
       ghCache.fetchedAt = 0;
       await Promise.all([
         readGitHubSnapshot(true),
-        triggerLadybugSync(),
+        syncArchitectureGraph(),
         triggerCodebaseMemoryReindex().then((ok) => {
           if (ok) recordLocalActivity('mcp', 1);
           return ok;
@@ -7562,7 +8283,7 @@ async function startServer() {
       void broadcastLiveSnapshot();
       void recordAutoSessionEvent(req, {
         actionType: 'git_commit',
-        title: `Commit ${sha}: ${commitMsg.split('\n')[0].slice(0, 120)}`,
+        title: `Commit ${sha}: ${commitMsg.split('\n')[0]}`,
         summary: commitMsg,
         metadata: { commitSha: sha },
       });
@@ -7736,7 +8457,7 @@ async function startServer() {
       }
       return;
     }
-    void triggerRehydrate(true, false);
+    void triggerRehydrate(true, 'hydrate');
     res.json({ ok: true, status: rehydrateStatus });
   });
 
@@ -7750,13 +8471,23 @@ async function startServer() {
       }
       return;
     }
-    void triggerRehydrate(true, true);
-    void recordAutoSessionEvent(req, {
+    const queuedBefore = readQueuedUpgrades();
+    const upgradeEventId = await recordAutoSessionEvent(req, {
       actionType: 'tool_upgrade',
-      title: 'Triggered unpinned runtime tool upgrade',
-      summary: 'Queued runtime dependency upgrade sweep and tool inventory sync.',
+      title:
+        queuedBefore.length > 0
+          ? `Approved upgrade (${queuedBefore.map((q) => `${q.toolName} ${q.availableVersion}`).join(', ')})`
+          : 'Approved runtime tool upgrade sweep',
+      summary: 'Executing approved runtime tool upgrades and recording subsequent startup diagnostics.',
+      metadata: { queuedBefore },
     });
-    res.json({ ok: true, status: rehydrateStatus });
+    if (upgradeEventId) {
+      pendingUpgradeEventId = upgradeEventId;
+      pendingUpgradeBootFlushed = false;
+    }
+    lastNotifiedUpgradeSignature = '';
+    void triggerRehydrate(true, 'upgrade');
+    res.json({ ok: true, status: rehydrateStatus, eventId: upgradeEventId });
   });
 
   app.post('/api/gateway/update', async (_req, res) => {

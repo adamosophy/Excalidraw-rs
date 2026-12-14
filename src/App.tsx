@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowUpCircle,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -19,6 +20,7 @@ import {
   PanelLeftOpen,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   Settings,
@@ -29,6 +31,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { CollapsibleSectionCard } from './components/CollapsibleSectionCard';
 import { CommitChangesPanel } from './components/CommitChangesPanel';
 import {
   GitActivitySectionHeader,
@@ -36,7 +39,9 @@ import {
 } from './components/GitActivitySectionHeader';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
+import { useUserHeaderState } from './hooks/useUserHeaderState';
 import type {
+  ArchonStartupStatus,
   CrateBuildStatus,
   GatewaySessionStatus,
   McpActivityEvent,
@@ -52,6 +57,68 @@ function formatRepoLabel(projectSlug: string): string {
   if (projectSlug.includes('Excalidraw-rs')) return 'Excalidraw-rs';
   if (projectSlug.includes('excalidraw-upstream')) return 'excalidraw-upstream';
   return projectSlug;
+}
+
+async function readJsonSafe<T>(resp: Response): Promise<{ okJson: boolean; data: T | null; rawText: string }> {
+  const rawText = await resp.text();
+  if (!rawText.trim()) {
+    return { okJson: true, data: null, rawText };
+  }
+  try {
+    return { okJson: true, data: JSON.parse(rawText) as T, rawText };
+  } catch {
+    return { okJson: false, data: null, rawText };
+  }
+}
+
+function summarizeNonJsonResponse(resp: Response, rawText: string): string {
+  const stripped = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (stripped && !stripped.startsWith('{') && !stripped.startsWith('[')) {
+    const shortText = stripped.length > 140 ? `${stripped.slice(0, 140)}...` : stripped;
+    return `Service returned HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''}: ${shortText}`;
+  }
+  return `Service returned HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''} (unexpected non-JSON response).`;
+}
+
+function getServiceDisplayName(name: string): string {
+  if (name === 'architecture-graph' || name === 'ladybug-memory') {
+    return 'Architecture & Policy Store';
+  }
+  if (name === 'codebase-memory') {
+    return 'Code Structure Indexer';
+  }
+  if (name === 'decision-model') {
+    return 'Decision Evaluator';
+  }
+  return name;
+}
+
+type LegacyAwareMemoryHealth = MemoryHealth & {
+  ladybug?: MemoryHealth['architectureGraph'];
+};
+
+function normalizeMemoryHealthPayload(raw?: LegacyAwareMemoryHealth | null): MemoryHealth | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const fallbackGraph: MemoryHealth['architectureGraph'] = {
+    ok: false,
+    error: 'Architecture memory status unavailable',
+  };
+  const fallbackCbm: MemoryHealth['codebaseMemory'] = {
+    ok: false,
+    projects: [],
+  };
+  return {
+    ...raw,
+    architectureGraph: raw.architectureGraph || raw.ladybug || fallbackGraph,
+    codebaseMemory: raw.codebaseMemory || fallbackCbm,
+    mcpServers: Array.isArray(raw.mcpServers) ? raw.mcpServers : [],
+  };
+}
+
+function formatBytes(bytes?: number | null): string | null {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return null;
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
 function formatRelTime(iso?: string): string {
@@ -133,17 +200,11 @@ type AppSurface = 'factory' | 'archon-standalone';
 
 const SIDEBAR_WIDTH_KEY = 'mc.sidebar.width';
 const SIDEBAR_COLLAPSED_KEY = 'mc.sidebar.collapsed';
-const PROVIDER_EXPANDED_KEY = 'mc.sidebar.provider.expanded';
-const MODELS_EXPANDED_KEY = 'mc.sidebar.models.expanded';
 const MODELS_BODY_HEIGHT_KEY = 'mc.sidebar.models.bodyHeight';
 const APP_SURFACE_KEY = 'mc.app.surface';
 const ACTIVE_TAB_KEY = 'mc.factory.tab';
 const SELECTED_DOC_KEY = 'mc.factory.docPath';
 const ARCHON_LAST_ROUTE_KEY = 'mc.archon.lastRoute';
-const GITHUB_PUSHES_EXPANDED_KEY = 'mc.github.pushesExpanded';
-const GITHUB_COMMITS_EXPANDED_KEY = 'mc.github.commitsExpanded';
-const GITHUB_PULLS_EXPANDED_KEY = 'mc.github.pullsExpanded';
-const GITHUB_WORKFLOWS_EXPANDED_KEY = 'mc.github.workflowsExpanded';
 const REMEMBERED_USER_KEY = 'exofactory.rememberedUser';
 const REMEMBER_ACCOUNT_PREF_KEY = 'exofactory.rememberAccount';
 const DEFAULT_LAYER_PREF_KEY = 'exofactory.defaultMemoryLayer';
@@ -269,17 +330,10 @@ function readDefaultMemoryLayerPref(): MemoryLayerMode {
 
 export default function App() {
   const [appSurface, setAppSurface] = useState<AppSurface>(readInitialSurface);
-  const [standaloneArchonTabOpen, setStandaloneArchonTabOpen] = useState(true);
   const [activeTab, setActiveTab] = useState<TabId>(readInitialTab);
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     readInitialFlag(SIDEBAR_COLLAPSED_KEY, false),
-  );
-  const [providerExpanded, setProviderExpanded] = useState<boolean>(() =>
-    readInitialFlag(PROVIDER_EXPANDED_KEY, false),
-  );
-  const [modelsExpanded, setModelsExpanded] = useState<boolean>(() =>
-    readInitialFlag(MODELS_EXPANDED_KEY, false),
   );
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const resizeStartXRef = useRef(0);
@@ -304,7 +358,6 @@ export default function App() {
   const [modelFilter, setModelFilter] = useState('');
   const [savingTier, setSavingTier] = useState(false);
   const [selectedDocPath, setSelectedDocPath] = useState<string>(readInitialDocPath);
-  const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
   const heatmapContainerRef = useRef<HTMLDivElement | null>(null);
   const [heatmapWidth, setHeatmapWidth] = useState<number>(0);
   const [explorerOpen, setExplorerOpen] = useState(false);
@@ -321,6 +374,14 @@ export default function App() {
   const [archonRateLimited, setArchonRateLimited] = useState(false);
   const archonRateRetryRef = useRef(0);
   const archonRetryTimerRef = useRef<number | null>(null);
+  const [archonStartup, setArchonStartup] = useState<ArchonStartupStatus | null>(null);
+  const [archonRestarting, setArchonRestarting] = useState(false);
+  const [archonActionNotice, setArchonActionNotice] = useState<string | null>(null);
+  const [archonActionError, setArchonActionError] = useState<string | null>(null);
+  const [upgradingToolId, setUpgradingToolId] = useState<string | null>(null);
+  const [upgradeNotice, setUpgradeNotice] = useState<string | null>(null);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const [dismissedUpgradeSig, setDismissedUpgradeSig] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [gatewaySession, setGatewaySession] = useState<GatewaySessionStatus | null>(null);
   const [gatewayChecked, setGatewayChecked] = useState(false);
@@ -349,18 +410,47 @@ export default function App() {
   const [defaultLayerPref, setDefaultLayerPref] = useState<MemoryLayerMode>(readDefaultMemoryLayerPref);
   const [rememberedUser, setRememberedUser] = useState<RememberedGitHubUser | null>(readRememberedGitHubUser);
 
-  const [pushesExpanded, setPushesExpanded] = useState<boolean>(() =>
-    readInitialFlag(GITHUB_PUSHES_EXPANDED_KEY, true),
+  const isGatewayLocked = Boolean(
+    gatewayChecked && gatewaySession?.gatewayRequired && !gatewaySession.authenticated,
   );
-  const [commitsExpanded, setCommitsExpanded] = useState<boolean>(() =>
-    readInitialFlag(GITHUB_COMMITS_EXPANDED_KEY, true),
-  );
-  const [pullsExpanded, setPullsExpanded] = useState<boolean>(() =>
-    readInitialFlag(GITHUB_PULLS_EXPANDED_KEY, true),
-  );
-  const [workflowsExpanded, setWorkflowsExpanded] = useState<boolean>(() =>
-    readInitialFlag(GITHUB_WORKFLOWS_EXPANDED_KEY, true),
-  );
+  const activeSignedInUser = state?.githubAuth?.user || gatewaySession?.user || null;
+  const userIdentityKey = activeSignedInUser
+    ? `github:${activeSignedInUser.login}`
+    : gatewaySession?.authenticated
+      ? 'operator'
+      : null;
+
+  const {
+    isCollapsed: isHeaderCollapsed,
+    setCollapsed: setHeaderCollapsed,
+    toggleCollapsed: toggleHeaderCollapsed,
+    isHelpOpen: isHeaderHelpOpen,
+    toggleHelp: toggleHeaderHelp,
+  } = useUserHeaderState({
+    userIdentityKey,
+    sessionToken: githubSessionToken,
+    enabled: gatewayChecked && !isGatewayLocked,
+    defaultCollapsed: {
+      'panel-sidebar-provider': true,
+      'panel-sidebar-models': true,
+      'panel-overview-runtime': true,
+      'panel-overview-modules': false,
+      'panel-github-pushes': false,
+      'panel-github-commits': false,
+      'panel-github-pulls': false,
+      'panel-github-workflows': false,
+    },
+  });
+
+  const providerExpanded = !isHeaderCollapsed('panel-sidebar-provider', true);
+  const modelsExpanded = !isHeaderCollapsed('panel-sidebar-models', true);
+  const diagnosticsExpanded = !isHeaderCollapsed('panel-overview-runtime', true);
+  const modulesExpanded = !isHeaderCollapsed('panel-overview-modules', false);
+  const pushesExpanded = !isHeaderCollapsed('panel-github-pushes', false);
+  const commitsExpanded = !isHeaderCollapsed('panel-github-commits', false);
+  const pullsExpanded = !isHeaderCollapsed('panel-github-pulls', false);
+  const workflowsExpanded = !isHeaderCollapsed('panel-github-workflows', false);
+
   const [pushesFilter, setPushesFilter] = useState('');
   const [pushesSortDir, setPushesSortDir] = useState<DateSortDirection>('desc');
   const [commitsFilter, setCommitsFilter] = useState('');
@@ -405,27 +495,11 @@ export default function App() {
   };
 
   const toggleProviderExpanded = () => {
-    setProviderExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(PROVIDER_EXPANDED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-sidebar-provider', true);
   };
 
   const toggleModelsExpanded = () => {
-    setModelsExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(MODELS_EXPANDED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-sidebar-models', true);
   };
 
   useEffect(() => {
@@ -532,30 +606,15 @@ export default function App() {
       if (targetBodyH > CLOSE_THRESHOLD_BODY_HEIGHT) {
         modelResizeClosedModelsAtYRef.current = null;
         const clamped = Math.min(maxModelsBodyHeight, Math.max(MIN_MODELS_BODY_HEIGHT, targetBodyH));
-        setModelsExpanded(true);
-        try {
-          window.localStorage.setItem(MODELS_EXPANDED_KEY, '1');
-        } catch {
-          // ignore
-        }
+        setHeaderCollapsed('panel-sidebar-models', false);
         setModelsBodyHeight(clamped);
       } else {
         if (modelResizeClosedModelsAtYRef.current === null) {
           modelResizeClosedModelsAtYRef.current = e.clientY;
         }
-        setModelsExpanded(false);
-        try {
-          window.localStorage.setItem(MODELS_EXPANDED_KEY, '0');
-        } catch {
-          // ignore
-        }
+        setHeaderCollapsed('panel-sidebar-models', true);
         if (e.clientY - modelResizeClosedModelsAtYRef.current > 36) {
-          setProviderExpanded(false);
-          try {
-            window.localStorage.setItem(PROVIDER_EXPANDED_KEY, '0');
-          } catch {
-            // ignore
-          }
+          setHeaderCollapsed('panel-sidebar-provider', true);
         }
       }
     };
@@ -571,7 +630,7 @@ export default function App() {
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [resizingModelPanel, maxModelsBodyHeight]);
+  }, [resizingModelPanel, maxModelsBodyHeight, setHeaderCollapsed]);
 
   useEffect(() => {
     try {
@@ -607,13 +666,6 @@ export default function App() {
     setSelectedDocPath(docPath);
     setActiveTab('documents');
     setAppSurface('factory');
-  };
-
-  const reopenArchonConsole = () => {
-    setArchonInitialSrc(readInitialArchonSrc());
-    setStandaloneArchonTabOpen(true);
-    setArchonStandaloneMounted(true);
-    setAppSurface('archon-standalone');
   };
 
   const reloadArchonConsole = () => {
@@ -655,7 +707,8 @@ export default function App() {
     try {
       const resp = await fetch('/api/auth/gateway-session', { cache: 'no-store' });
       if (!resp.ok) return null;
-      const data = (await resp.json()) as GatewaySessionStatus;
+      const { okJson, data } = await readJsonSafe<GatewaySessionStatus>(resp);
+      if (!okJson || !data) return null;
       setGatewaySession(data);
       return data;
     } catch {
@@ -674,11 +727,21 @@ export default function App() {
           void refreshGatewaySession();
           throw new Error('Authentication required');
         }
-        if (!r.ok) throw new Error(`State HTTP ${r.status}`);
-        return (await r.json()) as WorkspaceState;
+        const { okJson, data, rawText } = await readJsonSafe<WorkspaceState & { error?: string }>(r);
+        if (!r.ok) {
+          throw new Error((okJson && data?.error) || summarizeNonJsonResponse(r, rawText));
+        }
+        if (!okJson || !data) {
+          throw new Error(summarizeNonJsonResponse(r, rawText));
+        }
+        return data;
       });
       const memPromise = withMemory
-        ? fetch('/api/memory/health', { headers }).then(async (r) => (r.ok ? ((await r.json()) as MemoryHealth) : null))
+        ? fetch('/api/memory/health', { headers }).then(async (r) => {
+            if (!r.ok) return null;
+            const { okJson, data } = await readJsonSafe<LegacyAwareMemoryHealth>(r);
+            return okJson && data ? normalizeMemoryHealthPayload(data) : null;
+          })
         : Promise.resolve(null);
 
       const [nextState, nextMem] = await Promise.all([statePromise, memPromise]);
@@ -738,9 +801,10 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: trimmed }),
       });
-      const payload = (await resp.json()) as { ok?: boolean; error?: string };
-      if (!resp.ok || !payload.ok) {
-        setGatewayUnlockError(payload.error || 'Access denied. Verify your Operator Access Token.');
+      const { okJson, data: parsedPayload, rawText } = await readJsonSafe<{ ok?: boolean; error?: string }>(resp);
+      const payload = parsedPayload || {};
+      if (!okJson || !resp.ok || !payload.ok) {
+        setGatewayUnlockError(payload.error || (!okJson ? summarizeNonJsonResponse(resp, rawText) : 'Access denied. Verify your Operator Access Token.'));
         return;
       }
       setGatewayTokenInput('');
@@ -754,7 +818,108 @@ export default function App() {
     }
   };
 
-  const activeSignedInUser = state?.githubAuth?.user || gatewaySession?.user || null;
+  const fetchArchonStatus = useCallback(async () => {
+    try {
+      const token = githubSessionRef.current;
+      const resp = await fetch('/api/archon/status', {
+        cache: 'no-store',
+        headers: token ? { 'X-GitHub-Session': token } : undefined,
+      });
+      if (!resp.ok) return;
+      const { okJson, data: payload } = await readJsonSafe<
+        Partial<ArchonStartupStatus> & {
+          ok?: boolean;
+          startup?: ArchonStartupStatus;
+        }
+      >(resp);
+      if (okJson && payload && payload.ok) {
+        if (payload.startup) {
+          setArchonStartup(payload.startup);
+        } else if (typeof payload.stage === 'string') {
+          setArchonStartup(payload as ArchonStartupStatus);
+        }
+      }
+    } catch {
+      // Ignore transient polling failures
+    }
+  }, []);
+
+  const handleRestartArchon = async () => {
+    setArchonRestarting(true);
+    setArchonActionNotice(null);
+    setArchonActionError(null);
+    try {
+      const token = githubSessionRef.current;
+      const resp = await fetch('/api/archon/restart', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-GitHub-Session': token } : {}),
+        },
+        body: '{}',
+      });
+      const { okJson, data: parsedPayload, rawText } = await readJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        startup?: ArchonStartupStatus;
+      }>(resp);
+      const payload = parsedPayload || {};
+      if (!okJson || !resp.ok || !payload.ok) {
+        setArchonActionError(
+          payload.error ||
+            (!okJson ? summarizeNonJsonResponse(resp, rawText) : 'Failed to restart Archon runtime'),
+        );
+        return;
+      }
+      if (payload.startup) {
+        setArchonStartup(payload.startup);
+      }
+      setArchonActionNotice(payload.message || 'Archon restart triggered.');
+      void fetchArchonStatus();
+      void loadState(false);
+    } catch (err) {
+      setArchonActionError(err instanceof Error ? err.message : 'Archon restart failed');
+    } finally {
+      setArchonRestarting(false);
+    }
+  };
+
+  const handleApproveUpgrade = async (toolId: string) => {
+    setUpgradingToolId(toolId);
+    setUpgradeNotice(null);
+    setUpgradeError(null);
+    try {
+      const token = githubSessionRef.current;
+      const resp = await fetch('/api/tools/upgrade', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-GitHub-Session': token } : {}),
+        },
+        body: JSON.stringify({ toolId }),
+      });
+      const { okJson, data: parsedPayload, rawText } = await readJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      }>(resp);
+      const payload = parsedPayload || {};
+      if (!okJson || !resp.ok || !payload.ok) {
+        setUpgradeError(
+          payload.error ||
+            (!okJson ? summarizeNonJsonResponse(resp, rawText) : `Failed to upgrade ${toolId}`),
+        );
+        return;
+      }
+      setUpgradeNotice(payload.message || `Upgraded ${toolId} successfully.`);
+      await Promise.all([loadState(true), fetchArchonStatus()]);
+    } catch (err) {
+      setUpgradeError(err instanceof Error ? err.message : 'Upgrade failed');
+    } finally {
+      setUpgradingToolId(null);
+    }
+  };
 
   useEffect(() => {
     if (!activeSignedInUser || !rememberAccountPref) return;
@@ -872,9 +1037,10 @@ export default function App() {
             : {}),
       });
       const resp = await fetch(`/api/auth/github/url?${params.toString()}`);
-      const payload = (await resp.json()) as { url?: string; error?: string };
-      if (!resp.ok || !payload.url) {
-        setAuthNotice(payload.error || 'GitHub OAuth is not configured on the server.');
+      const { okJson: ghOkJson, data: ghParsed, rawText: ghRaw } = await readJsonSafe<{ url?: string; error?: string }>(resp);
+      const payload = ghParsed || {};
+      if (!ghOkJson || !resp.ok || !payload.url) {
+        setAuthNotice(payload.error || (!ghOkJson ? summarizeNonJsonResponse(resp, ghRaw) : 'GitHub OAuth is not configured on the server.'));
         return;
       }
       const popup = window.open(payload.url, 'exofactory_github_oauth', 'width=640,height=740');
@@ -916,13 +1082,14 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ login: rememberedUser.login }),
       });
-      const payload = (await resp.json()) as {
+      const { okJson: resOkJson, data: resParsed, rawText: resRaw } = await readJsonSafe<{
         ok?: boolean;
         sessionToken?: string;
         requiresInteractiveGitHub?: boolean;
         error?: string;
-      };
-      if (resp.ok && payload.ok && payload.sessionToken) {
+      }>(resp);
+      const payload = resParsed || {};
+      if (resOkJson && resp.ok && payload.ok && payload.sessionToken) {
         applyGithubSessionToken(payload.sessionToken);
         await refreshGatewaySession();
         return;
@@ -935,7 +1102,7 @@ export default function App() {
         await handleConnectGitHub(targetMode, { loginHint: rememberedUser.login });
         return;
       }
-      setAuthNotice(payload.error || 'Could not resume remembered session.');
+      setAuthNotice(payload.error || (!resOkJson ? summarizeNonJsonResponse(resp, resRaw) : 'Could not resume remembered session.'));
     } catch {
       const targetMode =
         rememberedUser.lastMode === 'app' && gatewaySession?.appOAuthConfigured
@@ -956,15 +1123,16 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
-      const payload = (await resp.json()) as {
+      const { okJson: devOkJson, data: devParsed, rawText: devRaw } = await readJsonSafe<{
         state?: string;
         userCode?: string;
         verificationUri?: string;
         interval?: number;
         error?: string;
-      };
-      if (!resp.ok || !payload.state || !payload.userCode) {
-        setAuthNotice(payload.error || 'GitHub device flow is not configured on the server.');
+      }>(resp);
+      const payload = devParsed || {};
+      if (!devOkJson || !resp.ok || !payload.state || !payload.userCode) {
+        setAuthNotice(payload.error || (!devOkJson ? summarizeNonJsonResponse(resp, devRaw) : 'GitHub device flow is not configured on the server.'));
         return;
       }
       setDeviceFlow({
@@ -988,13 +1156,14 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ state: deviceFlow.state }),
       });
-      const payload = (await resp.json()) as {
+      const { okJson: pollOkJson, data: pollParsed, rawText: pollRaw } = await readJsonSafe<{
         status?: string;
         sessionToken?: string;
         error?: string;
         interval?: number;
-      };
-      if (payload.status === 'success' && payload.sessionToken) {
+      }>(resp);
+      const payload = pollParsed || {};
+      if (pollOkJson && payload.status === 'success' && payload.sessionToken) {
         setDeviceFlow(null);
         applyGithubSessionToken(payload.sessionToken);
         return;
@@ -1004,9 +1173,11 @@ export default function App() {
       }
       setAuthNotice(
         payload.error ||
-          (payload.status === 'authorization_pending'
-            ? 'Open GitHub, enter the code, then check again.'
-            : 'GitHub authorization is still pending.'),
+          (!pollOkJson
+            ? summarizeNonJsonResponse(resp, pollRaw)
+            : payload.status === 'authorization_pending'
+              ? 'Open GitHub, enter the code, then check again.'
+              : 'GitHub authorization is still pending.'),
       );
     } catch (err) {
       setAuthNotice(err instanceof Error ? err.message : 'Failed to check GitHub device authorization');
@@ -1028,9 +1199,10 @@ export default function App() {
         },
         body: '{}',
       });
-      const payload = (await resp.json()) as { installationId?: string; token?: string; error?: string };
-      if (!resp.ok || !payload.token) {
-        setAuthNotice(payload.error || 'GitHub App installation token could not be minted.');
+      const { okJson: instOkJson, data: instParsed, rawText: instRaw } = await readJsonSafe<{ installationId?: string; token?: string; error?: string }>(resp);
+      const payload = instParsed || {};
+      if (!instOkJson || !resp.ok || !payload.token) {
+        setAuthNotice(payload.error || (!instOkJson ? summarizeNonJsonResponse(resp, instRaw) : 'GitHub App installation token could not be minted.'));
         return;
       }
       setAuthNotice(`Installation ${payload.installationId} token ready.`);
@@ -1097,16 +1269,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (appSurface === 'archon-standalone' && standaloneArchonTabOpen) {
+    if (appSurface === 'archon-standalone') {
       setArchonStandaloneMounted(true);
     } else if (appSurface === 'factory' && activeTab === 'preview') {
       setPreviewMounted(true);
     }
-  }, [appSurface, activeTab, standaloneArchonTabOpen]);
+  }, [appSurface, activeTab]);
 
-  const isGatewayLocked = Boolean(
-    gatewayChecked && gatewaySession?.gatewayRequired && !gatewaySession.authenticated,
-  );
+  useEffect(() => {
+    if (!gatewayChecked || isGatewayLocked) return;
+    if (appSurface !== 'archon-standalone' && state?.archon.webReady) return;
+    void fetchArchonStatus();
+    const timer = window.setInterval(() => {
+      void fetchArchonStatus();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [gatewayChecked, isGatewayLocked, appSurface, state?.archon.webReady, fetchArchonStatus]);
 
   // Continuous live updates via SSE (/api/events); only poll when SSE is disconnected
   useEffect(() => {
@@ -1123,10 +1301,13 @@ export default function App() {
         try {
           const payload = JSON.parse(ev.data) as {
             state?: WorkspaceState;
-            memoryHealth?: MemoryHealth;
+            memoryHealth?: LegacyAwareMemoryHealth;
           };
           if (payload.state) setState(payload.state);
-          if (payload.memoryHealth) setMemoryHealth(payload.memoryHealth);
+          if (payload.memoryHealth) {
+            const normalized = normalizeMemoryHealthPayload(payload.memoryHealth);
+            if (normalized) setMemoryHealth(normalized);
+          }
           liveConnectedRef.current = true;
           setLiveConnected(true);
           setErrorMsg(null);
@@ -1169,8 +1350,8 @@ export default function App() {
         body: JSON.stringify({ tier, model }),
       });
       if (!resp.ok) {
-        const err = (await resp.json()) as { error?: string };
-        setErrorMsg(err.error || 'Failed to update Archon tier');
+        const { okJson: tierOkJson, data: err, rawText: tierRaw } = await readJsonSafe<{ error?: string }>(resp);
+        setErrorMsg(err?.error || (!tierOkJson ? summarizeNonJsonResponse(resp, tierRaw) : 'Failed to update Archon tier'));
         return;
       }
       await loadState(false);
@@ -1239,27 +1420,11 @@ export default function App() {
   }, [state?.github.commits]);
 
   const togglePushesExpanded = () => {
-    setPushesExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(GITHUB_PUSHES_EXPANDED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-github-pushes', false);
   };
 
   const toggleCommitsExpanded = () => {
-    setCommitsExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(GITHUB_COMMITS_EXPANDED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-github-commits', false);
   };
 
   const loadPendingChanges = useCallback(async () => {
@@ -1267,9 +1432,10 @@ export default function App() {
     setPendingChangesError(null);
     try {
       const resp = await fetch('/api/github/changes');
-      const data = (await resp.json()) as PendingChangesPayload;
-      if (!resp.ok || !data.ok) {
-        setPendingChangesError(data.error || 'Failed to inspect pending changes');
+      const { okJson: chOkJson, data: chParsed, rawText: chRaw } = await readJsonSafe<PendingChangesPayload>(resp);
+      const data = chParsed || ({ ok: false } as PendingChangesPayload);
+      if (!chOkJson || !resp.ok || !data.ok) {
+        setPendingChangesError(data.error || (!chOkJson ? summarizeNonJsonResponse(resp, chRaw) : 'Failed to inspect pending changes'));
         return;
       }
       setPendingChanges(data.files || []);
@@ -1296,12 +1462,7 @@ export default function App() {
     setGitActionError(null);
     setGitActionNotice(null);
     if (!commitsExpanded) {
-      setCommitsExpanded(true);
-      try {
-        window.localStorage.setItem(GITHUB_COMMITS_EXPANDED_KEY, '1');
-      } catch {
-        // ignore
-      }
+      setHeaderCollapsed('panel-github-commits', false);
     }
     setCommitPaneOpen((prev) => {
       const next = !prev;
@@ -1335,15 +1496,16 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: trimmed }),
       });
-      const data = (await resp.json()) as {
+      const { okJson: cmOkJson, data: cmParsed, rawText: cmRaw } = await readJsonSafe<{
         ok?: boolean;
         noop?: boolean;
         sha?: string;
         message?: string;
         error?: string;
-      };
-      if (!resp.ok || !data.ok) {
-        setGitActionError(data.error || 'Failed to commit changes');
+      }>(resp);
+      const data = cmParsed || {};
+      if (!cmOkJson || !resp.ok || !data.ok) {
+        setGitActionError(data.error || (!cmOkJson ? summarizeNonJsonResponse(resp, cmRaw) : 'Failed to commit changes'));
         return;
       }
       commitDraftDirtyRef.current = false;
@@ -1369,27 +1531,23 @@ export default function App() {
     setGitActionError(null);
     setGitActionNotice(null);
     if (!pushesExpanded) {
-      setPushesExpanded(true);
-      try {
-        window.localStorage.setItem(GITHUB_PUSHES_EXPANDED_KEY, '1');
-      } catch {
-        // ignore
-      }
+      setHeaderCollapsed('panel-github-pushes', false);
     }
     try {
       const resp = await fetch('/api/github/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
-      const data = (await resp.json()) as {
+      const { okJson: pushOkJson, data: pushParsed, rawText: pushRaw } = await readJsonSafe<{
         ok?: boolean;
         noop?: boolean;
         message?: string;
         push?: { headSha: string; branch: string };
         error?: string;
-      };
-      if (!resp.ok || !data.ok) {
-        setGitActionError(data.error || 'Failed to push to GitHub');
+      }>(resp);
+      const data = pushParsed || {};
+      if (!pushOkJson || !resp.ok || !data.ok) {
+        setGitActionError(data.error || (!pushOkJson ? summarizeNonJsonResponse(resp, pushRaw) : 'Failed to push to GitHub'));
         return;
       }
       setGitActionNotice(
@@ -1456,39 +1614,18 @@ export default function App() {
   }, [state?.github.workflowRuns]);
 
   const togglePullsExpanded = () => {
-    setPullsExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(GITHUB_PULLS_EXPANDED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-github-pulls', false);
   };
 
   const toggleWorkflowsExpanded = () => {
-    setWorkflowsExpanded((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(GITHUB_WORKFLOWS_EXPANDED_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-github-workflows', false);
   };
 
   const handleRefreshPulls = async () => {
     setRefreshingPulls(true);
     setGitActionError(null);
     if (!pullsExpanded) {
-      setPullsExpanded(true);
-      try {
-        window.localStorage.setItem(GITHUB_PULLS_EXPANDED_KEY, '1');
-      } catch {
-        // ignore
-      }
+      setHeaderCollapsed('panel-github-pulls', false);
     }
     try {
       await loadState(true);
@@ -1502,25 +1639,21 @@ export default function App() {
     setGitActionError(null);
     setGitActionNotice(null);
     if (!workflowsExpanded) {
-      setWorkflowsExpanded(true);
-      try {
-        window.localStorage.setItem(GITHUB_WORKFLOWS_EXPANDED_KEY, '1');
-      } catch {
-        // ignore
-      }
+      setHeaderCollapsed('panel-github-workflows', false);
     }
     try {
       const resp = await fetch('/api/github/workflow-run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
-      const data = (await resp.json()) as {
+      const { okJson: ciOkJson, data: ciParsed, rawText: ciRaw } = await readJsonSafe<{
         ok?: boolean;
         message?: string;
         error?: string;
-      };
-      if (!resp.ok || !data.ok) {
-        setGitActionError(data.error || 'Failed to dispatch CI workflow');
+      }>(resp);
+      const data = ciParsed || {};
+      if (!ciOkJson || !resp.ok || !data.ok) {
+        setGitActionError(data.error || (!ciOkJson ? summarizeNonJsonResponse(resp, ciRaw) : 'Failed to dispatch CI workflow'));
         return;
       }
       setGitActionNotice(data.message || 'Dispatched CI workflow on main.');
@@ -1617,11 +1750,13 @@ export default function App() {
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
   const crateCounts = state?.crateStatusCounts ||
-    memoryHealth?.ladybug.statusCounts || {
-      planned: state?.crates.length ?? 10,
+    memoryHealth?.architectureGraph?.statusCounts || {
+      planned: state?.crates?.length ?? 10,
       written: 0,
       verified: 0,
     };
+
+  const isArchonReady = Boolean(state?.archon.webReady || archonStartup?.ready);
 
   if (!gatewayChecked) {
     return (
@@ -1660,7 +1795,7 @@ export default function App() {
                 ? 'Host owner recovery sign-in for ExoFactory.'
                 : rememberedUser
                   ? 'Your profile is remembered on this browser.'
-                  : 'Sign in to access ExoFactory & Archon Console.'}
+                  : 'Sign in to access ExoFactory & Archon.'}
             </p>
           </div>
 
@@ -1825,52 +1960,30 @@ export default function App() {
             ExoFactory
           </button>
 
-          {standaloneArchonTabOpen && (
-            <div
-              className={`inline-flex items-center rounded transition-colors ${
-                appSurface === 'archon-standalone'
-                  ? 'bg-slate-800 text-[#e5e9f0]'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setAppSurface('archon-standalone')}
-                className="inline-flex items-center gap-2 pl-3.5 pr-2 py-1.5 text-base font-medium whitespace-nowrap shrink-0"
-              >
-                <Server className="w-4 h-4" />
-                <span>Archon Console</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStandaloneArchonTabOpen(false);
-                  if (appSurface === 'archon-standalone') setAppSurface('factory');
-                }}
-                aria-label="Close Archon Console tab"
-                className="pr-2.5 pl-0.5 py-1.5 text-slate-500 hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {!standaloneArchonTabOpen && (
-            <button
-              type="button"
-              onClick={reopenArchonConsole}
-              className="px-3 py-1.5 rounded text-base font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-900 whitespace-nowrap shrink-0"
-            >
-              + Archon Console
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setAppSurface('archon-standalone')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded text-base font-medium transition-colors whitespace-nowrap shrink-0 ${
+              appSurface === 'archon-standalone'
+                ? 'bg-slate-800 text-[#e5e9f0]'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+            }`}
+          >
+            <Server className="w-4 h-4" />
+            <span>Archon</span>
+          </button>
         </div>
 
         <div className="order-1 sm:order-2 w-full sm:w-auto flex items-center justify-between sm:justify-end gap-3 text-[14.5px] font-mono text-slate-400 tabular-nums shrink-0">
-          {state?.monitor?.selfHealingActive && state.monitor.healingAction ? (
-            <span className="text-amber-300 truncate max-w-[160px] sm:max-w-xs min-w-0">
-              Self-healing: {state.monitor.healingAction}
-            </span>
+          {state && !isArchonReady && state.hostMode !== 'standby' ? (
+            <button
+              type="button"
+              onClick={() => setAppSurface('archon-standalone')}
+              className="inline-flex items-center gap-2 text-amber-300 hover:text-amber-200 whitespace-nowrap transition-colors"
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+              <span>Archon starting — view progress</span>
+            </button>
           ) : (
             <span className="inline-flex items-center gap-2 whitespace-nowrap min-w-0">
               <span
@@ -1989,8 +2102,8 @@ export default function App() {
         </div>
       </div>
 
-      {/* Surface 1: Standalone Archon Console Tab (Mounted once visited, then kept alive across tab switches) */}
-      {standaloneArchonTabOpen && archonStandaloneMounted && archonBurstReady && state?.archon.webReady && (
+      {/* Surface 1: Standalone Archon Tab (Mounted once ready, then kept alive across tab switches) */}
+      {archonStandaloneMounted && archonBurstReady && isArchonReady && (
         <div
           className={
             appSurface === 'archon-standalone'
@@ -2001,7 +2114,7 @@ export default function App() {
           {archonRateLimited && (
             <div className="px-4 py-2.5 bg-amber-950/90 border-b border-amber-500/40 flex items-center justify-between gap-3 text-xs text-amber-200">
               <span>
-                Preview gateway rate limit hit during reload — retrying Archon Console automatically...
+                Preview gateway rate limit hit during reload — retrying Archon automatically...
               </span>
               <button
                 type="button"
@@ -2015,20 +2128,150 @@ export default function App() {
           <iframe
             key={`standalone-${archonFrameKey}`}
             src={archonInitialSrc}
-            title="Archon Standalone Console"
+            title="Archon"
             onLoad={(e) => handleArchonFrameLoad(e.currentTarget)}
             className={`w-full h-full border-0 ${resizingSidebar ? 'pointer-events-none' : ''}`}
           />
         </div>
       )}
 
-      {appSurface === 'archon-standalone' && (!standaloneArchonTabOpen || !state?.archon.webReady || !archonBurstReady) && (
-        <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-400 text-center">
-          {state?.hostMode === 'standby'
-            ? 'Archon Console is paused in Thin Standby Mode — configure FACTORY_REMOTE_URL and FACTORY_REMOTE_TOKEN to connect Exosystems.net, or run local hydration.'
-            : 'Starting Archon Console automatically in the background...'}
-        </div>
-      )}
+      {appSurface === 'archon-standalone' && (!isArchonReady || !archonBurstReady) && (() => {
+        const effectiveStartup = archonStartup || state?.archon.startup || null;
+        const events = effectiveStartup?.events || [];
+        const logTail = effectiveStartup?.logTail || [];
+        const memLabel = formatBytes(effectiveStartup?.memoryBytes);
+        return (
+          <div className="flex-1 min-h-0 overflow-y-auto p-6 flex items-start justify-center">
+            <div className="w-full max-w-3xl rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#e5e9f0]">
+                    <Server className="w-4 h-4 text-blue-400 shrink-0" />
+                    <span>
+                      {state?.hostMode === 'standby'
+                        ? 'Archon Paused (Thin Standby Mode)'
+                        : effectiveStartup?.error
+                          ? 'Archon Runtime Interrupted'
+                          : 'Archon Startup & Service Progress'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    {state?.hostMode === 'standby'
+                      ? 'Configure FACTORY_REMOTE_URL and FACTORY_REMOTE_TOKEN to connect exosystems.net, or run local hydration.'
+                      : effectiveStartup?.error
+                        ? effectiveStartup.error
+                        : 'Live startup stages, process diagnostics, and service output until Archon is ready.'}
+                  </p>
+                </div>
+
+                {state?.hostMode !== 'standby' && (
+                  <button
+                    type="button"
+                    disabled={archonRestarting}
+                    onClick={() => void handleRestartArchon()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800 disabled:opacity-50 shrink-0"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${archonRestarting ? 'animate-spin' : ''}`} />
+                    <span>{archonRestarting ? 'Restarting...' : 'Restart Archon'}</span>
+                  </button>
+                )}
+              </div>
+
+              {archonActionNotice && (
+                <div className="px-3 py-2 rounded border border-emerald-500/35 bg-emerald-950/25 text-xs text-emerald-300">
+                  {archonActionNotice}
+                </div>
+              )}
+              {archonActionError && (
+                <div className="px-3 py-2 rounded border border-rose-500/40 bg-rose-950/25 text-xs text-rose-200">
+                  {archonActionError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-2.5 rounded border border-slate-800 bg-slate-950/60 space-y-0.5">
+                  <div className="text-[11px] text-slate-400">Current Stage</div>
+                  <div className="font-mono text-slate-200 truncate">
+                    {effectiveStartup?.stage || state?.bootstrap.phase || 'checking'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-800 bg-slate-950/60 space-y-0.5">
+                  <div className="text-[11px] text-slate-400">Service State</div>
+                  <div className="font-mono text-slate-200 truncate">
+                    {effectiveStartup?.systemdState || 'starting'}
+                    {effectiveStartup?.pid ? ` · pid ${effectiveStartup.pid}` : ''}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-800 bg-slate-950/60 space-y-0.5">
+                  <div className="text-[11px] text-slate-400">Release</div>
+                  <div className="font-mono text-slate-200 truncate">
+                    {effectiveStartup?.tag || state?.archon.tag || 'pending'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded border border-slate-800 bg-slate-950/60 space-y-0.5">
+                  <div className="text-[11px] text-slate-400">Memory Use</div>
+                  <div className="font-mono text-slate-200 tabular-nums">
+                    {memLabel || 'Sampling...'}
+                  </div>
+                </div>
+              </div>
+
+              {events.length > 0 && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs font-medium text-slate-300">
+                    <span>Startup Events</span>
+                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {events.length} recorded
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-slate-800/70 max-h-64 overflow-y-auto">
+                    {events.map((ev, idx) => (
+                      <li
+                        key={`${ev.ts}-${ev.stage}-${idx}`}
+                        className="px-3.5 py-2 flex items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span
+                            className={`mt-1 w-2 h-2 rounded-full shrink-0 ${
+                              ev.status === 'done'
+                                ? 'bg-emerald-400'
+                                : ev.status === 'error'
+                                  ? 'bg-rose-400'
+                                  : ev.status === 'active'
+                                    ? 'bg-blue-400'
+                                    : 'bg-slate-500'
+                            }`}
+                          />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-slate-200">{ev.message}</div>
+                            {ev.detail && (
+                              <div className="font-mono text-[11px] text-slate-400 break-words">
+                                {ev.detail}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                          {formatRelTime(ev.ts)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {logTail.length > 0 && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-3 space-y-1.5">
+                  <div className="text-[11px] font-medium text-slate-400">Recent Service Log Tail</div>
+                  <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
+                    {logTail.join('\n')}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Surface 2: Factory (Mission Control) Shell (Kept mounted so switching tabs never resets Factory state) */}
       <div
@@ -2060,8 +2303,8 @@ export default function App() {
                         id="exofactory-project-select"
                         aria-label="Active Factory Project"
                         title={`${state?.activeProject?.repoSlug || 'adamosophy/Excalidraw-rs'} · ${(
-                          memoryHealth?.ladybug.volumeKey ||
-                          state?.activeProject?.ladybugDb ||
+                          memoryHealth?.architectureGraph?.volumeKey ||
+                          state?.activeProject?.memoryStoreId ||
                           'shared:excalidraw-rs'
                         )
                           .replace(/^canonical:/, 'shared:')
@@ -2078,7 +2321,7 @@ export default function App() {
                                 id: 'excalidraw-rs',
                                 name: 'Excalidraw-rs',
                                 repoSlug: 'adamosophy/Excalidraw-rs',
-                                ladybugDb: 'excalidraw-rs.lbug',
+                                memoryStoreId: 'excalidraw-rs.store',
                               },
                             ]
                         ).map((proj) => (
@@ -2243,12 +2486,7 @@ export default function App() {
                       setResizingModelPanel(true);
                     }}
                     onDoubleClick={() => {
-                      setModelsExpanded(true);
-                      try {
-                        window.localStorage.setItem(MODELS_EXPANDED_KEY, '1');
-                      } catch {
-                        // ignore
-                      }
+                      setHeaderCollapsed('panel-sidebar-models', false);
                       setModelsBodyHeight(Math.min(DEFAULT_MODELS_BODY_HEIGHT, maxModelsBodyHeight));
                     }}
                     className={`group relative h-2.5 -mt-1 z-20 shrink-0 cursor-row-resize select-none touch-none flex items-center justify-center transition-colors ${
@@ -2530,6 +2768,104 @@ export default function App() {
                 </div>
               )}
 
+              {upgradeNotice && (
+                <div className="px-4 py-2.5 rounded-lg border border-emerald-500/35 bg-emerald-950/25 flex items-center justify-between gap-3 text-xs text-emerald-300">
+                  <span>{upgradeNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeNotice(null)}
+                    aria-label="Dismiss upgrade notice"
+                    className="text-emerald-400 hover:text-emerald-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {upgradeError && (
+                <div className="px-4 py-2.5 rounded-lg border border-rose-500/40 bg-rose-950/25 flex items-center justify-between gap-3 text-xs text-rose-200">
+                  <span>{upgradeError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeError(null)}
+                    aria-label="Dismiss upgrade error"
+                    className="text-rose-400 hover:text-rose-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {(() => {
+                const queued = state?.queuedUpgrades || [];
+                const sig = queued.map((u) => `${u.toolId}:${u.availableVersion}`).sort().join('|');
+                if (queued.length === 0 || dismissedUpgradeSig === sig) return null;
+                return (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                        <ArrowUpCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>
+                          Queued Tool Upgrades Awaiting Approval ({queued.length})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDismissedUpgradeSig(sig)}
+                        title="Hide banner (upgrades remain waiting in Tool Inventory and Workflows)"
+                        aria-label="Dismiss upgrade banner"
+                        className="inline-flex items-center gap-1 text-[11px] text-amber-300/80 hover:text-amber-100"
+                      >
+                        <span>Later</span>
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="divide-y divide-amber-500/20">
+                      {queued.map((upg) => (
+                        <div
+                          key={upg.toolId}
+                          className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-[#e5e9f0]">{upg.toolName}</span>
+                              <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                                {upg.currentVersion} -&gt; {upg.availableVersion}
+                              </span>
+                              {upg.releaseUrl && (
+                                <a
+                                  href={upg.releaseUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] text-blue-300 hover:text-blue-200"
+                                >
+                                  <span>Release notes</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {upg.upstream} · detected {formatRelTime(upg.detectedAt)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={upgradingToolId === upg.toolId}
+                            onClick={() => void handleApproveUpgrade(upg.toolId)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 text-xs font-medium disabled:opacity-50 shrink-0"
+                          >
+                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            <span>
+                              {upgradingToolId === upg.toolId ? 'Upgrading...' : 'Approve & Upgrade'}
+                            </span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {loading && !state ? (
                 <div className="space-y-4">
                   <div className="h-24 rounded-lg bg-slate-900 border border-slate-800 animate-pulse" />
@@ -2540,432 +2876,458 @@ export default function App() {
               {activeTab === 'overview' && state && (
                 <div className="space-y-6">
                   {/* Collapsible Runtime, Memory & Environment Pane */}
-                  <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setDiagnosticsExpanded((prev) => !prev)}
-                      aria-expanded={diagnosticsExpanded}
-                      className="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-left hover:bg-slate-800/30 transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {diagnosticsExpanded ? (
-                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                        <span className="text-sm font-semibold text-[#e5e9f0]">
-                          ExoFactory Runtime & Memory Status
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400 tabular-nums">
+                  <CollapsibleSectionCard
+                    id="panel-overview-runtime"
+                    title="ExoFactory Runtime & Memory Status"
+                    titleClassName="text-sm font-semibold text-[#e5e9f0]"
+                    explanation="Inspect live OpenCode runtime health, Architecture & Policy Memory counts, Code Structure repository indexes, MCP server statuses, environment keys, and daily activity velocity."
+                    collapsed={!diagnosticsExpanded}
+                    helpOpen={isHeaderHelpOpen('panel-overview-runtime')}
+                    onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-runtime', true)}
+                    onToggleHelp={() => toggleHeaderHelp('panel-overview-runtime')}
+                    flowRightMeta
+                    rightMeta={
+                      <>
                         {state.hostMode === 'gateway' && (
-                          <>
-                            <span className="text-emerald-400">Direct Host</span>
-                            <span className="text-slate-700">·</span>
-                          </>
+                          <span className="pointer-events-none text-xs font-mono text-emerald-400 tabular-nums whitespace-nowrap max-w-full">
+                            Direct Host
+                          </span>
                         )}
                         {state.hostMode === 'remote' && (
-                          <>
-                            <span className={state.remoteConnected ? 'text-emerald-400' : 'text-amber-400'}>
-                              Remote · {state.remoteHost || 'exosystems.net'}
-                            </span>
-                            <span className="text-slate-700">·</span>
-                          </>
+                          <span
+                            className={`pointer-events-none text-xs font-mono tabular-nums max-w-full break-words sm:whitespace-nowrap ${
+                              state.remoteConnected ? 'text-emerald-400' : 'text-amber-400'
+                            }`}
+                          >
+                            Remote · {state.remoteHost || 'exosystems.net'}
+                          </span>
                         )}
                         {state.hostMode === 'standby' && (
-                          <>
-                            <span className="text-blue-300">Thin Standby</span>
-                            <span className="text-slate-700">·</span>
-                          </>
+                          <span className="pointer-events-none text-xs font-mono text-blue-300 tabular-nums whitespace-nowrap max-w-full">
+                            Thin Standby
+                          </span>
                         )}
-                        <span>{state.archon.opencodeVersion}</span>
-                        <span className="text-slate-700">·</span>
-                        <span>
-                          LadybugDB:{' '}
-                          {memoryHealth?.ladybug.ok
-                            ? `${memoryHealth.ladybug.crates ?? 0} modules · ${memoryHealth.ladybug.docs ?? 0} docs`
+                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap max-w-full">
+                          {state.archon.opencodeVersion}
+                        </span>
+                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums max-w-full break-words sm:whitespace-nowrap">
+                          Architecture Memory:{' '}
+                          {memoryHealth?.architectureGraph?.ok
+                            ? `${memoryHealth.architectureGraph.crates ?? 0} modules · ${memoryHealth.architectureGraph.docs ?? 0} docs`
                             : 'starting'}
                         </span>
-                        <span className="text-slate-700">·</span>
-                        <span>
-                          Codebase Memory:{' '}
-                          {memoryHealth?.codebaseMemory.ok
-                            ? `${memoryHealth.codebaseMemory.projects.length} repos`
+                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap max-w-full">
+                          Code Structure:{' '}
+                          {memoryHealth?.codebaseMemory?.ok
+                            ? `${(memoryHealth.codebaseMemory.projects || []).length} repos`
                             : 'pending'}
                         </span>
-                        <span className="text-slate-700">·</span>
-                        <span>
-                          MCPs:{' '}
+                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap max-w-full">
+                          MCP:{' '}
                           {effectiveMcpServers.filter((s) => s.status === 'connected').length}/
                           {effectiveMcpServers.length}
                         </span>
-                      </div>
-                    </button>
-
-                    {diagnosticsExpanded && (
-                      <div className="p-4 pt-3 border-t border-slate-800 space-y-4">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2">
-                            <div className="flex items-center justify-between text-xs text-slate-400">
-                              <span>OpenCode Runtime</span>
-                              <Terminal className="w-4 h-4 text-slate-500" />
-                            </div>
-                            <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
-                              {state.archon.opencodeVersion}
-                            </p>
-                            <p className="text-xs font-medium text-blue-300 tabular-nums">
-                              {opencodeModels.length} Free OpenCode models
-                            </p>
-                            <p className="text-[11px] text-slate-400 font-mono leading-snug line-clamp-2 break-words">
-                              L: {state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx
-                            </p>
+                      </>
+                    }
+                  >
+                    <div className="p-4 space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2">
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span>OpenCode Runtime</span>
+                            <Terminal className="w-4 h-4 text-slate-500" />
                           </div>
-
-                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5">
-                            <div className="flex items-center justify-between text-xs text-slate-400">
-                              <span>
-                                Project Memory ({state.activeProject?.ladybugDb || 'excalidraw-rs.lbug'})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => openMemoryExplorer('graph')}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300"
-                              >
-                                <Database className="w-3.5 h-3.5" />
-                                <span>Explore Graph</span>
-                              </button>
-                            </div>
-                            {memoryHealth?.ladybug.ok ? (
-                              <>
-                                <div className="grid grid-cols-3 gap-1.5 pt-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => openMemoryExplorer('graph')}
-                                    className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
-                                  >
-                                    <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                      {memoryHealth.ladybug.crates ?? 0}
-                                    </div>
-                                    <div className="text-[11px] text-slate-400">Modules</div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => openMemoryExplorer('docs')}
-                                    className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
-                                  >
-                                    <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                      {memoryHealth.ladybug.docs ?? 0}
-                                    </div>
-                                    <div className="text-[11px] text-slate-400">Docs</div>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => openMemoryExplorer('lessons')}
-                                    className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
-                                  >
-                                    <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                      {memoryHealth.ladybug.lessons ?? 0}
-                                    </div>
-                                    <div className="text-[11px] text-slate-400">Lessons</div>
-                                  </button>
-                                </div>
-                                <p className="text-[11px] text-slate-400 tabular-nums">
-                                  {crateCounts.verified} verified · {crateCounts.written} code written ·{' '}
-                                  {crateCounts.planned} planned
-                                </p>
-                              </>
-                            ) : (
-                              <>
-                                <p className="font-mono text-base font-semibold text-[#e5e9f0]">
-                                  Starting / Self-healing
-                                </p>
-                                <p className="text-xs text-slate-400">
-                                  {memoryHealth?.ladybug.error || 'Waiting for supervised daemon'}
-                                </p>
-                              </>
-                            )}
-                          </div>
-
-                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2">
-                            <div className="flex items-center justify-between text-xs text-slate-400">
-                              <span>Codebase Memory MCP</span>
-                              <button
-                                type="button"
-                                onClick={() => openMemoryExplorer('activity')}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300"
-                              >
-                                <Layers className="w-3.5 h-3.5" />
-                                <span>Live Activity</span>
-                              </button>
-                            </div>
-                            <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
-                              {memoryHealth?.codebaseMemory.ok
-                                ? `${memoryHealth.codebaseMemory.projects.length} indexed repos`
-                                : 'Pending index'}
-                            </p>
-                            <p
-                              className="text-xs text-slate-400 truncate"
-                              title={memoryHealth?.codebaseMemory.projects.join(', ') || ''}
-                            >
-                              {memoryHealth?.codebaseMemory.ok
-                                ? memoryHealth.codebaseMemory.projects.map(formatRepoLabel).join(' · ') ||
-                                  'Initialized'
-                                : memoryHealth?.codebaseMemory.error || 'Waiting for binary'}
-                            </p>
-                          </div>
+                          <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
+                            {state.archon.opencodeVersion}
+                          </p>
+                          <p className="text-xs font-medium text-blue-300 tabular-nums">
+                            {opencodeModels.length} Free OpenCode models
+                          </p>
+                          <p className="text-[11px] text-slate-400 font-mono leading-snug line-clamp-2 break-words">
+                            L: {state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx
+                          </p>
                         </div>
 
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-3">
-                            <div className="flex items-center justify-between">
-                              <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                                OpenCode MCP Servers · Live Activity
-                              </h3>
-                              <button
-                                type="button"
-                                onClick={() => openMemoryExplorer('activity')}
-                                className="text-[11px] font-medium text-blue-400 hover:text-blue-300"
-                              >
-                                Full Feed
-                              </button>
-                            </div>
-                            {effectiveMcpServers.length ? (
-                              <div className="space-y-3">
-                                <div className="divide-y divide-slate-800/80">
-                                  {effectiveMcpServers.map((srv) => {
-                                    const connected = srv.status === 'connected';
-                                    const srvAct = memoryHealth?.activity?.servers.find(
-                                      (a) => a.name === srv.name,
-                                    );
-                                    const lastEv = srvAct?.lastEvent;
-                                    return (
-                                      <div key={srv.name} className="py-2 space-y-1 text-xs">
-                                        <div className="flex items-center justify-between gap-2">
-                                          <span className="font-mono font-medium text-slate-200">
-                                            {srv.name}
-                                          </span>
-                                          <span
-                                            className={`inline-flex items-center gap-1.5 font-mono ${
-                                              connected ? 'text-emerald-400' : 'text-amber-400'
-                                            }`}
-                                          >
-                                            {connected ? (
-                                              <CheckCircle2 className="w-3.5 h-3.5" />
-                                            ) : (
-                                              <XCircle className="w-3.5 h-3.5" />
-                                            )}
-                                            {srvAct?.activeOp
-                                              ? `active: ${srvAct.activeOp.op}`
-                                              : srv.status}
-                                          </span>
-                                        </div>
-                                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                                          <span className="truncate">
-                                            {srvAct?.stateLabel || 'Ready'}
-                                          </span>
-                                          {lastEv && (
-                                            <span className="font-mono text-slate-500 shrink-0">
-                                              last: {lastEv.op} · {formatRelTime(lastEv.ts)} (
-                                              {lastEv.durationMs}ms)
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-
-                                {memoryHealth?.activity && memoryHealth.activity.events.length > 0 && (
-                                  <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                                    <div className="text-[11px] font-medium text-slate-400">
-                                      Recent Operations
-                                    </div>
-                                    <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
-                                      {memoryHealth.activity.events
-                                        .slice(0, 5)
-                                        .map((ev: McpActivityEvent) => (
-                                          <div
-                                            key={ev.id}
-                                            className="flex items-center justify-between gap-2 text-[11px] font-mono"
-                                          >
-                                            <span className="text-slate-300 truncate">
-                                              <span className="text-slate-500">{ev.server}:</span>{' '}
-                                              <span className="text-blue-300">{ev.op}</span>{' '}
-                                              <span className="text-slate-400">({ev.target})</span>
-                                            </span>
-                                            <span className="text-slate-500 shrink-0 tabular-nums">
-                                              {formatRelTime(ev.ts)}
-                                            </span>
-                                          </div>
-                                        ))}
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <p className="text-xs text-slate-400">
-                                Automatic MCP monitoring will populate as OpenCode and LadybugDB settle.
-                              </p>
-                            )}
+                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5">
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span>
+                              Architecture Memory ({state.activeProject?.memoryStoreId || 'excalidraw-rs.store'})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openMemoryExplorer('graph')}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300"
+                            >
+                              <Database className="w-3.5 h-3.5" />
+                              <span>Explore Graph</span>
+                            </button>
                           </div>
-
-                          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col gap-3">
-                            <div className="space-y-2.5">
-                              <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                                Self-Healing & Environment
-                              </h3>
-                              <div className="space-y-1.5 text-xs">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-slate-400">ExoFactory Host</span>
-                                  <span
-                                    className={`font-mono ${
-                                      state.hostMode === 'gateway'
-                                        ? 'text-emerald-400'
-                                        : state.hostMode === 'remote'
-                                          ? state.remoteConnected
-                                            ? 'text-emerald-400'
-                                            : 'text-amber-400'
-                                          : state.hostMode === 'standby'
-                                            ? 'text-blue-300'
-                                            : 'text-slate-300'
-                                    }`}
-                                  >
-                                    {state.hostMode === 'gateway'
-                                      ? 'Direct Host (exosystems.net)'
-                                      : state.hostMode === 'remote'
-                                        ? `Remote (${state.remoteHost || 'exosystems.net'})`
-                                        : state.hostMode === 'standby'
-                                          ? 'Thin Standby'
-                                          : 'Local Container'}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                  <span className="text-slate-400">GITHUB_PAT</span>
-                                  <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
-                                    {state.github.authenticated
-                                      ? 'Present'
-                                      : state.hostMode === 'gateway' || state.hostMode === 'remote'
-                                        ? 'Not set on host'
-                                        : 'Not set in container'}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                  <span className="text-slate-400">OPENCODE_API_KEY</span>
-                                  <span className={`font-mono ${state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                    {state.github.opencodeKeyPresent
-                                      ? 'Present'
-                                      : state.hostMode === 'gateway' || state.hostMode === 'remote'
-                                        ? 'Optional (Free models active)'
-                                        : 'Not set in container'}
-                                  </span>
-                                </div>
-                                <div className="flex items-center justify-between">
-                                  <span className="text-slate-400">GEMINI_API_KEY</span>
-                                  <span className={`font-mono ${state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                    {state.github.geminiKeyPresent
-                                      ? 'Present'
-                                      : state.hostMode === 'gateway' || state.hostMode === 'remote'
-                                        ? 'Not set on host'
-                                        : 'Not set in container'}
-                                  </span>
-                                </div>
+                          {memoryHealth?.architectureGraph?.ok ? (
+                            <>
+                              <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openMemoryExplorer('graph')}
+                                  className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
+                                >
+                                  <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                                    {memoryHealth.architectureGraph?.crates ?? 0}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">Modules</div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openMemoryExplorer('docs')}
+                                  className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
+                                >
+                                  <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                                    {memoryHealth.architectureGraph?.docs ?? 0}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">Docs</div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openMemoryExplorer('lessons')}
+                                  className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
+                                >
+                                  <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                                    {memoryHealth.architectureGraph?.lessons ?? 0}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">Lessons</div>
+                                </button>
                               </div>
-                            </div>
+                              <p className="text-[11px] text-slate-400 tabular-nums">
+                                {crateCounts.verified} verified · {crateCounts.written} code written ·{' '}
+                                {crateCounts.planned} planned
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <p className="font-mono text-base font-semibold text-[#e5e9f0]">
+                                Starting / Initializing
+                              </p>
+                              <p className="text-xs text-slate-400">
+                                {memoryHealth?.architectureGraph?.error || 'Waiting for MCP server'}
+                              </p>
+                            </>
+                          )}
+                        </div>
 
-                            {state.activityHeatmap && state.activityHeatmap.length > 0 && (() => {
-                              const allCells = state.activityHeatmap;
-                              const totalWeeks = Math.max(1, Math.floor(allCells.length / 7));
-                              // Each 10px square + 4px gap = 14px stride; dynamically fit full container width
-                              const fitWeeks =
-                                heatmapWidth > 0 ? Math.floor((heatmapWidth + 4) / 14) : 16;
-                              const visibleWeeks = Math.max(8, Math.min(totalWeeks, fitWeeks));
-                              const visibleCells = allCells.slice(-visibleWeeks * 7);
-                              const columns: typeof visibleCells[] = [];
-                              for (let i = 0; i < visibleCells.length; i += 7) {
-                                columns.push(visibleCells.slice(i, i + 7));
-                              }
-                              return (
-                                <div className="flex-1 flex flex-col justify-center gap-1.5 py-1 min-w-0">
-                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                                    <span className="truncate">
-                                      Daily Code &amp; Doc Activity{' '}
-                                      <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                                        ({visibleWeeks}w · {visibleWeeks * 7}d)
-                                      </span>
-                                    </span>
-                                    <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 shrink-0">
-                                      <span>Less</span>
-                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
-                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
-                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
-                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
-                                      <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
-                                      <span>More</span>
-                                    </div>
-                                  </div>
-                                  <div ref={heatmapContainerRef} className="w-full overflow-hidden">
-                                    <div
-                                      className="flex items-stretch justify-between gap-1 w-full"
-                                      role="grid"
-                                      aria-label="Daily repository code and ADR activity matrix"
-                                    >
-                                      {columns.map((week, wIdx) => (
-                                        <div key={week[0]?.date || wIdx} className="flex flex-col gap-1 shrink-0">
-                                          {week.map((cell) => (
-                                            <div
-                                              key={cell.date}
-                                              title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
-                                              className={`w-2.5 h-2.5 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
-                                            />
-                                          ))}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })()}
+                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2">
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span>Code Structure Indexer</span>
+                            <button
+                              type="button"
+                              onClick={() => openMemoryExplorer('activity')}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300"
+                            >
+                              <Layers className="w-3.5 h-3.5" />
+                              <span>Live Activity</span>
+                            </button>
+                          </div>
+                          <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
+                            {memoryHealth?.codebaseMemory?.ok
+                              ? `${(memoryHealth.codebaseMemory.projects || []).length} indexed repos`
+                              : 'Pending index'}
+                          </p>
+                          <p
+                            className="text-xs text-slate-400 truncate"
+                            title={(memoryHealth?.codebaseMemory?.projects || []).join(', ') || ''}
+                          >
+                            {memoryHealth?.codebaseMemory?.ok
+                              ? (memoryHealth.codebaseMemory.projects || []).map(formatRepoLabel).join(' · ') ||
+                                'Initialized'
+                              : memoryHealth?.codebaseMemory?.error || 'Waiting for binary'}
+                          </p>
+                        </div>
+                      </div>
 
-                            <div className="mt-auto pt-2.5 border-t border-slate-800/80 space-y-1.5 text-xs">
-                              {state.toolInventory && (
-                                <div className="flex items-center justify-between gap-2 text-[11px]">
-                                  <span className="text-slate-400">Tool Inventory (Unpinned)</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => openDocumentInReader('docs/tool-inventory.md')}
-                                    className="font-mono text-blue-400 hover:text-blue-300 truncate tabular-nums"
-                                  >
-                                    {Object.keys(state.toolInventory.tools).length} auto-upgrading ·{' '}
-                                    {state.toolInventory.history.length} log entries
-                                  </button>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-sm font-semibold text-[#e5e9f0]">
+                              OpenCode MCP Servers · Live Activity
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => openMemoryExplorer('activity')}
+                              className="text-[11px] font-medium text-blue-400 hover:text-blue-300"
+                            >
+                              Full Feed
+                            </button>
+                          </div>
+                          {effectiveMcpServers.length ? (
+                            <div className="space-y-3">
+                              <div className="divide-y divide-slate-800/80">
+                                {effectiveMcpServers.map((srv) => {
+                                  const connected = srv.status === 'connected';
+                                  const srvAct = memoryHealth?.activity?.servers.find(
+                                    (a) => a.name === srv.name,
+                                  );
+                                  const lastEv = srvAct?.lastEvent;
+                                  return (
+                                    <div key={srv.name} className="py-2 space-y-1 text-xs">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-medium text-slate-200">
+                                          {getServiceDisplayName(srv.name)}
+                                        </span>
+                                        <span
+                                          className={`inline-flex items-center gap-1.5 font-mono ${
+                                            connected ? 'text-emerald-400' : 'text-amber-400'
+                                          }`}
+                                        >
+                                          {connected ? (
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <XCircle className="w-3.5 h-3.5" />
+                                          )}
+                                          {srvAct?.activeOp
+                                            ? `active: ${srvAct.activeOp.op}`
+                                            : srv.status}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
+                                        <span className="truncate">
+                                          {srvAct?.stateLabel || 'Ready'}
+                                        </span>
+                                        {lastEv && (
+                                          <span className="font-mono text-slate-500 shrink-0">
+                                            last: {lastEv.op} · {formatRelTime(lastEv.ts)} (
+                                            {lastEv.durationMs}ms)
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {memoryHealth?.activity && memoryHealth.activity.events.length > 0 && (
+                                <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                                  <div className="text-[11px] font-medium text-slate-400">
+                                    Recent Operations
+                                  </div>
+                                  <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                                    {memoryHealth.activity.events.map((ev: McpActivityEvent) => (
+                                      <div
+                                        key={ev.id}
+                                        className="flex items-center justify-between gap-2 text-[11px] font-mono"
+                                      >
+                                        <span className="text-slate-300 truncate">
+                                          <span className="text-slate-500">
+                                            {getServiceDisplayName(ev.server)}:
+                                          </span>{' '}
+                                          <span className="text-blue-300">{ev.op}</span>{' '}
+                                          <span className="text-slate-400">({ev.target})</span>
+                                        </span>
+                                        <span className="text-slate-500 shrink-0 tabular-nums">
+                                          {formatRelTime(ev.ts)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
                               )}
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-slate-400">Auto-Monitor</span>
-                                <span className="font-mono text-emerald-400 truncate max-w-xs">
-                                  {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-slate-400">
+                              Automatic monitoring will populate as OpenCode and Architecture Memory settle.
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-3">
+                          <div className="space-y-2.5">
+                            <h3 className="text-sm font-semibold text-[#e5e9f0]">
+                              Environment &amp; Diagnostics
+                            </h3>
+                            <div className="space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-400">ExoFactory Host</span>
+                                <span
+                                  className={`font-mono ${
+                                    state.hostMode === 'gateway'
+                                      ? 'text-emerald-400'
+                                      : state.hostMode === 'remote'
+                                        ? state.remoteConnected
+                                          ? 'text-emerald-400'
+                                          : 'text-amber-400'
+                                        : state.hostMode === 'standby'
+                                          ? 'text-blue-300'
+                                          : 'text-slate-300'
+                                  }`}
+                                >
+                                  {state.hostMode === 'gateway'
+                                    ? 'Direct Host (exosystems.net)'
+                                    : state.hostMode === 'remote'
+                                      ? `Remote (${state.remoteHost || 'exosystems.net'})`
+                                      : state.hostMode === 'standby'
+                                        ? 'Thin Standby'
+                                        : 'Local Container'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-400">GITHUB_PAT</span>
+                                <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                  {state.github.authenticated
+                                    ? 'Present'
+                                    : state.hostMode === 'gateway' || state.hostMode === 'remote'
+                                      ? 'Not set on host'
+                                      : 'Not set in container'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-400">OPENCODE_API_KEY</span>
+                                <span className={`font-mono ${state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
+                                  {state.github.opencodeKeyPresent
+                                    ? 'Present'
+                                    : state.hostMode === 'gateway' || state.hostMode === 'remote'
+                                      ? 'Optional (Free models active)'
+                                      : 'Not set in container'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-slate-400">GEMINI_API_KEY</span>
+                                <span className={`font-mono ${state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
+                                  {state.github.geminiKeyPresent
+                                    ? 'Present'
+                                    : state.hostMode === 'gateway' || state.hostMode === 'remote'
+                                      ? 'Not set on host'
+                                      : 'Not set in container'}
                                 </span>
                               </div>
                             </div>
                           </div>
+
+                          {state.activityHeatmap && state.activityHeatmap.length > 0 && (() => {
+                            const allCells = state.activityHeatmap;
+                            const totalWeeks = Math.max(1, Math.floor(allCells.length / 7));
+                            const fitWeeks =
+                              heatmapWidth > 0 ? Math.floor((heatmapWidth + 4) / 14) : 16;
+                            const visibleWeeks = Math.max(8, Math.min(totalWeeks, fitWeeks));
+                            const visibleCells = allCells.slice(-visibleWeeks * 7);
+                            const columns: typeof visibleCells[] = [];
+                            for (let i = 0; i < visibleCells.length; i += 7) {
+                              columns.push(visibleCells.slice(i, i + 7));
+                            }
+                            return (
+                              <div className="space-y-1.5 pt-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                                  <span className="truncate">
+                                    Daily Code &amp; Doc Activity{' '}
+                                    <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                      ({visibleWeeks}w · {visibleWeeks * 7}d)
+                                    </span>
+                                  </span>
+                                  <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 shrink-0">
+                                    <span>Less</span>
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
+                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
+                                    <span>More</span>
+                                  </div>
+                                </div>
+                                <div ref={heatmapContainerRef} className="w-full overflow-hidden">
+                                  <div
+                                    className="flex items-stretch justify-between gap-1 w-full"
+                                    role="grid"
+                                    aria-label="Daily repository code and ADR activity matrix"
+                                  >
+                                    {columns.map((week, wIdx) => (
+                                      <div key={week[0]?.date || wIdx} className="flex flex-col gap-1 shrink-0">
+                                        {week.map((cell) => (
+                                          <div
+                                            key={cell.date}
+                                            title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
+                                            className={`w-2.5 h-2.5 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
+                                          />
+                                        ))}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
+
+                          <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5 text-xs">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-400">
+                                  Tool Inventory
+                                  {(state.queuedUpgrades?.length ?? 0) > 0 && (
+                                    <span className="ml-1.5 font-mono text-amber-300">
+                                      · {state.queuedUpgrades!.length} upgrade awaiting approval
+                                    </span>
+                                  )}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openDocumentInReader('docs/tool-inventory.md')}
+                                  className="font-mono text-blue-400 hover:text-blue-300 truncate tabular-nums"
+                                >
+                                  {state.toolInventory
+                                    ? `${Object.keys(state.toolInventory.tools).length} tracked · ${state.toolInventory.history.length} log entries`
+                                    : 'View docs/tool-inventory.md'}
+                                </button>
+                              </div>
+                              {state.queuedUpgrades && state.queuedUpgrades.length > 0 && (
+                                <div className="rounded border border-amber-500/35 bg-amber-950/20 px-2.5 py-2 space-y-1.5">
+                                  {state.queuedUpgrades.map((upg) => (
+                                    <div
+                                      key={`inv-${upg.toolId}`}
+                                      className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                    >
+                                      <span className="text-slate-200 font-mono truncate">
+                                        {upg.toolName}: {upg.currentVersion} -&gt; {upg.availableVersion}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={upgradingToolId === upg.toolId}
+                                        onClick={() => void handleApproveUpgrade(upg.toolId)}
+                                        className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-slate-100 font-medium disabled:opacity-50 shrink-0"
+                                      >
+                                        {upgradingToolId === upg.toolId ? 'Upgrading...' : 'Approve & Upgrade'}
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-400">Service Monitor</span>
+                              <span className="font-mono text-emerald-400 truncate max-w-xs">
+                                {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
+                              </span>
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    )}
-                  </section>
+                    </div>
+                  </CollapsibleSectionCard>
 
                   {/* Rust Workspace Architecture Modules Table with 3-State Lights */}
-                  <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                          {state.activeProject?.name || 'Excalidraw-rs'} Architecture Modules
-                        </h3>
-                        <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                          {crateCounts.verified} verified passing · {crateCounts.written} code written ·{' '}
-                          {crateCounts.planned} planned · indexed in LadybugDB
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
+                  <CollapsibleSectionCard
+                    id="panel-overview-modules"
+                    title={`${state.activeProject?.name || 'Excalidraw-rs'} Architecture Modules`}
+                    titleClassName="text-sm font-semibold text-[#e5e9f0]"
+                    titleSuffix={
+                      <span className="text-xs text-slate-400 font-normal tabular-nums hidden md:inline">
+                        · {crateCounts.verified} verified · {crateCounts.written} written · {crateCounts.planned} planned
+                      </span>
+                    }
+                    explanation="Track every planned Rust module's implementation progress across Verified Passing (CI checks passing), Code Written (implementation on branch), and Planned (documented in ADRs). Open the Interactive Dependency Map or Browse Docs anytime."
+                    collapsed={!modulesExpanded}
+                    helpOpen={isHeaderHelpOpen('panel-overview-modules')}
+                    onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-modules', false)}
+                    onToggleHelp={() => toggleHeaderHelp('panel-overview-modules')}
+                    rightMeta={
+                      <div
+                        className="flex items-center gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => openMemoryExplorer('graph')}
@@ -2978,10 +3340,11 @@ export default function App() {
                           onClick={() => openMemoryExplorer('docs')}
                           className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
                         >
-                          Browse {memoryHealth?.ladybug.docs ?? state.documents.length} Docs
+                          Browse {memoryHealth?.architectureGraph?.docs ?? state.documents.length} Docs
                         </button>
                       </div>
-                    </div>
+                    }
+                  >
                     <div className="divide-y divide-slate-800/80">
                       {state.crates.map((crate) => {
                         const badge = getCrateStatusBadge(crate.status);
@@ -3012,7 +3375,7 @@ export default function App() {
                         );
                       })}
                     </div>
-                  </section>
+                  </CollapsibleSectionCard>
                 </div>
               )}
 
@@ -3023,7 +3386,7 @@ export default function App() {
                       <div>
                         <h3 className="text-base font-semibold text-[#e5e9f0]">Archon Orchestrator Configuration</h3>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          Auto-upgrading release{' '}
+                          Release{' '}
                           <span className="font-mono text-slate-200">
                             {state.archon.tag || (state.archon.revision ? state.archon.revision.slice(0, 7) : 'latest')}
                           </span>
@@ -3041,68 +3404,108 @@ export default function App() {
                         <span className="text-xs font-mono text-slate-400">
                           {state.archon.installed ? 'Checkout Ready' : 'Pending Clone'}
                         </span>
+                        {state.hostMode !== 'standby' && (
+                          <button
+                            type="button"
+                            disabled={archonRestarting}
+                            onClick={() => void handleRestartArchon()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            <RotateCcw className={`w-3.5 h-3.5 ${archonRestarting ? 'animate-spin' : ''}`} />
+                            <span>{archonRestarting ? 'Restarting...' : 'Restart Archon'}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-                      {(
-                        [
-                          ['large', 'Large Tier (L)', state.archon.tiers.large.model],
-                          ['medium', 'Medium Tier (M)', state.archon.tiers.medium.model],
-                          ['small', 'Small Tier (S)', state.archon.tiers.small.model],
-                        ] as const
-                      ).map(([tierKey, title, currentModel]) => (
-                        <div key={tierKey} className="p-3 rounded border border-slate-800 bg-slate-950/60 space-y-2">
-                          <label className="block text-xs font-medium text-slate-300">{title}</label>
-                          <select
-                            value={currentModel}
-                            disabled={savingTier || opencodeModels.length === 0}
-                            onChange={(e) => void handleAssignModel(tierKey, e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-blue-500"
+                    {state.queuedUpgrades && state.queuedUpgrades.length > 0 && (
+                      <div className="rounded border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 space-y-1.5">
+                        <div className="text-xs font-medium text-amber-200">
+                          Waiting Upgrades in Queue ({state.queuedUpgrades.length})
+                        </div>
+                        {state.queuedUpgrades.map((upg) => (
+                          <div
+                            key={`wf-${upg.toolId}`}
+                            className="flex flex-wrap items-center justify-between gap-2 text-xs"
                           >
-                            {opencodeModels.map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ))}
-
-                      <div className="p-3 rounded border border-slate-800 bg-slate-950/60 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-slate-300">Decision Model (D)</span>
-                          <span
-                            className={`text-[11px] font-mono ${
-                              state.archon.decision?.ready ? 'text-emerald-400' : 'text-amber-400'
-                            }`}
-                          >
-                            {state.archon.decision?.ready
-                              ? state.archon.decision?.lazyLoad && state.archon.decision?.sessionLoaded === false
-                                ? 'Ready (on-demand)'
-                                : 'Ready'
-                              : state.archon.decision?.filesPresent
-                                ? 'Warming'
-                                : state.hostMode === 'standby'
-                                  ? 'Standby'
-                                  : 'Downloading'}
-                          </span>
-                        </div>
-                        <div className="w-full px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 truncate">
-                          {state.archon.decision?.model || 'local/julia-1-onnx'}
-                        </div>
-                        <p className="text-[11px] text-slate-400">
-                          Bundled {state.archon.decision?.params || '144.3M'} System-1 ONNX model (Apache-2.0) via{' '}
-                          <span className="font-mono text-slate-300">decision-model</span> MCP (no free Jev model in OpenCode).
-                        </p>
+                            <span className="font-mono text-slate-200">
+                              {upg.toolName}: {upg.currentVersion} -&gt; {upg.availableVersion}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={upgradingToolId === upg.toolId}
+                              onClick={() => void handleApproveUpgrade(upg.toolId)}
+                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-slate-100 font-medium disabled:opacity-50 shrink-0"
+                            >
+                              {upgradingToolId === upg.toolId ? 'Upgrading...' : 'Approve & Upgrade'}
+                            </button>
+                          </div>
+                        ))}
                       </div>
-                    </div>
+                    )}
 
-                    <div>
-                      <h4 className="text-xs font-medium text-slate-400 mb-2">Active config.yaml</h4>
-                      <pre className="text-xs font-mono text-slate-200 bg-slate-950 p-3.5 rounded border border-slate-800 overflow-x-auto">
-                        {state.archon.configText}
-                      </pre>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                      {/* Left Column: Stacked Tiers (L, M, S, D) */}
+                      <div className="space-y-3">
+                        {(
+                          [
+                            ['large', 'Large Tier (L)', state.archon.tiers.large.model],
+                            ['medium', 'Medium Tier (M)', state.archon.tiers.medium.model],
+                            ['small', 'Small Tier (S)', state.archon.tiers.small.model],
+                          ] as const
+                        ).map(([tierKey, title, currentModel]) => (
+                          <div key={tierKey} className="p-3 rounded border border-slate-800 bg-slate-950/60 space-y-2">
+                            <label className="block text-xs font-medium text-slate-300">{title}</label>
+                            <select
+                              value={currentModel}
+                              disabled={savingTier || opencodeModels.length === 0}
+                              onChange={(e) => void handleAssignModel(tierKey, e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-blue-500"
+                            >
+                              {opencodeModels.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ))}
+
+                        <div className="p-3 rounded border border-slate-800 bg-slate-950/60 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-slate-300">Decision Model (D)</span>
+                            <span
+                              className={`text-[11px] font-mono ${
+                                state.archon.decision?.ready ? 'text-emerald-400' : 'text-amber-400'
+                              }`}
+                            >
+                              {state.archon.decision?.ready
+                                ? state.archon.decision?.lazyLoad && state.archon.decision?.sessionLoaded === false
+                                  ? 'Ready (on-demand)'
+                                  : 'Ready'
+                                : state.archon.decision?.filesPresent
+                                  ? 'Warming'
+                                  : state.hostMode === 'standby'
+                                    ? 'Standby'
+                                    : 'Downloading'}
+                            </span>
+                          </div>
+                          <div className="w-full px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 truncate">
+                            {state.archon.decision?.model || 'local/julia-1-onnx'}
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            Bundled {state.archon.decision?.params || '144.3M'} System-1 ONNX model (Apache-2.0) via local Decision Evaluator (no free decision model in OpenCode).
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Right Column: Active config.yaml */}
+                      <div className="flex flex-col min-w-0">
+                        <h4 className="text-xs font-medium text-slate-400 mb-2">Active config.yaml</h4>
+                        <pre className="text-xs font-mono text-slate-200 bg-slate-950 p-3.5 rounded border border-slate-800 overflow-x-auto leading-relaxed">
+                          {state.archon.configText}
+                        </pre>
+                      </div>
                     </div>
                   </section>
                 </div>
@@ -3145,90 +3548,339 @@ export default function App() {
                   )}
 
                   {/* Collapsible Recent Pushes with Modular Filter/Sort Header & Push Action */}
-                  <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                    <GitActivitySectionHeader
-                      icon={<Upload className="w-4 h-4" />}
-                      title="Recent Pushes"
-                      totalCount={rawPushes.length}
-                      filteredCount={filteredSortedPushes.length}
-                      statusHint={
-                        (state.github.aheadCount ?? 0) > 0 ? (
-                          <span className="text-[11px] font-mono text-blue-300 tabular-nums shrink-0">
-                            · {state.github.aheadCount} ahead
-                          </span>
-                        ) : undefined
-                      }
-                      expanded={pushesExpanded}
-                      onToggleExpanded={togglePushesExpanded}
-                      filterValue={pushesFilter}
-                      onFilterChange={(value) => {
-                        setPushesFilter(value);
-                        if (value.trim() && !pushesExpanded) togglePushesExpanded();
-                      }}
-                      filterPlaceholder="Filter pushes..."
-                      sortDirection={pushesSortDir}
-                      onToggleSortDirection={() =>
-                        setPushesSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
-                      }
-                      actions={
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="hidden md:inline text-xs font-mono text-slate-500">
-                            {state.github.owner}/{state.github.repo}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={pushing}
-                            onClick={() => void handlePushChanges()}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
-                              (state.github.aheadCount ?? 0) > 0
-                                ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
-                                : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                  <GitActivitySectionHeader
+                    id="panel-github-pushes"
+                    icon={<Upload className="w-4 h-4" />}
+                    title="Recent Pushes"
+                    explanation="Shows recent pushes synced to GitHub alongside local commits ahead of origin. Filter by branch, contributor, or commit message, sort chronologically, or push pending local commits directly."
+                    totalCount={rawPushes.length}
+                    filteredCount={filteredSortedPushes.length}
+                    statusHint={
+                      (state.github.aheadCount ?? 0) > 0 ? (
+                        <span className="text-[11px] font-mono text-blue-300 tabular-nums shrink-0">
+                          · {state.github.aheadCount} ahead
+                        </span>
+                      ) : undefined
+                    }
+                    expanded={pushesExpanded}
+                    onToggleExpanded={togglePushesExpanded}
+                    helpOpen={isHeaderHelpOpen('panel-github-pushes')}
+                    onToggleHelp={() => toggleHeaderHelp('panel-github-pushes')}
+                    filterValue={pushesFilter}
+                    onFilterChange={(value) => {
+                      setPushesFilter(value);
+                      if (value.trim() && !pushesExpanded) setHeaderCollapsed('panel-github-pushes', false);
+                    }}
+                    filterPlaceholder="Filter pushes..."
+                    sortDirection={pushesSortDir}
+                    onToggleSortDirection={() =>
+                      setPushesSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                    }
+                    actions={
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="hidden md:inline text-xs font-mono text-slate-500">
+                          {state.github.owner}/{state.github.repo}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={pushing}
+                          onClick={() => void handlePushChanges()}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            (state.github.aheadCount ?? 0) > 0
+                              ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                              : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{pushing ? 'Pushing...' : 'Push'}</span>
+                        </button>
+                      </div>
+                    }
+                  >
+                    <div className="divide-y divide-slate-800/80">
+                      {filteredSortedPushes.length > 0 ? (
+                        filteredSortedPushes.map((p) => (
+                          <a
+                            key={p.id}
+                            href={p.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs ${
+                              animatingPushIds.has(p.id) ? 'mc-row-enter' : ''
                             }`}
                           >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>{pushing ? 'Pushing...' : 'Push'}</span>
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="font-mono text-emerald-300 shrink-0 tabular-nums">
+                                {p.headSha || p.branch}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                                {p.branch}
+                              </span>
+                              <span className="text-slate-200 truncate">{p.message}</span>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                              <span>
+                                {p.commitCount} {p.commitCount === 1 ? 'commit' : 'commits'}
+                              </span>
+                              <span>{p.pusher}</span>
+                              <span className="text-slate-500">{formatRelTime(p.timestamp)}</span>
+                            </div>
+                          </a>
+                        ))
+                      ) : rawPushes.length > 0 ? (
+                        <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                          <span>No pushes match &ldquo;{pushesFilter.trim()}&rdquo;.</span>
+                          <button
+                            type="button"
+                            onClick={() => setPushesFilter('')}
+                            className="text-blue-400 hover:text-blue-300 shrink-0"
+                          >
+                            Clear filter
                           </button>
                         </div>
-                      }
-                    />
+                      ) : (
+                        <p className="px-4 py-4 text-xs text-slate-400">
+                          No recent GitHub push events recorded yet.
+                        </p>
+                      )}
+                    </div>
+                  </GitActivitySectionHeader>
 
-                    {pushesExpanded && (
+                  {/* Collapsible Recent Commits with Modular Filter/Sort Header & Pre-Populated Inline Commit Pane */}
+                  <GitActivitySectionHeader
+                    id="panel-github-commits"
+                    icon={<GitCommit className="w-4 h-4" />}
+                    title="Recent Commits"
+                    explanation="Browse commit history, inspect uncommitted file diffs, and create commits using pre-populated commit messages directly inside the workspace."
+                    totalCount={rawCommits.length}
+                    filteredCount={filteredSortedCommits.length}
+                    statusHint={
+                      (state.github.uncommittedCount ?? 0) > 0 ? (
+                        <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
+                          · {state.github.uncommittedCount} uncommitted
+                        </span>
+                      ) : undefined
+                    }
+                    expanded={commitsExpanded}
+                    onToggleExpanded={toggleCommitsExpanded}
+                    helpOpen={isHeaderHelpOpen('panel-github-commits')}
+                    onToggleHelp={() => toggleHeaderHelp('panel-github-commits')}
+                    filterValue={commitsFilter}
+                    onFilterChange={(value) => {
+                      setCommitsFilter(value);
+                      if (value.trim() && !commitsExpanded) setHeaderCollapsed('panel-github-commits', false);
+                    }}
+                    filterPlaceholder="Filter commits..."
+                    sortDirection={commitsSortDir}
+                    onToggleSortDirection={() =>
+                      setCommitsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                    }
+                    actions={
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="hidden md:inline text-xs font-mono text-slate-500">
+                          {state.github.owner}/{state.github.repo}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleToggleCommitPane}
+                          aria-expanded={commitPaneOpen}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            commitPaneOpen
+                              ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
+                              : (state.github.uncommittedCount ?? 0) > 0 ||
+                                  Boolean(state.github.pendingCommitMessage)
+                                ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                                : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          <GitCommit className="w-3.5 h-3.5" />
+                          <span>Commit</span>
+                        </button>
+                      </div>
+                    }
+                  >
+                    {commitPaneOpen && (
+                      <div className="p-4 border-b border-slate-800 bg-slate-950/60 space-y-3">
+                        <button
+                          type="button"
+                          onClick={handleToggleChangesPanel}
+                          aria-expanded={changesPanelOpen}
+                          className="w-full flex flex-wrap items-center justify-between gap-2 px-1.5 py-1 -mx-1.5 rounded text-xs text-left hover:bg-slate-900/70 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#e5e9f0]">
+                            <span>Commit Message</span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                                changesPanelOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {(state.github.uncommittedCount ?? 0) > 0
+                              ? `${state.github.uncommittedCount} changed paths on main`
+                              : 'Target branch: main'}
+                          </span>
+                        </button>
+
+                        {changesPanelOpen && (
+                          <CommitChangesPanel
+                            files={pendingChanges}
+                            loading={loadingPendingChanges}
+                            error={pendingChangesError}
+                            totalAdditions={pendingTotals.additions}
+                            totalDeletions={pendingTotals.deletions}
+                          />
+                        )}
+
+                        <textarea
+                          id="mc-commit-message"
+                          aria-label="Commit Message"
+                          rows={3}
+                          value={commitMessageDraft}
+                          onChange={(e) => {
+                            commitDraftDirtyRef.current = true;
+                            setCommitMessageDraft(e.target.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !committing) {
+                              e.preventDefault();
+                              void handleCommitChanges();
+                            }
+                          }}
+                          placeholder="Enter commit message (auto-populated when tasks finish)..."
+                          className="w-full p-2.5 rounded-md border border-slate-700 bg-slate-900 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={committing}
+                            onClick={() => {
+                              setCommitPaneOpen(false);
+                              setChangesPanelOpen(false);
+                            }}
+                            className="px-3 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={committing || !commitMessageDraft.trim()}
+                            onClick={() => void handleCommitChanges()}
+                            className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
+                          >
+                            {committing ? 'Committing...' : 'Commit Changes'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="divide-y divide-slate-800/80">
+                      {filteredSortedCommits.length > 0 ? (
+                        filteredSortedCommits.map((c) => (
+                          <a
+                            key={c.sha}
+                            href={c.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs ${
+                              animatingCommitShas.has(c.sha) ? 'mc-row-enter' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="font-mono text-blue-300 shrink-0 tabular-nums">
+                                {c.sha}
+                              </span>
+                              <span className="text-slate-200 truncate">{c.message}</span>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
+                              <span>{c.author}</span>
+                              {c.date && (
+                                <span className="text-slate-500">{formatRelTime(c.date)}</span>
+                              )}
+                            </div>
+                          </a>
+                        ))
+                      ) : rawCommits.length > 0 ? (
+                        <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                          <span>No commits match &ldquo;{commitsFilter.trim()}&rdquo;.</span>
+                          <button
+                            type="button"
+                            onClick={() => setCommitsFilter('')}
+                            className="text-blue-400 hover:text-blue-300 shrink-0"
+                          >
+                            Clear filter
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="px-4 py-4 text-xs text-slate-400">No commits loaded.</p>
+                      )}
+                    </div>
+                  </GitActivitySectionHeader>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+                    <GitActivitySectionHeader
+                      id="panel-github-pulls"
+                      icon={<GitPullRequest className="w-4 h-4" />}
+                      title="Open Pull Requests"
+                      explanation="Tracks currently open pull requests for the active repository with keyword search, date sorting, and on-demand sync."
+                      totalCount={rawPulls.length}
+                      filteredCount={filteredSortedPulls.length}
+                      expanded={pullsExpanded}
+                      onToggleExpanded={togglePullsExpanded}
+                      helpOpen={isHeaderHelpOpen('panel-github-pulls')}
+                      onToggleHelp={() => toggleHeaderHelp('panel-github-pulls')}
+                      filterValue={pullsFilter}
+                      onFilterChange={(value) => {
+                        setPullsFilter(value);
+                        if (value.trim() && !pullsExpanded) setHeaderCollapsed('panel-github-pulls', false);
+                      }}
+                      filterPlaceholder="Filter PRs..."
+                      sortDirection={pullsSortDir}
+                      onToggleSortDirection={() =>
+                        setPullsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                      }
+                      compactControls
+                      actions={
+                        <button
+                          type="button"
+                          disabled={refreshingPulls}
+                          onClick={() => void handleRefreshPulls()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${refreshingPulls ? 'animate-spin' : ''}`}
+                          />
+                          <span>{refreshingPulls ? 'Syncing...' : 'Sync'}</span>
+                        </button>
+                      }
+                    >
                       <div className="divide-y divide-slate-800/80">
-                        {filteredSortedPushes.length > 0 ? (
-                          filteredSortedPushes.map((p) => (
+                        {filteredSortedPulls.length > 0 ? (
+                          filteredSortedPulls.map((p) => (
                             <a
-                              key={p.id}
+                              key={p.number}
                               href={p.url}
                               target="_blank"
                               rel="noreferrer"
-                              className={`px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs ${
-                                animatingPushIds.has(p.id) ? 'mc-row-enter' : ''
+                              className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs ${
+                                animatingPullNumbers.has(p.number) ? 'mc-row-enter' : ''
                               }`}
                             >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <span className="font-mono text-emerald-300 shrink-0 tabular-nums">
-                                  {p.headSha || p.branch}
+                              <span className="text-slate-200 truncate">
+                                <span className="font-mono text-slate-400 mr-2 tabular-nums">
+                                  #{p.number}
                                 </span>
-                                <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                                  {p.branch}
-                                </span>
-                                <span className="text-slate-200 truncate">{p.message}</span>
-                              </div>
-                              <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
-                                <span>
-                                  {p.commitCount} {p.commitCount === 1 ? 'commit' : 'commits'}
-                                </span>
-                                <span>{p.pusher}</span>
-                                <span className="text-slate-500">{formatRelTime(p.timestamp)}</span>
-                              </div>
+                                {p.title}
+                              </span>
+                              <span className="text-slate-400 shrink-0">{p.author}</span>
                             </a>
                           ))
-                        ) : rawPushes.length > 0 ? (
+                        ) : rawPulls.length > 0 ? (
                           <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
-                            <span>No pushes match &ldquo;{pushesFilter.trim()}&rdquo;.</span>
+                            <span>No pull requests match &ldquo;{pullsFilter.trim()}&rdquo;.</span>
                             <button
                               type="button"
-                              onClick={() => setPushesFilter('')}
+                              onClick={() => setPullsFilter('')}
                               className="text-blue-400 hover:text-blue-300 shrink-0"
                             >
                               Clear filter
@@ -3236,333 +3888,84 @@ export default function App() {
                           </div>
                         ) : (
                           <p className="px-4 py-4 text-xs text-slate-400">
-                            No recent GitHub push events recorded yet.
+                            No open pull requests.
                           </p>
                         )}
                       </div>
-                    )}
-                  </section>
+                    </GitActivitySectionHeader>
 
-                  {/* Collapsible Recent Commits with Modular Filter/Sort Header & Pre-Populated Inline Commit Pane */}
-                  <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
                     <GitActivitySectionHeader
-                      icon={<GitCommit className="w-4 h-4" />}
-                      title="Recent Commits"
-                      totalCount={rawCommits.length}
-                      filteredCount={filteredSortedCommits.length}
-                      statusHint={
-                        (state.github.uncommittedCount ?? 0) > 0 ? (
-                          <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
-                            · {state.github.uncommittedCount} uncommitted
-                          </span>
-                        ) : undefined
-                      }
-                      expanded={commitsExpanded}
-                      onToggleExpanded={toggleCommitsExpanded}
-                      filterValue={commitsFilter}
+                      id="panel-github-workflows"
+                      icon={<GitBranch className="w-4 h-4" />}
+                      title="GitHub Actions Workflows"
+                      explanation="Displays recent CI, formatting, test, and deployment runs on GitHub Actions. Trigger a fresh CI workflow directly from the Run CI button."
+                      totalCount={rawWorkflowRuns.length}
+                      filteredCount={filteredSortedWorkflowRuns.length}
+                      expanded={workflowsExpanded}
+                      onToggleExpanded={toggleWorkflowsExpanded}
+                      helpOpen={isHeaderHelpOpen('panel-github-workflows')}
+                      onToggleHelp={() => toggleHeaderHelp('panel-github-workflows')}
+                      filterValue={workflowsFilter}
                       onFilterChange={(value) => {
-                        setCommitsFilter(value);
-                        if (value.trim() && !commitsExpanded) toggleCommitsExpanded();
+                        setWorkflowsFilter(value);
+                        if (value.trim() && !workflowsExpanded) setHeaderCollapsed('panel-github-workflows', false);
                       }}
-                      filterPlaceholder="Filter commits..."
-                      sortDirection={commitsSortDir}
+                      filterPlaceholder="Filter workflows..."
+                      sortDirection={workflowsSortDir}
                       onToggleSortDirection={() =>
-                        setCommitsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+                        setWorkflowsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
                       }
+                      compactControls
                       actions={
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <span className="hidden md:inline text-xs font-mono text-slate-500">
-                            {state.github.owner}/{state.github.repo}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleToggleCommitPane}
-                            aria-expanded={commitPaneOpen}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                              commitPaneOpen
-                                ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
-                                : (state.github.uncommittedCount ?? 0) > 0 ||
-                                    Boolean(state.github.pendingCommitMessage)
-                                  ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
-                                  : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
-                            }`}
-                          >
-                            <GitCommit className="w-3.5 h-3.5" />
-                            <span>Commit</span>
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          disabled={dispatchingCi}
+                          onClick={() => void handleDispatchCiWorkflow()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>{dispatchingCi ? 'Running...' : 'Run CI'}</span>
+                        </button>
                       }
-                    />
-
-                    {commitsExpanded && (
-                      <>
-                        {commitPaneOpen && (
-                          <div className="p-4 border-b border-slate-800 bg-slate-950/60 space-y-3">
+                    >
+                      <div className="divide-y divide-slate-800/80">
+                        {filteredSortedWorkflowRuns.length > 0 ? (
+                          filteredSortedWorkflowRuns.map((run) => (
+                            <a
+                              key={run.id}
+                              href={run.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs ${
+                                animatingRunIds.has(run.id) ? 'mc-row-enter' : ''
+                              }`}
+                            >
+                              <span className="text-slate-200 truncate">{run.name}</span>
+                              <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                                {run.conclusion || run.status}
+                              </span>
+                            </a>
+                          ))
+                        ) : rawWorkflowRuns.length > 0 ? (
+                          <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
+                            <span>
+                              No workflows match &ldquo;{workflowsFilter.trim()}&rdquo;.
+                            </span>
                             <button
                               type="button"
-                              onClick={handleToggleChangesPanel}
-                              aria-expanded={changesPanelOpen}
-                              className="w-full flex flex-wrap items-center justify-between gap-2 px-1.5 py-1 -mx-1.5 rounded text-xs text-left hover:bg-slate-900/70 transition-colors cursor-pointer"
+                              onClick={() => setWorkflowsFilter('')}
+                              className="text-blue-400 hover:text-blue-300 shrink-0"
                             >
-                              <span className="inline-flex items-center gap-1.5 font-medium text-[#e5e9f0]">
-                                <span>Commit Message</span>
-                                <ChevronDown
-                                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                                    changesPanelOpen ? 'rotate-180' : ''
-                                  }`}
-                                />
-                              </span>
-                              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                                {(state.github.uncommittedCount ?? 0) > 0
-                                  ? `${state.github.uncommittedCount} changed paths on main`
-                                  : 'Target branch: main'}
-                              </span>
+                              Clear filter
                             </button>
-
-                            {changesPanelOpen && (
-                              <CommitChangesPanel
-                                files={pendingChanges}
-                                loading={loadingPendingChanges}
-                                error={pendingChangesError}
-                                totalAdditions={pendingTotals.additions}
-                                totalDeletions={pendingTotals.deletions}
-                              />
-                            )}
-
-                            <textarea
-                              id="mc-commit-message"
-                              aria-label="Commit Message"
-                              rows={3}
-                              value={commitMessageDraft}
-                              onChange={(e) => {
-                                commitDraftDirtyRef.current = true;
-                                setCommitMessageDraft(e.target.value);
-                              }}
-                              onKeyDown={(e) => {
-                                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !committing) {
-                                  e.preventDefault();
-                                  void handleCommitChanges();
-                                }
-                              }}
-                              placeholder="Enter commit message (auto-populated when tasks finish)..."
-                              className="w-full p-2.5 rounded-md border border-slate-700 bg-slate-900 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
-                            />
-                            <div className="flex items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                disabled={committing}
-                                onClick={() => {
-                                  setCommitPaneOpen(false);
-                                  setChangesPanelOpen(false);
-                                }}
-                                className="px-3 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                disabled={committing || !commitMessageDraft.trim()}
-                                onClick={() => void handleCommitChanges()}
-                                className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
-                              >
-                                {committing ? 'Committing...' : 'Commit Changes'}
-                              </button>
-                            </div>
                           </div>
+                        ) : (
+                          <p className="px-4 py-4 text-xs text-slate-400">
+                            No workflow runs returned.
+                          </p>
                         )}
-
-                        <div className="divide-y divide-slate-800/80">
-                          {filteredSortedCommits.length > 0 ? (
-                            filteredSortedCommits.map((c) => (
-                              <a
-                                key={c.sha}
-                                href={c.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className={`px-4 py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 text-xs ${
-                                  animatingCommitShas.has(c.sha) ? 'mc-row-enter' : ''
-                                }`}
-                              >
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <span className="font-mono text-blue-300 shrink-0 tabular-nums">
-                                    {c.sha}
-                                  </span>
-                                  <span className="text-slate-200 truncate">{c.message}</span>
-                                </div>
-                                <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-400 tabular-nums">
-                                  <span>{c.author}</span>
-                                  {c.date && (
-                                    <span className="text-slate-500">{formatRelTime(c.date)}</span>
-                                  )}
-                                </div>
-                              </a>
-                            ))
-                          ) : rawCommits.length > 0 ? (
-                            <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
-                              <span>No commits match &ldquo;{commitsFilter.trim()}&rdquo;.</span>
-                              <button
-                                type="button"
-                                onClick={() => setCommitsFilter('')}
-                                className="text-blue-400 hover:text-blue-300 shrink-0"
-                              >
-                                Clear filter
-                              </button>
-                            </div>
-                          ) : (
-                            <p className="px-4 py-4 text-xs text-slate-400">No commits loaded.</p>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </section>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                      <GitActivitySectionHeader
-                        icon={<GitPullRequest className="w-4 h-4" />}
-                        title="Open Pull Requests"
-                        totalCount={rawPulls.length}
-                        filteredCount={filteredSortedPulls.length}
-                        expanded={pullsExpanded}
-                        onToggleExpanded={togglePullsExpanded}
-                        filterValue={pullsFilter}
-                        onFilterChange={(value) => {
-                          setPullsFilter(value);
-                          if (value.trim() && !pullsExpanded) togglePullsExpanded();
-                        }}
-                        filterPlaceholder="Filter PRs..."
-                        sortDirection={pullsSortDir}
-                        onToggleSortDirection={() =>
-                          setPullsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
-                        }
-                        compactControls
-                        actions={
-                          <button
-                            type="button"
-                            disabled={refreshingPulls}
-                            onClick={() => void handleRefreshPulls()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
-                          >
-                            <RefreshCw
-                              className={`w-3.5 h-3.5 ${refreshingPulls ? 'animate-spin' : ''}`}
-                            />
-                            <span>{refreshingPulls ? 'Syncing...' : 'Sync'}</span>
-                          </button>
-                        }
-                      />
-                      {pullsExpanded && (
-                        <div className="divide-y divide-slate-800/80">
-                          {filteredSortedPulls.length > 0 ? (
-                            filteredSortedPulls.map((p) => (
-                              <a
-                                key={p.number}
-                                href={p.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs ${
-                                  animatingPullNumbers.has(p.number) ? 'mc-row-enter' : ''
-                                }`}
-                              >
-                                <span className="text-slate-200 truncate">
-                                  <span className="font-mono text-slate-400 mr-2 tabular-nums">
-                                    #{p.number}
-                                  </span>
-                                  {p.title}
-                                </span>
-                                <span className="text-slate-400 shrink-0">{p.author}</span>
-                              </a>
-                            ))
-                          ) : rawPulls.length > 0 ? (
-                            <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
-                              <span>No pull requests match &ldquo;{pullsFilter.trim()}&rdquo;.</span>
-                              <button
-                                type="button"
-                                onClick={() => setPullsFilter('')}
-                                className="text-blue-400 hover:text-blue-300 shrink-0"
-                              >
-                                Clear filter
-                              </button>
-                            </div>
-                          ) : (
-                            <p className="px-4 py-4 text-xs text-slate-400">
-                              No open pull requests.
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </section>
-
-                    <section className="rounded-lg border border-slate-800 bg-slate-900/40 overflow-hidden">
-                      <GitActivitySectionHeader
-                        icon={<GitBranch className="w-4 h-4" />}
-                        title="GitHub Actions Workflows"
-                        totalCount={rawWorkflowRuns.length}
-                        filteredCount={filteredSortedWorkflowRuns.length}
-                        expanded={workflowsExpanded}
-                        onToggleExpanded={toggleWorkflowsExpanded}
-                        filterValue={workflowsFilter}
-                        onFilterChange={(value) => {
-                          setWorkflowsFilter(value);
-                          if (value.trim() && !workflowsExpanded) toggleWorkflowsExpanded();
-                        }}
-                        filterPlaceholder="Filter workflows..."
-                        sortDirection={workflowsSortDir}
-                        onToggleSortDirection={() =>
-                          setWorkflowsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
-                        }
-                        compactControls
-                        actions={
-                          <button
-                            type="button"
-                            disabled={dispatchingCi}
-                            onClick={() => void handleDispatchCiWorkflow()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                            <span>{dispatchingCi ? 'Running...' : 'Run CI'}</span>
-                          </button>
-                        }
-                      />
-                      {workflowsExpanded && (
-                        <div className="divide-y divide-slate-800/80">
-                          {filteredSortedWorkflowRuns.length > 0 ? (
-                            filteredSortedWorkflowRuns.map((run) => (
-                              <a
-                                key={run.id}
-                                href={run.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className={`px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-800/30 text-xs ${
-                                  animatingRunIds.has(run.id) ? 'mc-row-enter' : ''
-                                }`}
-                              >
-                                <span className="text-slate-200 truncate">{run.name}</span>
-                                <span className="font-mono text-slate-400 shrink-0 tabular-nums">
-                                  {run.conclusion || run.status}
-                                </span>
-                              </a>
-                            ))
-                          ) : rawWorkflowRuns.length > 0 ? (
-                            <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-slate-400">
-                              <span>
-                                No workflows match &ldquo;{workflowsFilter.trim()}&rdquo;.
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setWorkflowsFilter('')}
-                                className="text-blue-400 hover:text-blue-300 shrink-0"
-                              >
-                                Clear filter
-                              </button>
-                            </div>
-                          ) : (
-                            <p className="px-4 py-4 text-xs text-slate-400">
-                              No workflow runs returned.
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </section>
+                      </div>
+                    </GitActivitySectionHeader>
                   </div>
                 </div>
               )}
@@ -3574,6 +3977,8 @@ export default function App() {
                     selectedDocPath={selectedDocPath}
                     onSelectDoc={(nextPath) => setSelectedDocPath(nextPath)}
                     onDocSynced={() => void loadState(true)}
+                    userIdentityKey={userIdentityKey}
+                    sessionToken={githubSessionToken}
                   />
                 </div>
               )}
@@ -3629,8 +4034,9 @@ export default function App() {
         onOpenDocument={openDocumentInReader}
         activity={memoryHealth?.activity ?? null}
         decision={state?.archon.decision ?? null}
-        ladybugStats={memoryHealth?.ladybug ?? null}
+        memoryStats={memoryHealth?.architectureGraph ?? null}
         sessionToken={githubSessionToken}
+        userIdentityKey={userIdentityKey}
         activeRepoId={state?.activeProject?.githubRepoId || state?.activeProject?.id || 'excalidraw-rs'}
         activeBranch={state?.repoBranch || 'main'}
         activeLayer={state?.memoryLayer || 'canonical'}

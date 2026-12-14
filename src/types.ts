@@ -27,6 +27,29 @@ export interface DecisionModelState {
   error?: string | null;
 }
 
+export interface ArchonStartupEvent {
+  ts: string;
+  stage: string;
+  status: 'done' | 'active' | 'pending' | 'error';
+  message: string;
+  detail?: string;
+}
+
+export interface ArchonStartupStatus {
+  ok: boolean;
+  ready: boolean;
+  stage: string;
+  checkoutDir?: string;
+  tag?: string;
+  revision?: string;
+  pid?: number | null;
+  systemdState?: string;
+  memoryBytes?: number | null;
+  error?: string | null;
+  logTail: string[];
+  events: ArchonStartupEvent[];
+}
+
 export interface ArchonState {
   installed: boolean;
   tag?: string;
@@ -40,6 +63,7 @@ export interface ArchonState {
   webReady?: boolean;
   webPort?: number;
   decision?: DecisionModelState;
+  startup?: ArchonStartupStatus;
 }
 
 export interface ToolInventoryEntry {
@@ -72,6 +96,16 @@ export interface ToolInventorySummary {
   history: ToolUpgradeHistoryEntry[];
 }
 
+export interface QueuedUpgradeItem {
+  toolId: string;
+  toolName: string;
+  currentVersion: string;
+  availableVersion: string;
+  upstream: string;
+  releaseUrl?: string;
+  detectedAt: string;
+}
+
 export interface BootstrapStatus {
   status: 'idle' | 'running' | 'ready' | 'error';
   phase: string;
@@ -93,7 +127,7 @@ export interface McpServerStatus {
 
 export interface McpActivityEvent {
   id: string;
-  server: 'ladybug-memory' | 'codebase-memory' | string;
+  server: string;
   ts: string;
   op: string;
   target: string;
@@ -226,7 +260,7 @@ export interface MemoryGraphPayload {
 export interface MemoryHealth {
   ok: boolean;
   checkedAt: string;
-  ladybug: {
+  architectureGraph: {
     ok: boolean;
     dbPath?: string;
     volumeKey?: string;
@@ -387,7 +421,7 @@ export interface ProjectMemoryProfile {
   repoSlug: string;
   githubRepoId?: string;
   defaultBranch?: string;
-  ladybugDb: string;
+  memoryStoreId: string;
   cbmDbPath?: string;
   canWriteCanonical?: boolean;
   source?: 'bootstrap' | 'oauth' | 'github_app';
@@ -430,7 +464,7 @@ export interface GitHubInstallationTokenStatus {
   expired: boolean;
 }
 
-export interface LadybugVolumeSlot {
+export interface MemoryVolumeSlot {
   volumeKey: string;
   layer: MemoryLayerMode;
   dbPath: string;
@@ -439,12 +473,12 @@ export interface LadybugVolumeSlot {
   loaded: boolean;
 }
 
-export interface LadybugVolumesSummary {
+export interface MemoryVolumesSummary {
   ok: boolean;
   idleUnloadSec: number;
   maxOpenDbs: number;
   openCount: number;
-  openVolumes: LadybugVolumeSlot[];
+  openVolumes: MemoryVolumeSlot[];
   knownVolumes: string[];
 }
 
@@ -490,6 +524,27 @@ export interface SessionEventRecord {
   score?: number | null;
 }
 
+export interface OpenQuestionItem {
+  questionKey: string;
+  eventId: string;
+  eventTitle?: string;
+  question: string;
+  author: string;
+  githubLogin?: string;
+  authorEmail?: string;
+  repoId: string;
+  branch: string;
+  visibility: SessionVisibility;
+  filesChanged: string[];
+  createdAt: string;
+  resolved: boolean;
+  answer?: string;
+  resolutionDecisionId?: string;
+  resolvedBy?: string;
+  resolvedAt?: string | null;
+  docPath?: string;
+}
+
 export interface SessionSqlPreset {
   id: string;
   label: string;
@@ -522,7 +577,8 @@ export interface SessionContextPayload {
   status: SessionStreamStatus;
   recentEvents: SessionEventRecord[];
   recentDecisions: SessionEventRecord[];
-  openQuestions: Array<{ eventId: string; question: string; createdAt: string }>;
+  openQuestions: OpenQuestionItem[];
+  unresolvedOpenQuestionCount?: number;
   error?: string;
 }
 
@@ -551,6 +607,13 @@ export interface SessionSqlPayload {
   error?: string;
 }
 
+export interface UserPreferencesPayload {
+  ok: boolean;
+  userKey?: string;
+  preferences: Record<string, unknown>;
+  error?: string;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;
@@ -562,7 +625,7 @@ export interface WorkspaceState {
   memoryLayer?: MemoryLayerMode;
   activeBranch?: string;
   githubAuth?: GitHubAuthStatus;
-  memoryVolumes?: LadybugVolumesSummary;
+  memoryVolumes?: MemoryVolumesSummary;
   bootstrap: BootstrapStatus;
   monitor: MonitorStatus;
   archon: ArchonState;
@@ -574,6 +637,7 @@ export interface WorkspaceState {
   pagesStatus?: GitHubPagesStatus;
   activityHeatmap?: DailyActivityCell[];
   toolInventory?: ToolInventorySummary;
+  queuedUpgrades?: QueuedUpgradeItem[];
   hostMode?: 'gateway' | 'remote' | 'local' | 'standby';
   remoteHost?: string | null;
   remoteConnected?: boolean;

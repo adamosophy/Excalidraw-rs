@@ -30,6 +30,7 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react';
+import { useUserHeaderState } from '../hooks/useUserHeaderState';
 import { CollapsibleSectionCard } from './CollapsibleSectionCard';
 import { MarkdownViewer } from './MarkdownViewer';
 import type {
@@ -40,6 +41,7 @@ import type {
   MemoryGraphPayload,
   MemoryHealth,
   MemoryLayerMode,
+  OpenQuestionItem,
   SessionContextPayload,
   SessionEventRecord,
   SessionEventsPayload,
@@ -58,15 +60,14 @@ interface MemoryExplorerProps {
   onOpenDocument: (docPath: string) => void;
   activity: MemoryActivityPayload | null;
   decision?: DecisionModelState | null;
-  ladybugStats?: MemoryHealth['ladybug'] | null;
+  memoryStats?: MemoryHealth['architectureGraph'] | null;
   sessionToken?: string | null;
+  userIdentityKey?: string | null;
   activeRepoId?: string;
   activeBranch?: string;
   activeLayer?: MemoryLayerMode;
 }
 
-const COLLAPSED_PANELS_KEY = 'mc.explorer.collapsedPanels';
-const HELP_PANELS_KEY = 'mc.explorer.helpPanels';
 const DOC_STATUS_OPTIONS = [
   'accepted',
   'proposed',
@@ -96,7 +97,7 @@ function getDocStatusSelectClasses(status: string): string {
 const LAYER_ORDER: Array<{ key: string; label: string; subtitle: string; y: number }> = [
   { key: 'pure', label: 'Layer 0 · Pure Rust Core', subtitle: 'Zero browser dependency', y: 42 },
   { key: 'core', label: 'Layer 1 · Interaction Engine', subtitle: 'Tool & canvas state machine', y: 152 },
-  { key: 'collab', label: 'Layer 2 · P2P Sync & Memory', subtitle: 'CRDT, Willow25 & LadybugDB', y: 262 },
+  { key: 'collab', label: 'Layer 2 · P2P Sync & Memory', subtitle: 'CRDT, Willow25 & Architecture Memory', y: 262 },
   { key: 'web', label: 'Layer 3 · Browser App & IO', subtitle: 'WASM renderer, export & UI', y: 372 },
   { key: 'native', label: 'Native Pinner Daemon', subtitle: 'Desktop/server archive node', y: 482 },
 ];
@@ -178,10 +179,23 @@ function formatRepoLabel(projectSlug: string): string {
   return projectSlug;
 }
 
+function getServerDisplayName(name: string): string {
+  if (name === 'architecture-graph' || name === 'ladybug-memory') {
+    return 'Architecture & Policy Store';
+  }
+  if (name === 'codebase-memory') {
+    return 'Code Structure Indexer';
+  }
+  if (name === 'decision-model') {
+    return 'Decision Evaluator';
+  }
+  return name;
+}
+
 function getServerMeta(
   srv: McpServerActivity,
   graph: MemoryGraphPayload | null,
-  ladybugStats?: MemoryHealth['ladybug'] | null,
+  memoryStats?: MemoryHealth['architectureGraph'] | null,
   decision?: DecisionModelState | null,
 ): {
   role: string;
@@ -189,37 +203,37 @@ function getServerMeta(
   scopeLabel: string;
   scopeValue: string;
 } {
-  if (srv.name === 'ladybug-memory') {
-    const crates = ladybugStats?.crates ?? graph?.crates?.length ?? 10;
-    const docs = ladybugStats?.docs ?? graph?.docs?.length ?? 0;
-    const upstream = ladybugStats?.upstream_packages ?? graph?.mapsFrom?.length ?? 6;
-    const lessons = ladybugStats?.lessons ?? graph?.lessons?.length ?? 0;
+  if (srv.name === 'architecture-graph' || srv.name === 'ladybug-memory') {
+    const crates = memoryStats?.crates ?? graph?.crates?.length ?? 10;
+    const docs = memoryStats?.docs ?? graph?.docs?.length ?? 0;
+    const upstream = memoryStats?.upstream_packages ?? graph?.mapsFrom?.length ?? 6;
+    const lessons = memoryStats?.lessons ?? graph?.lessons?.length ?? 0;
     const unloadNote =
-      ladybugStats?.idleUnloadSec && ladybugStats.idleUnloadSec > 0
-        ? ` · auto-unload ${Math.round(ladybugStats.idleUnloadSec / 60)}m`
+      memoryStats?.idleUnloadSec && memoryStats.idleUnloadSec > 0
+        ? ` · auto-unload ${Math.round(memoryStats.idleUnloadSec / 60)}m`
         : '';
-    const rawVol = ladybugStats?.volumeKey || '';
+    const rawVol = memoryStats?.volumeKey || '';
     const volNote = rawVol
       ? `${rawVol.startsWith('overlay:') ? 'Personal workspace' : 'Shared workspace'} · `
       : '';
     return {
-      role: 'Embedded property-graph and BM25 operational memory storing Rust crate dependencies, governing ADRs, session notes, and runtime guardrails.',
+      role: 'Embedded property-graph and full-text operational memory storing module dependencies, governing ADRs, session notes, and runtime guardrails.',
       transport: 'Streamable HTTP (/mcp) & SSE (/sse) on 127.0.0.1:3177',
-      scopeLabel: 'Indexed Knowledge Graph',
-      scopeValue: `${volNote}${crates} crates · ${docs} docs · ${upstream} upstream refs · ${lessons} guardrails${unloadNote}`,
+      scopeLabel: 'Indexed Architecture Store',
+      scopeValue: `${volNote}${crates} modules · ${docs} docs · ${upstream} upstream refs · ${lessons} guardrails${unloadNote}`,
     };
   }
   if (srv.name === 'codebase-memory') {
     const repos = (srv.indexedRepos || []).map(formatRepoLabel);
     return {
-      role: 'Structural AST, symbol-caller, and Markdown heading indexer giving coding sessions fast code navigation across Excalidraw-rs and upstream Excalidraw.',
-      transport: 'Local stdio MCP binary (codebase-memory-mcp)',
+      role: 'Structural code-symbol, caller, and Markdown heading indexer giving coding sessions fast navigation across Excalidraw-rs and upstream Excalidraw.',
+      transport: 'Local stdio service (codebase-memory-mcp)',
       scopeLabel: 'Watched Repositories',
       scopeValue: repos.length > 0 ? repos.join(', ') : 'Awaiting initial index',
     };
   }
   return {
-    role: 'Local System-1 non-generative decision classifier routing lightweight classification, triage, and workflow gate checks without calling paid cloud LLMs.',
+    role: 'Local Decision Evaluator routing lightweight classification, triage, and workflow gate checks without calling paid cloud LLMs.',
     transport: 'Streamable HTTP (/mcp), SSE (/sse) & REST (/decide) on 127.0.0.1:3178',
     scopeLabel: 'ONNX Runtime Profile',
     scopeValue: `${decision?.upstream || 'SupersonicLabs/Julia-1-ONNX'} · ${decision?.params || '144.3M'} · ${decision?.backend || 'onnxruntime-cpu'}${
@@ -268,8 +282,9 @@ export function MemoryExplorer({
   onOpenDocument,
   activity,
   decision,
-  ladybugStats,
+  memoryStats,
   sessionToken,
+  userIdentityKey = null,
   activeRepoId = 'excalidraw-rs',
   activeBranch = 'main',
   activeLayer = 'canonical',
@@ -285,45 +300,22 @@ export function MemoryExplorer({
   const [pulseUntilByServer, setPulseUntilByServer] = useState<Record<string, number>>({});
   const lastSeenEventByServerRef = useRef<Record<string, string>>({});
   const activityFetchInFlightRef = useRef(false);
-  const [collapsedPanels, setCollapsedPanels] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = window.localStorage.getItem(COLLAPSED_PANELS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, boolean>;
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-      return {
-        'panel-mcp-servers': window.localStorage.getItem('mc.explorer.serversExpanded') === '0',
-        'panel-recent-ops': window.localStorage.getItem('mc.explorer.recentOpsExpanded') === '0',
-        'panel-session-capture': true,
-        'panel-session-sql': true,
-      };
-    } catch {
-      return {
-        'panel-session-capture': true,
-        'panel-session-sql': true,
-      };
-    }
+  const {
+    isCollapsed: isHeaderCollapsed,
+    setCollapsed: setHeaderCollapsed,
+    toggleCollapsed: toggleHeaderCollapsed,
+    isHelpOpen: isHeaderHelpOpen,
+    toggleHelp: toggleHeaderHelp,
+  } = useUserHeaderState({
+    userIdentityKey,
+    sessionToken,
+    enabled: open,
+    defaultCollapsed: {
+      'panel-session-capture': true,
+      'panel-session-sql': true,
+    },
   });
-  const [openHelpPanels, setOpenHelpPanels] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = window.localStorage.getItem(HELP_PANELS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, boolean>;
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return {};
-  });
-  const [inspectorCollapsed, setInspectorCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('mc.explorer.inspectorCollapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const inspectorCollapsed = isHeaderCollapsed('panel-module-inspector', false);
   const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
 
   // Indexed Docs inline split-viewer & status editor state
@@ -357,6 +349,17 @@ export function MemoryExplorer({
   const [expandedSessionEvents, setExpandedSessionEvents] = useState<Record<string, boolean>>({});
   const [compactionBannerOpen, setCompactionBannerOpen] = useState(false);
 
+  // Interactive Open Questions state
+  const [openQuestionsList, setOpenQuestionsList] = useState<OpenQuestionItem[]>([]);
+  const [openQuestionsUnresolvedCount, setOpenQuestionsUnresolvedCount] = useState(0);
+  const [showResolvedQuestions, setShowResolvedQuestions] = useState(false);
+  const [openQuestionsLoading, setOpenQuestionsLoading] = useState(false);
+  const [openQuestionsError, setOpenQuestionsError] = useState<string | null>(null);
+  const [questionAnswerDrafts, setQuestionAnswerDrafts] = useState<Record<string, string>>({});
+  const [questionWorkflowFlags, setQuestionWorkflowFlags] = useState<Record<string, boolean>>({});
+  const [resolvingQuestionKey, setResolvingQuestionKey] = useState<string | null>(null);
+  const captureSectionRef = useRef<HTMLDivElement | null>(null);
+
   // Record Session Event composer state
   const [newActionType, setNewActionType] = useState<string>('chat-turn');
   const [newVisibility, setNewVisibility] = useState<SessionVisibility>(
@@ -382,13 +385,7 @@ export function MemoryExplorer({
   const [sqlResult, setSqlResult] = useState<SessionSqlPayload | null>(null);
   const [sqlError, setSqlError] = useState<string | null>(null);
   const [sqlPage, setSqlPage] = useState(1);
-  const [sqlResultsCollapsed, setSqlResultsCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('mc.explorer.sqlResultsCollapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const sqlResultsCollapsed = isHeaderCollapsed('panel-sql-results', false);
   const [sqlFilterColumn, setSqlFilterColumn] = useState<string>('all');
   const [sqlFilterText, setSqlFilterText] = useState<string>('');
   const [sqlCategoryFilters, setSqlCategoryFilters] = useState<Record<string, string>>({});
@@ -487,31 +484,15 @@ export function MemoryExplorer({
     }
   }, [effectiveActivity]);
 
-  const isPanelCollapsed = (id: string) => Boolean(collapsedPanels[id]);
-  const isHelpOpen = (id: string) => Boolean(openHelpPanels[id]);
+  const isPanelCollapsed = (id: string) => isHeaderCollapsed(id);
+  const isHelpOpen = (id: string) => isHeaderHelpOpen(id);
 
   const togglePanelCollapsed = (id: string) => {
-    setCollapsedPanels((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
-      try {
-        window.localStorage.setItem(COLLAPSED_PANELS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed(id);
   };
 
   const togglePanelHelp = (id: string) => {
-    setOpenHelpPanels((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
-      try {
-        window.localStorage.setItem(HELP_PANELS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderHelp(id);
   };
 
   const toggleServerRow = (name: string) => {
@@ -519,15 +500,7 @@ export function MemoryExplorer({
   };
 
   const toggleInspectorCollapsed = () => {
-    setInspectorCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('mc.explorer.inspectorCollapsed', next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleHeaderCollapsed('panel-module-inspector', false);
   };
 
   const fetchMemoryGraph = useCallback(
@@ -626,10 +599,50 @@ export function MemoryExplorer({
     ],
   );
 
+  const fetchOpenQuestions = useCallback(
+    async (includeResolvedOverride?: boolean) => {
+      setOpenQuestionsLoading(true);
+      setOpenQuestionsError(null);
+      try {
+        const includeResolved =
+          typeof includeResolvedOverride === 'boolean'
+            ? includeResolvedOverride
+            : showResolvedQuestions;
+        const qs = new URLSearchParams({
+          repoId: activeRepoId,
+          visibility: sessionVisibility,
+          branch: activeBranch,
+          includeResolved: includeResolved ? '1' : '0',
+        });
+        const headers = sessionToken ? { 'X-GitHub-Session': sessionToken } : undefined;
+        const res = await fetch(`/api/session/open-questions?${qs.toString()}`, { headers });
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          openQuestions?: OpenQuestionItem[];
+          unresolvedCount?: number;
+          error?: string;
+        };
+        if (!res.ok || !payload.ok) {
+          throw new Error(payload.error || 'Failed to load open questions');
+        }
+        setOpenQuestionsList(payload.openQuestions || []);
+        setOpenQuestionsUnresolvedCount(payload.unresolvedCount ?? 0);
+      } catch (err) {
+        setOpenQuestionsError(
+          err instanceof Error ? err.message : 'Unable to load open questions',
+        );
+      } finally {
+        setOpenQuestionsLoading(false);
+      }
+    },
+    [activeRepoId, activeBranch, sessionVisibility, showResolvedQuestions, sessionToken],
+  );
+
   useEffect(() => {
     if (!open || tab !== 'session') return;
     void fetchSessionStream({ append: false });
-  }, [open, tab, fetchSessionStream]);
+    void fetchOpenQuestions();
+  }, [open, tab, fetchSessionStream, fetchOpenQuestions]);
 
   const handleLoadCompactionContext = async () => {
     setSessionError(null);
@@ -715,25 +728,64 @@ export function MemoryExplorer({
     }
   };
 
-  const toggleSqlResultsCollapsed = () => {
-    setSqlResultsCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('mc.explorer.sqlResultsCollapsed', next ? '1' : '0');
-      } catch {
-        // ignore
+  const handleResolveOpenQuestion = async (item: OpenQuestionItem) => {
+    const answer = (questionAnswerDrafts[item.questionKey] || '').trim();
+    if (!answer) {
+      setOpenQuestionsError('Enter an answer or decision before resolving this open question.');
+      return;
+    }
+    setResolvingQuestionKey(item.questionKey);
+    setOpenQuestionsError(null);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (sessionToken) headers['X-GitHub-Session'] = sessionToken;
+      const inferredDoc =
+        item.docPath ||
+        (item.filesChanged || []).find((f) => f.toLowerCase().endsWith('.md')) ||
+        '';
+      const res = await fetch('/api/session/open-questions/resolve', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          parentEventId: item.eventId,
+          question: item.question,
+          answer,
+          docPath: inferredDoc,
+          repoId: item.repoId || activeRepoId,
+          branch: item.branch || activeBranch,
+          visibility: item.visibility || 'shared',
+          updateWorkflow: Boolean(questionWorkflowFlags[item.questionKey]),
+        }),
+      });
+      const payload = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'Failed to resolve open question');
       }
-      return next;
-    });
+      setQuestionAnswerDrafts((prev) => {
+        const next = { ...prev };
+        delete next[item.questionKey];
+        return next;
+      });
+      await Promise.all([
+        fetchOpenQuestions(),
+        fetchSessionStream({ append: false }),
+        fetchMemoryGraph(false),
+      ]);
+    } catch (err) {
+      setOpenQuestionsError(
+        err instanceof Error ? err.message : 'Unable to resolve open question',
+      );
+    } finally {
+      setResolvingQuestionKey(null);
+    }
+  };
+
+  const toggleSqlResultsCollapsed = () => {
+    toggleHeaderCollapsed('panel-sql-results', false);
   };
 
   const setSqlResultsExpanded = (expanded: boolean) => {
-    setSqlResultsCollapsed(!expanded);
-    try {
-      window.localStorage.setItem('mc.explorer.sqlResultsCollapsed', expanded ? '0' : '1');
-    } catch {
-      // ignore
-    }
+    setHeaderCollapsed('panel-sql-results', !expanded);
   };
 
   const handleLoadSqlPreset = (preset: SessionSqlPreset) => {
@@ -847,7 +899,6 @@ export function MemoryExplorer({
           .sort((a, b) => a[0].localeCompare(b[0]))
           .map(([val, count]) => ({ val, count }));
         candidates.push({ col, values });
-        if (candidates.length >= 4) break;
       }
     }
     return candidates;
@@ -923,6 +974,15 @@ export function MemoryExplorer({
     }
     setSelectedDocPath(docPath);
     setDocPaneOpen(true);
+    setDocViewMode('rendered');
+    void loadInlineDocument(docPath);
+  };
+
+  const openDocInIndexedDocs = (docPath: string) => {
+    setTab('docs');
+    setSelectedDocPath(docPath);
+    setDocPaneOpen(true);
+    setDocListCollapsed(false);
     setDocViewMode('rendered');
     void loadInlineDocument(docPath);
   };
@@ -1176,10 +1236,10 @@ export function MemoryExplorer({
                         warning={anyWarning}
                         label={
                           activityPulsing
-                            ? 'Live MCP activity in progress'
+                            ? 'Background service activity in progress'
                             : allHealthy
-                              ? 'All MCP servers connected'
-                              : 'One or more MCP servers starting'
+                              ? 'All background services connected'
+                              : 'One or more background services starting'
                         }
                       />
                     )}
@@ -1534,7 +1594,7 @@ export function MemoryExplorer({
                     id="panel-indexed-docs"
                     title="Indexed Documents"
                     icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
-                    explanation="Browse, filter, preview, and update workflow statuses across all architecture ADRs, specifications, guides, and session notes indexed by LadybugDB. Click any row to open it beside this list, and click that row again to close it."
+                    explanation="Browse, filter, preview, and update workflow statuses across all architecture ADRs, specifications, guides, and session notes indexed in Architecture & Policy Memory. Click any row to open it beside this list, and click that row again to close it."
                     collapsed={isPanelCollapsed('panel-indexed-docs')}
                     helpOpen={isHelpOpen('panel-indexed-docs')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-indexed-docs')}
@@ -1695,7 +1755,7 @@ export function MemoryExplorer({
                     id="panel-indexed-doc-viewer"
                     title={selectedDocPath}
                     titleClassName="font-mono"
-                    explanation="Inline document viewer and editor. Toggle between formatted Rendered Markdown, Raw text, or Edit mode to save changes directly to the workspace and re-sync LadybugDB memory without leaving Explorer."
+                    explanation="Inline document viewer and editor. Toggle between formatted Rendered Markdown, Raw text, or Edit mode to save changes directly to the workspace and re-sync Architecture & Policy Memory without leaving Explorer."
                     collapsed={isPanelCollapsed('panel-indexed-doc-viewer')}
                     helpOpen={isHelpOpen('panel-indexed-doc-viewer')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-indexed-doc-viewer')}
@@ -1861,7 +1921,7 @@ export function MemoryExplorer({
                             className="w-full flex-1 min-h-[20rem] p-3.5 rounded-lg border border-slate-800 bg-slate-950 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none focus:border-blue-500 resize-y"
                           />
                           <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums shrink-0">
-                            <span>Saving updates workspace &amp; re-syncs LadybugDB automatically.</span>
+                            <span>Saving updates workspace &amp; re-syncs Architecture &amp; Policy Memory automatically.</span>
                             <span>{docDraft.split('\n').length} lines · Ctrl/Cmd+S to save</span>
                           </div>
                         </div>
@@ -1944,21 +2004,21 @@ export function MemoryExplorer({
 
             const edgeTotals = [
               {
-                label: 'DEPENDS_ON',
+                label: 'Module Dependencies',
                 count: graph?.dependsOn.length ?? 0,
                 color: 'bg-blue-500',
                 labelClass: 'text-blue-300',
                 valueClass: 'text-blue-200',
               },
               {
-                label: 'GOVERNS',
+                label: 'Governing Specs',
                 count: graph?.governs.length ?? 0,
                 color: 'bg-emerald-500',
                 labelClass: 'text-emerald-300',
                 valueClass: 'text-emerald-200',
               },
               {
-                label: 'MAPS_FROM',
+                label: 'Upstream Reference Links',
                 count: graph?.mapsFrom.length ?? 0,
                 color: 'bg-amber-500',
                 labelClass: 'text-amber-300',
@@ -1967,7 +2027,7 @@ export function MemoryExplorer({
             ];
             const maxEdgeCount = Math.max(1, ...edgeTotals.map((e) => e.count));
 
-            const visibleDocBars = docBars.slice(0, 5);
+            const visibleDocBars = docBars;
             const rsRepo =
               cbmRepos.find((r) => r.name.includes('Excalidraw-rs')) || cbmRepos[0] || null;
             const upstreamRepo =
@@ -1975,8 +2035,7 @@ export function MemoryExplorer({
             const maxCbmNodes = Math.max(1, ...cbmRepos.map((r) => r.nodes || 0));
 
             const baseLeftRows = edgeTotals.length + visibleDocBars.length;
-            const targetSymbolCount = Math.max(4, baseLeftRows - cbmRepos.length);
-            const visibleLabels = rsRepo ? rsRepo.nodeLabels.slice(0, targetSymbolCount) : [];
+            const visibleLabels = rsRepo ? rsRepo.nodeLabels : [];
             const rightActualRows = cbmRepos.length + visibleLabels.length;
             const totalColumnBarRows = Math.max(baseLeftRows, rightActualRows, 6);
 
@@ -1988,7 +2047,7 @@ export function MemoryExplorer({
             const rightTopPadCount = Math.max(0, rightTopSlots - cbmRepos.length);
             const rightBottomPadCount = Math.max(0, rightBottomSlots - visibleLabels.length);
 
-            const chartEvents = [...events].slice(0, 24).reverse();
+            const chartEvents = [...events].reverse();
             const maxLatency = Math.max(10, ...chartEvents.map((e) => Math.max(1, e.durationMs || 0)));
             const avgLatency = events.length
               ? Math.round(events.reduce((s, e) => s + (e.durationMs || 0), 0) / events.length)
@@ -2070,11 +2129,12 @@ export function MemoryExplorer({
                     id="panel-mcp-servers"
                     title="MCP Servers"
                     icon={<Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                    explanation="Shows the real-time connection health, transport endpoints, and indexed scopes of ExoFactory's three background intelligence services: LadybugDB Operational Memory, Codebase Memory AST search, and the local Julia-1-ONNX Decision Model. Expand any server row to inspect its latest operations."
+                    explanation="Shows the real-time connection health, transport endpoints, and indexed scopes of ExoFactory's three MCP servers: Architecture & Policy Store, Code Structure Indexer, and the local Decision Evaluator. Expand any MCP server row to inspect its latest operations."
                     collapsed={serversCollapsed}
                     helpOpen={isHelpOpen('panel-mcp-servers')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-mcp-servers')}
                     onToggleHelp={() => togglePanelHelp('panel-mcp-servers')}
+                    fillHeight
                     rightMeta={
                       <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                         {(effectiveActivity?.servers || []).length} configured
@@ -2096,12 +2156,13 @@ export function MemoryExplorer({
                           Boolean(srv.activeOp) ||
                           hasRecentEvent ||
                           (pulseUntilByServer[srv.name] || 0) > nowMs;
-                        const meta = getServerMeta(srv, graph, ladybugStats, decision);
+                        const displayName = getServerDisplayName(srv.name);
+                        const meta = getServerMeta(srv, graph, memoryStats, decision);
                         const statusLabel = srv.activeOp
-                          ? `${srv.name}: active (${srv.activeOp.op})`
+                          ? `${displayName}: active (${srv.activeOp.op})`
                           : isPulsing
-                            ? `${srv.name}: recent MCP operation`
-                            : `${srv.name}: ${srv.status}`;
+                            ? `${displayName}: recent service operation`
+                            : `${displayName}: ${srv.status}`;
 
                         return (
                           <div key={srv.name}>
@@ -2117,8 +2178,8 @@ export function MemoryExplorer({
                                 ) : (
                                   <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                 )}
-                                <span className="font-mono text-xs font-semibold text-[#e5e9f0] shrink-0">
-                                  {srv.name}
+                                <span className="text-xs font-semibold text-[#e5e9f0] shrink-0">
+                                  {displayName}
                                 </span>
                                 <span className="text-xs text-slate-400 truncate">
                                   {srv.stateLabel}
@@ -2172,34 +2233,6 @@ export function MemoryExplorer({
                                     </div>
                                   </div>
                                 </div>
-
-                                {srv.recentEvents.length > 0 && (
-                                  <div className="space-y-1">
-                                    <div className="text-[11px] font-medium text-slate-400">
-                                      Recent Calls on {srv.name}
-                                    </div>
-                                    <div className="divide-y divide-slate-800/50 rounded border border-slate-800/80 bg-slate-950/50">
-                                      {srv.recentEvents.slice(0, 4).map((ev) => (
-                                        <div
-                                          key={ev.id}
-                                          className="px-3 py-1.5 flex items-center justify-between gap-3 text-[11px]"
-                                        >
-                                          <div className="flex items-center gap-2.5 min-w-0">
-                                            <span className="font-mono text-blue-300 shrink-0">
-                                              {ev.op}
-                                            </span>
-                                            <span className="text-slate-300 truncate">
-                                              {ev.target}
-                                            </span>
-                                          </div>
-                                          <span className="font-mono text-slate-500 shrink-0 tabular-nums">
-                                            {ev.durationMs}ms · {formatRelativeTime(ev.ts)}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
                               </div>
                             )}
                           </div>
@@ -2213,12 +2246,13 @@ export function MemoryExplorer({
                       id="panel-recent-ops"
                       title="Recent Memory Operations"
                       icon={<Activity className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
-                      explanation="Live chronological audit trail of every read query, document sync, AST index lookup, and triage decision handled by the MCP services. This confirms active agent grounding in real time without tailing raw logs."
+                      explanation="Live chronological audit trail of every read query, document sync, code structure lookup, and triage decision handled by the background services. This confirms active agent grounding in real time without tailing raw logs."
                       collapsed={recentOpsCollapsed}
                       helpOpen={isHelpOpen('panel-recent-ops')}
                       onToggleCollapse={() => togglePanelCollapsed('panel-recent-ops')}
                       onToggleHelp={() => togglePanelHelp('panel-recent-ops')}
                       expandedClassName={bothTopExpanded ? 'lg:absolute lg:inset-0' : ''}
+                      fillHeight
                       rightMeta={
                         <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                           {events.length} recent events
@@ -2239,8 +2273,8 @@ export function MemoryExplorer({
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <GitBranch className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                              <span className="font-mono text-slate-400 w-28 shrink-0 truncate">
-                                {ev.server}
+                              <span className="text-slate-400 w-36 shrink-0 truncate">
+                                {getServerDisplayName(ev.server)}
                               </span>
                               <span className="font-mono font-medium text-blue-300 shrink-0">
                                 {ev.op}
@@ -2258,7 +2292,7 @@ export function MemoryExplorer({
                         ))}
                         {events.length === 0 && (
                           <p className="p-4 text-xs text-slate-400">
-                            Waiting for live MCP activity events...
+                            Waiting for live background service events...
                           </p>
                         )}
                       </div>
@@ -2271,24 +2305,25 @@ export function MemoryExplorer({
                   <CollapsibleSectionCard
                     id="panel-dual-footprint"
                     title="Dual-Memory Footprint & Coverage"
-                    explanation="Compares high-level architecture memory in LadybugDB (dependencies, governing docs, and upstream mappings) on the left against indexed AST code symbols (files, symbols, and call graphs) on the right. Balanced equal-height bars let you spot indexing gaps at a glance."
+                    explanation="Compares high-level architecture memory in the Architecture & Policy Store (dependencies, governing docs, and upstream mappings) on the left against indexed code symbols (files, symbols, and call graphs) on the right. Balanced equal-height bars let you spot indexing gaps at a glance."
                     collapsed={isPanelCollapsed('panel-dual-footprint')}
                     helpOpen={isHelpOpen('panel-dual-footprint')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-dual-footprint')}
                     onToggleHelp={() => togglePanelHelp('panel-dual-footprint')}
+                    fillHeight
                     rightMeta={
                       <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        {(ladybugStats?.crates ?? totalCrates) + (ladybugStats?.docs ?? docsList.length)} graph nodes ·{' '}
-                        {cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} AST nodes
+                        {(memoryStats?.crates ?? totalCrates) + (memoryStats?.docs ?? docsList.length)} architecture nodes ·{' '}
+                        {cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} code symbols
                       </span>
                     }
                   >
                     <div className="p-4 flex-1 min-h-0 flex flex-col">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 min-h-0">
-                        {/* Left Column: LadybugDB Knowledge Graph */}
+                        {/* Left Column: Architecture & Policy Store */}
                         <div className="flex flex-col gap-2.5 min-h-0 h-full">
                           <div className="flex items-center justify-between text-[11px] font-medium text-emerald-300 shrink-0">
-                            <span>LadybugDB Knowledge Graph</span>
+                            <span>Architecture &amp; Policy Store</span>
                             <span className="font-mono text-slate-400 tabular-nums">
                               {docsList.length} docs · {graph?.lessons?.length ?? 0} lessons
                             </span>
@@ -2350,10 +2385,10 @@ export function MemoryExplorer({
                           </div>
                         </div>
 
-                        {/* Right Column: Codebase Memory AST Index */}
+                        {/* Right Column: Code Structure Index */}
                         <div className="flex flex-col gap-2.5 min-h-0 h-full">
                           <div className="flex items-center justify-between text-[11px] font-medium text-blue-300 shrink-0">
-                            <span>Codebase Memory AST Index</span>
+                            <span>Code Structure Index</span>
                             <span className="font-mono text-slate-400 tabular-nums">
                               {cbmRepos.reduce((acc, r) => acc + r.files, 0).toLocaleString()} files
                             </span>
@@ -2373,7 +2408,7 @@ export function MemoryExplorer({
                                   <div className="flex items-center justify-between text-[10px] font-mono leading-tight tabular-nums shrink-0">
                                     <span className="text-slate-200 truncate">{repo.name}</span>
                                     <span className="text-slate-400 shrink-0">
-                                      {repo.nodes.toLocaleString()}n · {repo.edges.toLocaleString()}e
+                                      {repo.nodes.toLocaleString()} symbols · {repo.edges.toLocaleString()} links
                                     </span>
                                   </div>
                                   <div className="flex-1 min-h-[10px] rounded-md bg-slate-900 overflow-hidden">
@@ -2397,7 +2432,7 @@ export function MemoryExplorer({
                               <div className="pt-2 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono leading-tight text-slate-400">
                                 <span>Excalidraw-rs Symbols</span>
                                 <span className="tabular-nums text-slate-500">
-                                  {rsRepo ? `${rsRepo.vectors} vecs` : 'Indexing...'}
+                                  {rsRepo ? `${rsRepo.vectors} indexed vectors` : 'Indexing...'}
                                   {upstreamRepo ? ` · ${(upstreamRepo.vectors || 0).toLocaleString()} ref` : ''}
                                 </span>
                               </div>
@@ -2432,7 +2467,7 @@ export function MemoryExplorer({
                             </div>
                           ) : (
                             <div className="flex-1 flex items-center justify-center rounded border border-slate-800/70 bg-slate-900/30 p-4 text-[11px] text-slate-500">
-                              Indexing workspace AST nodes &amp; call edges...
+                              Indexing workspace code symbols &amp; call edges...
                             </div>
                           )}
                         </div>
@@ -2443,11 +2478,12 @@ export function MemoryExplorer({
                   <CollapsibleSectionCard
                     id="panel-module-coverage"
                     title="Per-Module Spec-to-Code Coverage"
-                    explanation="Shows every Rust crate's journey from design spec to verified implementation. The emerald bar reflects governing ADRs and upstream JS/TS mappings; the blue bar shows indexed Rust AST code symbols extracted from implemented files."
+                    explanation="Shows every Rust module's journey from design spec to verified implementation. The emerald bar reflects governing ADRs and upstream JS/TS mappings; the blue bar shows indexed Rust code symbols extracted from implemented files."
                     collapsed={isPanelCollapsed('panel-module-coverage')}
                     helpOpen={isHelpOpen('panel-module-coverage')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-module-coverage')}
                     onToggleHelp={() => togglePanelHelp('panel-module-coverage')}
+                    fillHeight
                     rightMeta={
                       <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                         {writtenOrVerified}/{coverageRows.length} code active
@@ -2480,7 +2516,7 @@ export function MemoryExplorer({
                                   <span>{mod.name}</span>
                                 </span>
                                 <span className="text-slate-400 tabular-nums shrink-0">
-                                  {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles}f/{mod.astNodes}n
+                                  {mod.governsDocs} ADR · {mod.upstreamRefs} ref · {mod.astFiles} files/{mod.astNodes} symbols
                                 </span>
                               </div>
                               <div className="grid grid-cols-2 gap-1.5">
@@ -2495,7 +2531,7 @@ export function MemoryExplorer({
                                 </div>
                                 <div
                                   className="h-1.5 rounded-full bg-slate-900 overflow-hidden"
-                                  title={`Codebase Memory Rust AST: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} edges`}
+                                  title={`Indexed Rust Code: ${mod.astFiles} files, ${mod.astNodes} symbols, ${mod.astEdges} links`}
                                 >
                                   <div
                                     className="h-full rounded-full bg-blue-400/85"
@@ -2514,23 +2550,24 @@ export function MemoryExplorer({
                         </span>
                         <span className="inline-flex items-center gap-1.5 text-blue-300">
                           <span className="w-2 h-2 rounded-sm bg-blue-400/85" />
-                          Right bar: Indexed Rust AST
+                          Right bar: Indexed Rust Symbols
                         </span>
                       </div>
                     </div>
                   </CollapsibleSectionCard>
                 </div>
 
-                {/* Row 3: Live MCP Latency & Operation Mix + Cross-Session Retrieval & Decision Offload */}
+                {/* Row 3: Service Latency & Operation Mix + Cross-Session Retrieval & Decision Offload */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
                   <CollapsibleSectionCard
                     id="panel-latency-mix"
-                    title="Live MCP Latency & Operation Mix"
-                    explanation="Displays call execution durations from oldest to newest across LadybugDB, Codebase Memory, and the local Julia-1-ONNX Decision Model, paired with the mix of reads, sync writes, local decisions, and discovery handshakes."
+                    title="Service Latency & Operation Mix"
+                    explanation="Displays call execution durations from oldest to newest across the Architecture & Policy Store, Code Structure Indexer, and local Decision Evaluator, paired with the mix of reads, sync writes, local decisions, and discovery handshakes."
                     collapsed={isPanelCollapsed('panel-latency-mix')}
                     helpOpen={isHelpOpen('panel-latency-mix')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-latency-mix')}
                     onToggleHelp={() => togglePanelHelp('panel-latency-mix')}
+                    fillHeight
                     rightMeta={
                       <div className="font-mono text-[11px] text-slate-300 tabular-nums">
                         <span>avg {avgLatency}ms</span>
@@ -2546,7 +2583,7 @@ export function MemoryExplorer({
                           <div
                             className="flex-1 min-h-[120px] relative flex items-end gap-1.5 px-1 pt-2 border-b border-slate-700/80"
                             role="img"
-                            aria-label="Recent MCP operation latency chart"
+                            aria-label="Recent background service operation latency chart"
                           >
                             <div className="pointer-events-none absolute inset-x-0 top-1/4 border-t border-dashed border-slate-800" />
                             <div className="pointer-events-none absolute inset-x-0 top-2/4 border-t border-dashed border-slate-800" />
@@ -2557,7 +2594,7 @@ export function MemoryExplorer({
                               const barColorClass =
                                 ev.status === 'error'
                                   ? 'bg-rose-400'
-                                  : ev.server === 'ladybug-memory'
+                                  : ev.server === 'architecture-graph' || ev.server === 'ladybug-memory'
                                     ? 'bg-emerald-400'
                                     : ev.server === 'codebase-memory'
                                       ? 'bg-blue-400'
@@ -2566,7 +2603,7 @@ export function MemoryExplorer({
                                 <div
                                   key={ev.id}
                                   className="relative z-10 flex-1 h-full flex items-end justify-center"
-                                  title={`${ev.server} · ${ev.op} (${ev.target}): ${ev.durationMs}ms`}
+                                  title={`${getServerDisplayName(ev.server)} · ${ev.op} (${ev.target}): ${ev.durationMs}ms`}
                                 >
                                   <div
                                     className={`w-full max-w-[14px] rounded-t transition-all opacity-90 hover:opacity-100 ${barColorClass}`}
@@ -2578,22 +2615,22 @@ export function MemoryExplorer({
                           </div>
                         ) : (
                           <div className="flex-1 min-h-[120px] flex items-center justify-center text-[11px] text-slate-500">
-                            Awaiting live MCP telemetry samples...
+                            Awaiting live service telemetry samples...
                           </div>
                         )}
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono shrink-0">
                           <div className="flex flex-wrap items-center gap-3">
                             <span className="inline-flex items-center gap-1 text-emerald-300">
                               <span className="w-2 h-2 rounded-sm bg-emerald-400" />
-                              ladybug-memory
+                              Architecture Store
                             </span>
                             <span className="inline-flex items-center gap-1 text-blue-300">
                               <span className="w-2 h-2 rounded-sm bg-blue-400" />
-                              codebase-memory
+                              Code Structure
                             </span>
                             <span className="inline-flex items-center gap-1 text-purple-300">
                               <span className="w-2 h-2 rounded-sm bg-purple-400" />
-                              decision-model
+                              Decision Model
                             </span>
                           </div>
                           <span className="text-slate-500 tabular-nums">Oldest -&gt; Newest</span>
@@ -2672,6 +2709,7 @@ export function MemoryExplorer({
                     helpOpen={isHelpOpen('panel-retrieval-offload')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-retrieval-offload')}
                     onToggleHelp={() => togglePanelHelp('panel-retrieval-offload')}
+                    fillHeight
                     rightMeta={
                       <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
                         {hitPct !== null ? `${hitPct}% hit rate` : 'Idle · ready'}
@@ -2800,7 +2838,7 @@ export function MemoryExplorer({
                             <span className="text-slate-200">{graph?.lessons?.length ?? 0}</span>
                           </span>
                           <span>
-                            CBM Projects: <span className="text-slate-200">{cbmRepos.length}</span>
+                            Indexed Codebases: <span className="text-slate-200">{cbmRepos.length}</span>
                           </span>
                         </div>
                       </div>
@@ -2855,9 +2893,10 @@ export function MemoryExplorer({
                   <button
                     type="button"
                     onClick={() => {
-                      if (isPanelCollapsed('panel-session-capture')) {
-                        togglePanelCollapsed('panel-session-capture');
-                      }
+                      setHeaderCollapsed('panel-session-capture', false);
+                      window.setTimeout(() => {
+                        captureSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 40);
                     }}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 transition-colors whitespace-nowrap"
                   >
@@ -2888,8 +2927,8 @@ export function MemoryExplorer({
                     <div className="space-y-1">
                       <div className="text-[11px] font-medium text-slate-300">Recent Architectural Decisions</div>
                       <ul className="space-y-1 text-xs text-slate-300">
-                        {sessionContext.recentDecisions.slice(0, 4).map((d) => (
-                          <li key={d.eventId} className="truncate">
+                        {sessionContext.recentDecisions.map((d) => (
+                          <li key={d.eventId}>
                             <span className="font-mono text-emerald-300">{d.title}</span> — {d.summary}
                           </li>
                         ))}
@@ -2900,7 +2939,7 @@ export function MemoryExplorer({
                     <div className="space-y-1">
                       <div className="text-[11px] font-medium text-amber-300">Open Questions</div>
                       <ul className="space-y-1 text-xs text-amber-100">
-                        {sessionContext.openQuestions.slice(0, 4).map((q, idx) => (
+                        {sessionContext.openQuestions.map((q, idx) => (
                           <li key={`${q.eventId}-${idx}`}>• {q.question}</li>
                         ))}
                       </ul>
@@ -2909,153 +2948,166 @@ export function MemoryExplorer({
                 </div>
               )}
 
-              {/* Record Session Turn / Decision */}
+              {/* 1. Interactive Open Questions Tracker */}
               <CollapsibleSectionCard
-                id="panel-session-capture"
-                title="Record Session Turn or Decision"
-                icon={<Plus className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
-                explanation={
-                  <div className="space-y-1.5">
-                    <p>
-                      Save a permanent note, summary, or architectural decision as project work progresses—without editing repository files or creating merge conflicts across teammates.
-                    </p>
-                    <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
-                      <li>
-                        <strong className="text-slate-200">Shared vs. Personal:</strong> Choose{' '}
-                        <strong>Shared</strong> for team-wide repository decisions and handoff summaries, or{' '}
-                        <strong>Personal</strong> for private branch notes and work-in-progress experiments.
-                      </li>
-                      <li>
-                        <strong className="text-slate-200">Related Files &amp; Rationale:</strong> List affected files and capture why an approach was chosen—plus any unresolved questions—so collaborators and subsequent sessions pick up with full context immediately.
-                      </li>
-                    </ul>
-                  </div>
-                }
-                collapsed={isPanelCollapsed('panel-session-capture')}
-                helpOpen={isHelpOpen('panel-session-capture')}
-                onToggleCollapse={() => togglePanelCollapsed('panel-session-capture')}
-                onToggleHelp={() => togglePanelHelp('panel-session-capture')}
+                id="panel-open-questions"
+                title="Open Questions"
+                icon={<ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                explanation="Review every unresolved question captured across AI sessions, type your answer or decision directly, and mark it resolved. Answers are permanently saved in the Session Stream and optionally recorded against the linked specification document."
+                collapsed={isPanelCollapsed('panel-open-questions')}
+                helpOpen={isHelpOpen('panel-open-questions')}
+                onToggleCollapse={() => togglePanelCollapsed('panel-open-questions')}
+                onToggleHelp={() => togglePanelHelp('panel-open-questions')}
                 rightMeta={
-                  <span className="text-[11px] font-mono text-slate-400">
-                    {newVisibility === 'personal' ? 'Personal workspace' : 'Shared workspace'} · {activeBranch}
-                  </span>
+                  <div
+                    className="flex items-center gap-2.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showResolvedQuestions}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setShowResolvedQuestions(next);
+                          void fetchOpenQuestions(next);
+                        }}
+                        className="rounded border-slate-700 bg-slate-950 text-blue-500"
+                      />
+                      <span>Show resolved</span>
+                    </label>
+                    <span className="text-[11px] font-mono text-amber-300 tabular-nums">
+                      {openQuestionsUnresolvedCount} open
+                    </span>
+                  </div>
                 }
               >
-                <div className="p-4 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">Entry Type</label>
-                      <select
-                        value={newActionType}
-                        onChange={(e) => setNewActionType(e.target.value)}
-                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
-                      >
-                        <option value="chat-turn">Chat Turn</option>
-                        <option value="decision">Architectural Decision</option>
-                        <option value="discussion">Design Discussion</option>
-                        <option value="work">Work / Implementation</option>
-                        <option value="turn">Session Turn</option>
-                        <option value="note">Note</option>
-                        <option value="compaction">Compaction Snapshot</option>
-                      </select>
+                <div className="divide-y divide-slate-800/75">
+                  {openQuestionsError && (
+                    <div className="px-4 py-2.5 bg-rose-950/25 text-xs text-rose-200">
+                      {openQuestionsError}
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">Visibility Layer</label>
-                      <select
-                        value={newVisibility}
-                        onChange={(e) => setNewVisibility(e.target.value as SessionVisibility)}
-                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
-                      >
-                        <option value="shared">Shared (Team Repository Stream)</option>
-                        <option value="personal">Personal (Private Branch Notes)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">Related Files (comma separated)</label>
-                      <input
-                        type="text"
-                        value={newFilesInput}
-                        onChange={(e) => setNewFilesInput(e.target.value)}
-                        placeholder="e.g. docs/adr/005-factory/005-dbos-session-stream.md"
-                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Title</label>
-                    <input
-                      type="text"
-                      value={newTitle}
-                      onChange={(e) => setNewTitle(e.target.value)}
-                      placeholder="Short plain-English summary of decision or session turn..."
-                      className="w-full px-3 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Details &amp; Rationale</label>
-                    <textarea
-                      rows={3}
-                      value={newSummary}
-                      onChange={(e) => setNewSummary(e.target.value)}
-                      placeholder="Record context, choices made, or implementation outcome for collaborators and future sessions..."
-                      className="w-full p-2.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-y"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">
-                        Prompt / Request (optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={newUserPrompt}
-                        onChange={(e) => setNewUserPrompt(e.target.value)}
-                        placeholder="Owner prompt or question addressed..."
-                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">
-                        Key Decisions (optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={newDecisions}
-                        onChange={(e) => setNewDecisions(e.target.value)}
-                        placeholder="Agreed choices or ADR outcome..."
-                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">
-                        Open Questions (optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={newOpenQuestions}
-                        onChange={(e) => setNewOpenQuestions(e.target.value)}
-                        placeholder="Remaining owner questions..."
-                        className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  </div>
-                  {recordError && <p className="text-xs text-rose-300">{recordError}</p>}
-                  {recordNotice && <p className="text-xs text-emerald-300">{recordNotice}</p>}
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={recordingEvent || !newTitle.trim()}
-                      onClick={() => void handleRecordSessionEvent()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{recordingEvent ? 'Saving...' : 'Save to DBOS Stream'}</span>
-                    </button>
-                  </div>
+                  )}
+                  {openQuestionsLoading && openQuestionsList.length === 0 ? (
+                    <p className="p-4 text-xs text-slate-400">Loading open questions...</p>
+                  ) : openQuestionsList.length === 0 ? (
+                    <p className="p-4 text-xs text-slate-400">
+                      {showResolvedQuestions
+                        ? 'No open or resolved questions recorded for this repository yet.'
+                        : 'No unresolved open questions right now.'}
+                    </p>
+                  ) : (
+                    openQuestionsList.map((item) => {
+                      const draft = questionAnswerDrafts[item.questionKey] ?? '';
+                      const isResolving = resolvingQuestionKey === item.questionKey;
+                      const mdFiles = (item.filesChanged || []).filter((f) =>
+                        f.toLowerCase().endsWith('.md'),
+                      );
+                      const docTargets = Array.from(
+                        new Set([...(item.docPath ? [item.docPath] : []), ...mdFiles]),
+                      );
+                      return (
+                        <div key={item.questionKey} className="p-4 space-y-2.5">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                                <span
+                                  className={
+                                    item.resolved
+                                      ? 'text-emerald-300 font-semibold'
+                                      : 'text-amber-300 font-semibold'
+                                  }
+                                >
+                                  {item.resolved ? 'Resolved' : 'Open'}
+                                </span>
+                                <span className="text-slate-600">·</span>
+                                <span className="text-slate-400">{item.eventTitle}</span>
+                                <span className="text-slate-600">·</span>
+                                <span className="text-slate-500">
+                                  {item.author} · {item.branch} · {formatRelativeTime(item.createdAt)}
+                                </span>
+                              </div>
+                              <p className="text-xs font-medium text-[#e5e9f0] leading-relaxed">
+                                {item.question}
+                              </p>
+                            </div>
+                          </div>
+
+                          {docTargets.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-500">Linked Docs:</span>
+                              {docTargets.map((doc) => (
+                                <button
+                                  key={doc}
+                                  type="button"
+                                  onClick={() => openDocInIndexedDocs(doc)}
+                                  className="px-2 py-0.5 rounded border border-slate-800 bg-slate-950 font-mono text-blue-300 hover:border-blue-500/60 hover:text-blue-200 transition-colors"
+                                >
+                                  {doc}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {item.resolved ? (
+                            <div className="p-2.5 rounded border border-emerald-500/25 bg-emerald-950/15 space-y-1 text-xs">
+                              <div className="text-[11px] font-semibold text-emerald-300">
+                                Recorded Decision ({item.resolvedBy || 'Owner'} ·{' '}
+                                {item.resolvedAt ? formatRelativeTime(item.resolvedAt) : 'saved'})
+                              </div>
+                              <p className="text-slate-200 whitespace-pre-wrap">{item.answer}</p>
+                            </div>
+                          ) : (
+                            <div className="space-y-2 pt-1">
+                              <textarea
+                                rows={2}
+                                value={draft}
+                                onChange={(e) =>
+                                  setQuestionAnswerDrafts((prev) => ({
+                                    ...prev,
+                                    [item.questionKey]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Type your answer or architectural ruling..."
+                                className="w-full p-2.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-y"
+                              />
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(questionWorkflowFlags[item.questionKey])}
+                                    onChange={(e) =>
+                                      setQuestionWorkflowFlags((prev) => ({
+                                        ...prev,
+                                        [item.questionKey]: e.target.checked,
+                                      }))
+                                    }
+                                    className="rounded border-slate-700 bg-slate-950 text-blue-500"
+                                  />
+                                  <span>Append ruling to linked specification doc / workflow note</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={isResolving || !draft.trim()}
+                                  onClick={() => void handleResolveOpenQuestion(item)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isResolving ? 'Recording...' : 'Resolve & Record Decision'}
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </CollapsibleSectionCard>
 
-              {/* Session Timeline & Full-Text Search */}
+              {/* 2. Session Timeline & Full-Text Search */}
               <CollapsibleSectionCard
                 id="panel-session-feed"
                 title="Session Timeline & Full-Text Search"
@@ -3072,8 +3124,8 @@ export function MemoryExplorer({
                         <strong>Personal Only</strong>), author, entry type, and sort order.
                       </li>
                       <li>
-                        <strong className="text-slate-200">Context Recovery:</strong> Pair this feed with{' '}
-                        <strong>Recover Context</strong> at the top whenever resuming work or switching environments to surface recent decisions and open questions in seconds, or click any row to inspect stored Rule 26 prompt/decision details.
+                        <strong className="text-slate-200">Context Recovery &amp; Linked Docs:</strong> Pair this feed with{' '}
+                        <strong>Recover Context</strong> at the top whenever resuming work, click any Markdown file chip to read that document inline, or click any row to inspect full prompt/decision details.
                       </li>
                     </ul>
                   </div>
@@ -3251,13 +3303,28 @@ export function MemoryExplorer({
                           {ev.summary}
                         </p>
                         {ev.filesChanged && ev.filesChanged.length > 0 && (
-                          <div className="pl-4 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
-                            {ev.filesChanged.slice(0, 6).map((fp) => (
-                              <span key={fp}>{fp}</span>
-                            ))}
-                            {ev.filesChanged.length > 6 && (
-                              <span>+{ev.filesChanged.length - 6} more</span>
-                            )}
+                          <div className="pl-4 flex flex-wrap gap-1.5 text-[11px] font-mono">
+                            {ev.filesChanged.map((fp) => {
+                              const isMd = fp.toLowerCase().endsWith('.md');
+                              return isMd ? (
+                                <button
+                                  key={fp}
+                                  type="button"
+                                  onClick={() => openDocInIndexedDocs(fp)}
+                                  title={`Open ${fp} in Indexed Docs`}
+                                  className="px-1.5 py-0.5 rounded border border-slate-800 bg-slate-950/70 text-blue-300 hover:border-blue-500/60 hover:text-blue-200 transition-colors"
+                                >
+                                  {fp}
+                                </button>
+                              ) : (
+                                <span
+                                  key={fp}
+                                  className="px-1.5 py-0.5 rounded border border-slate-800/70 bg-slate-950/40 text-slate-400"
+                                >
+                                  {fp}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                         {isExpanded && hasDetails && (
@@ -3319,7 +3386,7 @@ export function MemoryExplorer({
                 )}
               </CollapsibleSectionCard>
 
-              {/* Read-Only SQL Analytics Workbench */}
+              {/* 3. Read-Only SQL Analytics Workbench */}
               <CollapsibleSectionCard
                 id="panel-session-sql"
                 title="Read-Only Session SQL Analytics"
@@ -3576,6 +3643,154 @@ export function MemoryExplorer({
                   )}
                 </div>
               </CollapsibleSectionCard>
+
+              {/* 4. Record Session Turn / Decision */}
+              <div ref={captureSectionRef}>
+                <CollapsibleSectionCard
+                  id="panel-session-capture"
+                  title="Record Session Turn or Decision"
+                  icon={<Plus className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
+                  explanation={
+                    <div className="space-y-1.5">
+                      <p>
+                        Save a permanent note, summary, or architectural decision as project work progresses—without editing repository files or creating merge conflicts across teammates.
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
+                        <li>
+                          <strong className="text-slate-200">Shared vs. Personal:</strong> Choose{' '}
+                          <strong>Shared</strong> for team-wide repository decisions and handoff summaries, or{' '}
+                          <strong>Personal</strong> for private branch notes and work-in-progress experiments.
+                        </li>
+                        <li>
+                          <strong className="text-slate-200">Related Files &amp; Rationale:</strong> List affected files and capture why an approach was chosen—plus any unresolved questions—so collaborators and subsequent sessions pick up with full context immediately.
+                        </li>
+                      </ul>
+                    </div>
+                  }
+                  collapsed={isPanelCollapsed('panel-session-capture')}
+                  helpOpen={isHelpOpen('panel-session-capture')}
+                  onToggleCollapse={() => togglePanelCollapsed('panel-session-capture')}
+                  onToggleHelp={() => togglePanelHelp('panel-session-capture')}
+                  rightMeta={
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {newVisibility === 'personal' ? 'Personal workspace' : 'Shared workspace'} · {activeBranch}
+                    </span>
+                  }
+                >
+                  <div className="p-4 space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Entry Type</label>
+                        <select
+                          value={newActionType}
+                          onChange={(e) => setNewActionType(e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="chat-turn">Chat Turn</option>
+                          <option value="decision">Architectural Decision</option>
+                          <option value="discussion">Design Discussion</option>
+                          <option value="work">Work / Implementation</option>
+                          <option value="turn">Session Turn</option>
+                          <option value="note">Note</option>
+                          <option value="compaction">Compaction Snapshot</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Visibility Layer</label>
+                        <select
+                          value={newVisibility}
+                          onChange={(e) => setNewVisibility(e.target.value as SessionVisibility)}
+                          className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="shared">Shared (Team Repository Stream)</option>
+                          <option value="personal">Personal (Private Branch Notes)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Related Files (comma separated)</label>
+                        <input
+                          type="text"
+                          value={newFilesInput}
+                          onChange={(e) => setNewFilesInput(e.target.value)}
+                          placeholder="e.g. docs/adr/005-factory/005-dbos-session-stream.md"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Title</label>
+                      <input
+                        type="text"
+                        value={newTitle}
+                        onChange={(e) => setNewTitle(e.target.value)}
+                        placeholder="Short plain-English summary of decision or session turn..."
+                        className="w-full px-3 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">Details &amp; Rationale</label>
+                      <textarea
+                        rows={3}
+                        value={newSummary}
+                        onChange={(e) => setNewSummary(e.target.value)}
+                        placeholder="Record context, choices made, or implementation outcome for collaborators and future sessions..."
+                        className="w-full p-2.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-y"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Prompt / Request (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={newUserPrompt}
+                          onChange={(e) => setNewUserPrompt(e.target.value)}
+                          placeholder="Owner prompt or question addressed..."
+                          className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Key Decisions (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={newDecisions}
+                          onChange={(e) => setNewDecisions(e.target.value)}
+                          placeholder="Agreed choices or ADR outcome..."
+                          className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Open Questions (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={newOpenQuestions}
+                          onChange={(e) => setNewOpenQuestions(e.target.value)}
+                          placeholder="Remaining owner questions..."
+                          className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-slate-950 text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+                    {recordError && <p className="text-xs text-rose-300">{recordError}</p>}
+                    {recordNotice && <p className="text-xs text-emerald-300">{recordNotice}</p>}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={recordingEvent || !newTitle.trim()}
+                        onClick={() => void handleRecordSessionEvent()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{recordingEvent ? 'Saving...' : 'Save to DBOS Stream'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </CollapsibleSectionCard>
+              </div>
             </div>
           )}
         </div>

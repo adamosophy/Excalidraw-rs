@@ -1,5 +1,5 @@
 ---
-status: "proposed"
+status: "accepted"
 date: 2026-12-10
 updated: 2026-12-12
 decision-makers: owner (adamosophy@gmail.com)
@@ -9,7 +9,7 @@ decision-makers: owner (adamosophy@gmail.com)
 
 ## Context and Problem Statement
 
-`Excalidraw-rs` previously recorded session continuity strictly through author-attributed text blocks appended to a single repository file (`docs/session.md`), which entered LadybugDB and `codebase-memory-mcp` only when edits were committed or synced. Multi-account AI Studio sessions and collaborators working across containers could not share uncommitted turn history, architectural decisions, open questions, or post-compaction recovery context through committed Markdown alone without merge conflicts or lost context during context-window compaction.
+`Excalidraw-rs` previously recorded session continuity strictly through author-attributed text blocks appended to a single repository file (`docs/session.md`), which entered workspace memory only when edits were committed or synced. Multi-account AI Studio sessions and collaborators working across containers could not share uncommitted turn history, architectural decisions, open questions, or post-compaction recovery context through committed Markdown alone without merge conflicts or lost context during context-window compaction.
 
 We audited the sibling **ExoNovel** repository's DBOS implementation (`sync-console/server/sessionDbos.ts`, `sync-console/server/neonDb.ts`, `sync-console/src/components/MemoryToolingPanel.tsx`, `scripts/memory/mem.py`, `AGENTS.md` Rule 26) alongside current **DBOS** SDK capabilities:
 1. `@dbos-inc/dbos-sdk` (TypeScript, v5.7+) requires a running PostgreSQL server (`systemDatabaseUrl`) and has no native SQLite backend; when Postgres is absent or unpooled is unavailable, ExoNovel drops out of DBOS checkpointing (`durableViaDbos: false`) or errors on SQL queries.
@@ -18,52 +18,65 @@ We audited the sibling **ExoNovel** repository's DBOS implementation (`sync-cons
 
 ## Decision Drivers
 
-* Share blow-by-blow session turns, decisions, open questions, and compaction recovery context across collaborators and AI Studio accounts immediately via centralized Neon PostgreSQL (`exofactory` database, strictly isolated from `exonovel`) and Gateway APIs.
-* Fix every architectural gap identified in ExoNovel's DBOS backend (real SQLite + Postgres DBOS checkpointing, repo/visibility scoping, ranked metadata-aware FTS, DB-backed idempotency, cursor pagination, and automatic lifecycle + `opencode-run` capture) while adopting ExoNovel's Rule 26 capture standard and Read-Only SQL UI ergonomics.
-* Fit cleanly inside the `2 GB` `exosystems.net` host memory envelope by hosting the Python `dbos` + `psycopg[binary]` engine inside the existing `exofactory-ladybug.service` (`127.0.0.1:3177`) runtime instead of adding another local database daemon or extra Node runtime on the VPS.
+* Share blow-by-blow session turns, decisions, open questions, post-upgrade Archon boot histories, and compaction recovery context across collaborators and AI Studio accounts immediately via centralized Neon PostgreSQL (`exofactory` database, strictly isolated from `exonovel`) and Gateway APIs.
+* Fix every architectural gap identified in ExoNovel's DBOS backend (real SQLite + Postgres DBOS checkpointing, repo/visibility scoping, ranked metadata-aware FTS, DB-backed idempotency, cursor pagination, interactive Open Questions resolution, and automatic lifecycle + `opencode-run` capture) while adopting ExoNovel's Rule 26 capture standard and Read-Only SQL UI ergonomics.
+* Enforce **Zero Unjustified Caps or Arbitrary Cutoffs** (`engineering.md`): record and render complete changed-file lists, complete open-question queues, complete activity/decision lists, and complete session timeline metadata without artificial `[:4]`, `[:6]`, `[:15]`, `[:60]`, or `[:120]` slices, explicitly documenting only genuine safety bounds (`3000ms` ad-hoc read-only Postgres `statement_timeout` and `200`-row paginated SQL page windows).
+* Fit cleanly inside the `2 GB` `exosystems.net` host memory envelope by hosting the Python `dbos` + `psycopg[binary]` engine inside the existing memory service (`127.0.0.1:3177`) runtime instead of adding another local database daemon or extra Node runtime on the VPS.
 * Freeze `docs/session.md` as historical archive only, removing append-only hand edits while preserving existing recorded history (`AGENTS.md` Rule 4).
 
 ## Considered Options
 
-* **Option A (Chosen): Dual-Engine Python `dbos` Durable Session Stream (`Neon API / DBOS_DATABASE_URL` Isolated `exofactory` PostgreSQL + `SQLite WAL + FTS5` Fallback) + Rule 26 Capture, `opencode-run` Delegation, Repository/Visibility Isolation, and Paginated Dynamic-Filter SQL UI**
-* **Option B:** Require `@dbos-inc/dbos-sdk` (TypeScript) against a single unisolated database or silent un-checkpointed fallbacks
+* **Option A (Chosen):** Dual-Engine Python `dbos` Durable Session Stream (`Neon API / DBOS_DATABASE_URL` Isolated `exofactory` PostgreSQL + `SQLite WAL + FTS5` Fallback) + Rule 26 Capture, Unbounded File/Question Completeness, Interactive Open Questions Triage, Paginated Dynamic-Filter SQL UI, and Operator-First Panel Ordering
+* **Option B:** Require `@dbos-inc/dbos-sdk` (TypeScript) against a single unisolated database or arbitrary display truncation
 * **Option C:** Keep append-only text logs in `docs/session.md`
 
 ## Decision Outcome
 
-Chosen option: "**Option A (Dual-Engine Python `dbos` Durable Session Stream + Isolated Neon `exofactory` PostgreSQL + Rule 26 Capture & Paginated Dynamic-Filter SQL UI)**".
+Chosen option: "**Option A (Dual-Engine Python `dbos` Durable Session Stream + Isolated Neon `exofactory` PostgreSQL + Interactive Open Questions, Unbounded Completeness & Operator-First Ordering)**".
 
-### Concrete Architecture & ExoNovel Parity + Improvements Adopted Here
+### Concrete Architecture & Accepted Features
 
 1. **Isolated Neon PostgreSQL Auto-Resolution (`NEON_API_KEY`) & Zero-Drop DBOS Durability:**
-   * Runs inside `ladybug-venv` (`rehydrate.sh` installs `dbos`, `aiosqlite`, and `psycopg[binary]`) using `@DBOS.workflow()` and `@DBOS.step()`.
+   * Runs inside the Python service environment (`dbos`, `aiosqlite`, `psycopg[binary]`) using `@DBOS.workflow()` and `@DBOS.step()`.
    * Connection precedence matches ExoNovel while maintaining strict multi-project isolation:
      1. Explicit `DBOS_DATABASE_URL` (if provided);
      2. `NEON_API_KEY` automatically resolves an unpooled PostgreSQL URI (`pooled=false`) via Neon REST API v2 for `NEON_PROJECT_ID`, `NEON_BRANCH_NAME` (`production`), `NEON_DATABASE_NAME` (`exofactory`—strictly isolated from ExoNovel's `exonovel` database), and `NEON_ROLE_NAME`;
      3. Durable SQLite WAL (`$CACHE_DIR/dbos/dbos-session.sqlite`) remains the automatic local/offline fallback whenever Postgres is unset or unreachable.
-   * Local Thin Standby fallback in `server.ts` passes `withOpenCodeConfigEnv(loadFactoryEnv())` and `LADYBUG_VENV_PY` (or `python3`) directly into `scripts/factory/session_dbos.py` so CLI execution inherits `NEON_API_KEY` / `DBOS_DATABASE_URL` and MCP config cleanly.
-2. **Multi-Repo & Two-Layer Visibility Partitioning (`005-factory/004-oauth-tenancy.md`):**
-   * Every row stores `repo_id`, `branch`, `visibility` (`'shared' | 'personal'`), `author_email`, `github_login`, `session_id`, `action_type`, `title`, `summary`, `files_changed`, `status`, `metadata`, `workflow_id`, and `created_at`—preventing cross-repo leakage and isolating unshared personal scratch notes from collaborator queries.
+   * Local Thin Standby fallback in `server.ts` passes `withOpenCodeConfigEnv(loadFactoryEnv())` and configured Python interpreter directly into `scripts/factory/session_dbos.py`.
+2. **Multi-Repo, Two-Layer Visibility Partitioning & Per-User Header Preferences Storage:**
+   * Every session event row stores `repo_id`, `branch`, `visibility` (`'shared' | 'personal'`), `author_email`, `github_login`, `session_id`, `action_type`, `title`, `summary`, `files_changed`, `status`, `metadata`, `workflow_id`, and `created_at`.
+   * Both SQLite and PostgreSQL schemas also maintain `user_preferences (user_key, pref_key, pref_value, updated_at)` and `resolved_questions (question_key, parent_event_id, question_text, resolution_decision_id, answer_text, resolved_by_login, resolved_by_email, doc_path, repo_id, branch, visibility, resolved_at)` so DB-backed UI header preferences and Open Question resolutions persist identically across browsers and sessions.
 3. **Rule 26 Blow-by-Blow Chat Capture & Metadata-Aware Ranked FTS:**
-   * Adopts ExoNovel's **Rule 26** (`AGENTS.md` and `.agents/skills/exofactory-memory/SKILL.md`) supporting `chat-turn`, `decision`, `discussion`, `work`, `ci-check`, `doc-edit`, `tool-upgrade`, `schema`, and lifecycle event types with structured `metadata` (`userPrompt`, `decisions`, `assistantSummary`, `openQuestions`).
-   * Indexes all structured metadata fields directly inside SQLite FTS5 (`bm25`) and PostgreSQL `TSVECTOR` (`ts_rank`), eliminating full-table unindexed scans.
+   * Supports `chat-turn`, `decision`, `discussion`, `work`, `ci-check`, `doc-edit`, `tool-upgrade`, `schema`, and lifecycle event types with structured `metadata` (`userPrompt`, `decisions`, `assistantSummary`, `openQuestions`, `startupEvents`, `resolvedQuestions`).
+   * Indexes all structured metadata fields directly inside SQLite FTS5 (`bm25`) and PostgreSQL `TSVECTOR` (`ts_rank`).
 4. **Deterministic OpenCode `L` (`hy4-flash-free`) Delegation with DBOS Checkpointing (`opencode-run`):**
-   * `scripts/factory/session_dbos.py opencode-run --tier L` validates that only live-verified zero-cost models (such as `opencode/hy4-flash-free`) are used, runs OpenCode with explicit `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME` pointing to the 3 configured MCP servers (`ladybug-memory`, `codebase-memory`, `decision-model`), inspects changed workspace files and output, and deterministically records a DBOS `work` / `chat-turn` event even if the delegated model omits calling `session_record` itself.
-5. **ExoNovel-Parity Read-Only SQL Workbench (`server.ts`, `session_dbos.py`, `MemoryExplorer.tsx`):**
-   * Enforces single-statement `SELECT`/`WITH` validation (comment/string stripping, banned DDL/DML keywords, banned Postgres system functions and SQLite `PRAGMA`/`ATTACH`/`load_extension` guards) executed under `READ ONLY` isolation (`PRAGMA query_only = ON` + `mode=ro` URI on SQLite; `BEGIN READ ONLY` + `SET LOCAL statement_timeout = '3000ms'` on Postgres).
-   * Server executes `COUNT(*)` + `LIMIT`/`OFFSET` pagination (`page`, `pageSize = 200`, `totalRows`, `totalPages`).
-   * **SQL Query View UI** inside **Session Stream** matches ExoNovel verbatim: preset buttons load SQL into the editor without auto-executing; the editor expands vertically when unrun or collapsed; clicking blue **Run SQL Query** executes page `1`; inline stats (`1–N of totalRows rows (X shown) · Tms`) share a persistently collapsible result header; and the result body renders **dynamic column-aware filter controls** (up to 4 auto-detected categorical `<select>` dropdowns for columns with `2–25` distinct scalar values `<= 48` chars, plus target-column/all-column search `<select>` + `<input>`, `Clear` button, sticky-header table, and `Previous` / `Page X of Y` / `Next` controls).
-6. **Automatic Lifecycle Capture, Compaction Recovery & Archive Policy:**
-   * `server.ts` records durable session events automatically on repository commits, pushes, CI dispatches, document/status edits, and tool upgrades, forwards `author` and `sort` (`newest | oldest | author | action | status`) cleanly on `/api/session/events` while enforcing strict actor-bound personal-note isolation, and exposes MCP tools (`session_context`, `session_record`, `session_search`, `session_sql`) plus expandable prompt/decision/open-question timeline drawers. `docs/session.md` remains frozen as historical archive only.
+   * `scripts/factory/session_dbos.py opencode-run --tier L` validates that only live-verified zero-cost models (`cost.input === 0 && cost.output === 0 && status !== 'deprecated'`) are used, runs OpenCode with explicit `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME`, inspects **all** changed workspace files (no arbitrary `[:60]` cutoff) and output, and deterministically records a DBOS `work` / `chat-turn` event.
+5. **Read-Only SQL Workbench (`server.ts`, `session_dbos.py`, `MemoryExplorer.tsx`):**
+   * Enforces single-statement `SELECT`/`WITH` validation executed under `READ ONLY` isolation (`PRAGMA query_only = ON` + `mode=ro` URI on SQLite; `BEGIN READ ONLY` + `SET LOCAL statement_timeout = '3000ms'` on Postgres).
+   * **Justified Safety Bounds:** `SET LOCAL statement_timeout = '3000ms'` prevents arbitrary user-submitted SQL analytical queries from locking host memory/CPU on `2 GB` hardware, and `pageSize = 200` provides deterministic bounded-frame pagination (`COUNT(*)` + `LIMIT`/`OFFSET`) with Previous/Next access to every matching row without truncation.
+   * **SQL Query View UI** matches ExoNovel verbatim: presets load SQL into the editor without auto-executing; blue **Run SQL Query** executes page `1`; inline telemetry (`1–N of totalRows rows (X shown) · Tms`) shares a persistently collapsible result header; dynamic column-aware `<select>` filter controls + target-column/all-column search + sticky-header table + pagination.
+6. **Automatic Lifecycle Capture, Post-Upgrade Startup Audit & Archive Policy:**
+   * `server.ts` records durable session events automatically on repository commits, pushes, CI dispatches, document/status edits, queued-upgrade alerts, and owner-approved tool upgrades (attaching complete `metadata.startupEvents` once Archon reaches readiness via `append_event_metadata`), while enforcing actor-bound personal-note isolation. `docs/session.md` remains frozen as historical archive only.
+7. **Interactive Open Questions Triage & Direct Doc/Workflow Input:**
+   * A dedicated collapsible **Open Questions** panel at the top of **Session Stream** lists every unresolved question recorded across sessions alongside its originating turn, author, and related files—with no arbitrary 4-item or 15-item limit.
+   * Submitting an inline owner response (`POST /api/session/open-questions/resolve`) persists a linked `decision` DBOS event referencing the parent `eventId`, inserts a record in `resolved_questions` so the item moves cleanly out of the active unresolved queue, marks the decision as direct documentation/workflow input, and offers a direct button to open the linked spec/ADR in **Indexed Docs**.
+8. **Unbounded Completeness for Changed Files, Decisions, Recent Ops, and Telemetry:**
+   * Remove all unjustified caps (`[:60]`, `[:120]`, `[:40]`, `[:30]`, `[:15]`, `.slice(0, 4)`, `.slice(0, 5)`, `.slice(0, 6)` + `+N more` dead text, `.slice(0, 24)` latency strip, `.slice(0, 12)` commits, `.slice(0, 40)` local pending files) across `session_dbos.py`, `server.ts`, `MemoryExplorer.tsx`, and `App.tsx`.
+   * Render complete `filesChanged` lists cleanly as spaced, wrapping interactive chips—making `.md` files clickable links that open directly in **Indexed Docs**.
+9. **Operator-First Session Stream Panel Ordering:**
+   * Order the collapsible sections inside **Session Stream** top-to-bottom:
+     1. **Open Questions** & **Session Timeline & Full-Text Search** (top),
+     2. **Read-Only Session SQL Analytics** (middle),
+     3. **Record Session Turn or Decision** (bottom).
 
 ### Confirmation
 
 * `NEON_API_KEY` resolves an isolated `exofactory` PostgreSQL database on Neon without reading or writing ExoNovel's `exonovel` database.
-* `scripts/factory/session_dbos.py` passes `py_compile`, executes paginated read-only SQL queries, runs `opencode-run` with automatic DBOS capture, and rejects DML/DDL/PRAGMA injection.
-* **Session Stream** renders ExoNovel-parity Read-Only SQL controls (manual presets, blue **Run SQL Query**, dynamic categorical + column-targeted filters, and 200-row pagination) and `compile_applet` + `lint_applet` pass cleanly.
+* `scripts/factory/session_dbos.py` passes `py_compile`, persists `user_preferences` and `resolved_questions` cleanly in both SQLite and PostgreSQL, attaches full `startupEvents` metadata onto `tool-upgrade` events, executes paginated read-only SQL queries, and enforces zero arbitrary file/question slices.
+* **Session Stream** places **Open Questions** and **Session Timeline & Full-Text Search** at the top, **Read-Only Session SQL Analytics** in the middle, and **Record Session Turn or Decision** at the bottom; changed files render completely with clickable Markdown links.
 
 ## More Information
 
 * Parent ADR: `005-factory.md`
-* Companion ADRs: `005-factory/001-archon-opencode.md`, `005-factory/002-coding-memory.md`, `005-factory/004-oauth-tenancy.md`
+* Companion ADRs: `005-factory/001-archon-opencode.md`, `005-factory/002-coding-memory.md`, `005-factory/004-oauth-tenancy.md`, `005-factory/006-ui-standards.md`, `005-factory/007-row-interaction.md`
 * Related files: `scripts/factory/session_dbos.py`, `scripts/factory/ladybug_memory_mcp.py`, `scripts/factory/rehydrate.sh`, `scripts/factory/setup-exosystems-host.sh`, `server.ts`, `src/types.ts`, `src/components/MemoryExplorer.tsx`, `.agents/skills/exofactory-memory/SKILL.md`, `AGENTS.md`, `.env.example`, `.env.exosystems.example`, `docs/session.md`

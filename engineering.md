@@ -29,5 +29,10 @@
 ## Session Continuity
 - **DBOS Durable Session Stream:** Record turn history, architectural decisions, open questions, and delegated `opencode-run` executions centrally via `scripts/factory/session_dbos.py` / `ladybug-memory` MCP (`session_record`, `session_context`, `session_sql`). Keep `docs/session.md` frozen as a historical archive (`AGENTS.md` Rule 4 & Rule 26).
 
+## Unbounded Completeness & Justified Safety Limits
+- **Zero Unjustified Caps or Arbitrary Cutoffs:** Never inject arbitrary array `.slice(...)` cutoffs, display item limits (`[:4]`, `[:6]`, `[:15]`, `[:60]`, `[:120]`), or impatient retry/timeout limits (`1s` local probes, arbitrary `20`-attempt startup wait caps) into UI lists, DBOS event capture, or service orchestration. Render complete lists cleanly (using scrolling, pagination, or interactive controls) and allow services to report true process state until they actually exit or respond.
+- **Explicit Rationale Required for Real Bounds:** Genuine resource, memory, security, or external network safety bounds (such as `SET LOCAL statement_timeout = '3000ms'` for read-only ad-hoc Postgres SQL, `pageSize = 200` server SQL pagination, host systemd `MemoryHigh`/`MemoryMax` cgroup caps on `2 GB` VPS hardware, external HTTP socket timeouts, and rolling retention of old release bundles) must be explicitly documented with clear hardware/safety rationale in the governing ADR and inline code comments.
+
 See [factory workflow policy](factory/WORKFLOW_POLICY.md) and [upstream synchronization contract](UPSTREAM.md) for full rules.
+
 

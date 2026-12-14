@@ -5,9 +5,11 @@ export interface CollapsibleSectionCardProps {
   id: string;
   title: string;
   titleClassName?: string;
+  titleSuffix?: ReactNode;
   icon?: ReactNode;
   leftControls?: ReactNode;
   rightMeta?: ReactNode;
+  flowRightMeta?: boolean;
   explanation: ReactNode;
   collapsed: boolean;
   helpOpen: boolean;
@@ -15,6 +17,7 @@ export interface CollapsibleSectionCardProps {
   onToggleHelp: () => void;
   className?: string;
   expandedClassName?: string;
+  fillHeight?: boolean;
   children: ReactNode;
 }
 
@@ -22,9 +25,11 @@ export function CollapsibleSectionCard({
   id,
   title,
   titleClassName = '',
+  titleSuffix,
   icon,
   leftControls,
   rightMeta,
+  flowRightMeta = false,
   explanation,
   collapsed,
   helpOpen,
@@ -32,22 +37,29 @@ export function CollapsibleSectionCard({
   onToggleHelp,
   className = '',
   expandedClassName = '',
+  fillHeight = false,
   children,
 }: CollapsibleSectionCardProps) {
   const showDivider = helpOpen || !collapsed;
+  const containerSizingClass = collapsed
+    ? fillHeight
+      ? 'lg:self-start'
+      : ''
+    : fillHeight
+      ? `flex flex-col lg:h-full ${expandedClassName}`
+      : expandedClassName;
+  const bodySizingClass = fillHeight ? 'min-w-0 flex-1 min-h-0 flex flex-col' : 'min-w-0';
 
   return (
     <section
-      className={`rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden ${
-        collapsed ? 'lg:self-start' : `flex flex-col lg:h-full ${expandedClassName}`
-      } ${className}`}
+      className={`rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden ${containerSizingClass} ${className}`}
     >
       <div
-        className={`relative px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-900/35 hover:bg-slate-900/65 transition-colors shrink-0 ${
+        className={`relative px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-slate-900/35 hover:bg-slate-900/65 transition-colors shrink-0 ${
           showDivider ? 'border-b border-slate-800' : ''
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0 max-w-full mr-auto">
           {leftControls && (
             <div className="relative z-10 flex items-center gap-1.5 shrink-0">{leftControls}</div>
           )}
@@ -70,6 +82,11 @@ export function CollapsibleSectionCard({
               {title}
             </button>
           </h3>
+          {titleSuffix && (
+            <span className="inline-flex items-center gap-1.5 min-w-0 shrink-0 pointer-events-none">
+              {titleSuffix}
+            </span>
+          )}
           <button
             type="button"
             onClick={onToggleHelp}
@@ -88,7 +105,12 @@ export function CollapsibleSectionCard({
             />
           </button>
         </div>
-        {rightMeta && <div className="relative z-10 shrink-0">{rightMeta}</div>}
+        {rightMeta &&
+          (flowRightMeta ? (
+            rightMeta
+          ) : (
+            <div className="relative z-10 min-w-0 max-w-full">{rightMeta}</div>
+          ))}
       </div>
 
       {helpOpen && (
@@ -105,7 +127,7 @@ export function CollapsibleSectionCard({
       )}
 
       {!collapsed && (
-        <div id={`${id}-body`} className="min-w-0 flex-1 min-h-0 flex flex-col">
+        <div id={`${id}-body`} className={bodySizingClass}>
           {children}
         </div>
       )}

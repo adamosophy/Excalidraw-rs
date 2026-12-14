@@ -5,10 +5,12 @@ exec 9>"${FACTORY_REHYDRATE_LOCK:-/tmp/factory-rehydrate.lock}"
 flock 9
 
 UPGRADE_FORCE=0
+CHECK_ONLY=0
 LOW_RAM="${FACTORY_LOW_RAM:-0}"
 for arg in "$@"; do
   case "$arg" in
     --upgrade) UPGRADE_FORCE=1 ;;
+    --check-only) CHECK_ONLY=1 ;;
     --low-ram) LOW_RAM=1 ;;
   esac
 done
@@ -149,25 +151,32 @@ fi
 
 CHECK_UPDATES=0
 NOW_EPOCH=$(date +%s)
-if [ "$UPGRADE_FORCE" = "1" ] || [ ! -f "$UPGRADE_STAMP_FILE" ]; then
+if [ "$UPGRADE_FORCE" = "1" ]; then
+  # Only explicit owner-approved --upgrade overwrites existing installed tool versions.
   CHECK_UPDATES=1
+fi
+DISCOVER_UPDATES=0
+if [ "$CHECK_ONLY" = "1" ] || [ ! -f "$UPGRADE_STAMP_FILE" ]; then
+  DISCOVER_UPDATES=1
 else
   LAST_CHECK=$(cat "$UPGRADE_STAMP_FILE" 2>/dev/null || echo 0)
   if [ $((NOW_EPOCH - ${LAST_CHECK:-0})) -ge "$UPGRADE_TTL_SEC" ]; then
-    CHECK_UPDATES=1
+    DISCOVER_UPDATES=1
   fi
 fi
 
-# Resolve latest unpinned upstream releases concurrently (~0.5s)
+# Resolve latest upstream releases concurrently (~0.5s) across GitHub, PyPI, and HuggingFace
 UPSTREAM_META_JSON=$(python3 - <<'PY'
 from concurrent.futures import ThreadPoolExecutor
 import json, os, urllib.request
 
 token = os.environ.get("GITHUB_PAT") or os.environ.get("GH_TOKEN") or ""
 def fetch_json(url):
-    headers = {"User-Agent": "Excalidraw-rs-Factory/2.0", "Accept": "application/vnd.github+json"}
-    if token and "api.github.com" in url:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = {"User-Agent": "Excalidraw-rs-Factory/2.0", "Accept": "application/json"}
+    if "api.github.com" in url:
+        headers["Accept"] = "application/vnd.github+json"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode())
@@ -194,6 +203,21 @@ def fetch_gh(item):
     except Exception:
         return key, None
 
+def fetch_pypi(item):
+    key, pkg = item
+    try:
+        data = fetch_json(f"https://pypi.org/pypi/{pkg}/json")
+        ver = str((data.get("info") or {}).get("version") or "").strip()
+        if not ver:
+            return key, None
+        return key, {
+            "version": ver,
+            "tag": f"v{ver}" if not ver.startswith("v") else ver,
+            "releaseUrl": f"https://pypi.org/project/{pkg}/#history",
+        }
+    except Exception:
+        return key, None
+
 def fetch_hf():
     try:
         hf = fetch_json("https://huggingface.co/api/models/SupersonicLabs/Julia-1-ONNX")
@@ -209,11 +233,15 @@ repos = [
     ("jq", "jqlang/jq"),
     ("uv", "astral-sh/uv"),
 ]
+pypi_pkgs = [
+    ("ladybug", "ladybug"),
+    ("mcp-sdk", "mcp"),
+    ("onnxruntime", "onnxruntime"),
+]
 meta = {}
-with ThreadPoolExecutor(max_workers=7) as ex:
-    futs = [ex.submit(fetch_gh, r) for r in repos]
-    hf_fut = ex.submit(fetch_hf)
-    for f in futs + [hf_fut]:
+with ThreadPoolExecutor(max_workers=10) as ex:
+    futs = [ex.submit(fetch_gh, r) for r in repos] + [ex.submit(fetch_pypi, p) for p in pypi_pkgs] + [ex.submit(fetch_hf)]
+    for f in futs:
         k, v = f.result()
         if v is not None:
             meta[k] = v
@@ -230,6 +258,219 @@ for k in sys.argv[2:]:
     cur = cur.get(k, {}) if isinstance(cur, dict) else ""
 print(cur if isinstance(cur, str) else "")' "$UPSTREAM_META_JSON" "$@"
 }
+
+QUEUED_UPGRADES_FILE="$CACHE_DIR/queued-upgrades.json"
+if [ "$DISCOVER_UPDATES" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
+  UPSTREAM_META_JSON="$UPSTREAM_META_JSON" CACHE_DIR="$CACHE_DIR" QUEUED_UPGRADES_FILE="$QUEUED_UPGRADES_FILE" python3 - <<'PY'
+import datetime, json, os, pathlib, re, shutil, subprocess
+
+cache_dir = pathlib.Path(os.environ["CACHE_DIR"])
+queued_path = pathlib.Path(os.environ["QUEUED_UPGRADES_FILE"])
+upstream = json.loads(os.environ.get("UPSTREAM_META_JSON") or "{}")
+now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+def cmd_ver(argv):
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False)
+        return (res.stdout or res.stderr or "").strip()
+    except Exception:
+        return ""
+
+def venv_pkg_ver(py_path, pkg):
+    if not py_path.is_file():
+        return ""
+    return cmd_ver([
+        str(py_path),
+        "-c",
+        f"import importlib.metadata as m; print(m.version({pkg!r}))",
+    ])
+
+def norm_ver(raw):
+    m = re.search(r"(\d+\.\d+(?:\.\d+)*)", raw or "")
+    return m.group(1) if m else (raw or "").strip().lstrip("v")
+
+queued = []
+
+# 1. Archon check
+archon_up = upstream.get("archon") or {}
+archon_cur_file = cache_dir / "archon/current.json"
+if archon_up.get("tag") and archon_cur_file.is_file():
+    try:
+        cur = json.loads(archon_cur_file.read_text(encoding="utf-8"))
+        cur_tag = str(cur.get("tag") or "")
+        cur_rev = str(cur.get("revision") or "")
+        if cur_rev and archon_up.get("revision") and cur_rev != archon_up["revision"]:
+            queued.append({
+                "toolId": "archon",
+                "toolName": "Archon",
+                "currentVersion": f"{cur_tag} ({cur_rev[:7]})" if cur_tag else cur_rev[:7],
+                "availableVersion": f"{archon_up['tag']} ({archon_up['revision'][:7]})",
+                "upstream": "github:coleam00/Archon",
+                "releaseUrl": f"https://github.com/coleam00/Archon/releases/tag/{archon_up['tag']}",
+                "detectedAt": now,
+            })
+    except Exception:
+        pass
+
+# 2. OpenCode check
+oc_up = upstream.get("opencode") or {}
+oc_bin = cache_dir / "bin/opencode"
+if oc_up.get("tag") and oc_bin.is_file():
+    oc_cur = cmd_ver([str(oc_bin), "--version"])
+    if norm_ver(oc_cur) != norm_ver(oc_up["tag"]):
+        queued.append({
+            "toolId": "opencode",
+            "toolName": "OpenCode CLI",
+            "currentVersion": oc_cur or "installed",
+            "availableVersion": oc_up["tag"],
+            "upstream": "github:anomalyco/opencode",
+            "releaseUrl": f"https://github.com/anomalyco/opencode/releases/tag/{oc_up['tag']}",
+            "detectedAt": now,
+        })
+
+# 3. Codebase memory check
+cbm_up = upstream.get("codebase-memory-mcp") or {}
+cbm_bin = pathlib.Path("/usr/local/bin/codebase-memory-mcp")
+if cbm_up.get("tag") and cbm_bin.is_file():
+    cbm_cur = cmd_ver([str(cbm_bin), "--version"])
+    if norm_ver(cbm_cur) != norm_ver(cbm_up["tag"]):
+        queued.append({
+            "toolId": "codebase-memory-mcp",
+            "toolName": "Code Structure Indexer",
+            "currentVersion": cbm_cur or "installed",
+            "availableVersion": cbm_up["tag"],
+            "upstream": "github:DeusData/codebase-memory-mcp",
+            "releaseUrl": f"https://github.com/DeusData/codebase-memory-mcp/releases/tag/{cbm_up['tag']}",
+            "detectedAt": now,
+        })
+
+# 4. LadybugDB (Python SDK) check
+lb_up = upstream.get("ladybug") or {}
+lb_py = cache_dir / "ladybug-venv/bin/python"
+if lb_up.get("version") and lb_py.is_file():
+    lb_cur = venv_pkg_ver(lb_py, "ladybug")
+    if lb_cur and norm_ver(lb_cur) != norm_ver(lb_up["version"]):
+        queued.append({
+            "toolId": "ladybug",
+            "toolName": "LadybugDB (Python SDK)",
+            "currentVersion": f"v{lb_cur}" if not lb_cur.startswith("v") else lb_cur,
+            "availableVersion": lb_up["tag"],
+            "upstream": "pypi:ladybug",
+            "releaseUrl": lb_up.get("releaseUrl") or "https://pypi.org/project/ladybug/#history",
+            "detectedAt": now,
+        })
+
+# 5. Python MCP SDK check
+mcp_up = upstream.get("mcp-sdk") or {}
+dec_py = cache_dir / "decision-venv/bin/python"
+if mcp_up.get("version") and (dec_py.is_file() or lb_py.is_file()):
+    mcp_cur = venv_pkg_ver(dec_py, "mcp") or venv_pkg_ver(lb_py, "mcp")
+    if mcp_cur and norm_ver(mcp_cur) != norm_ver(mcp_up["version"]):
+        queued.append({
+            "toolId": "mcp-sdk",
+            "toolName": "Python MCP SDK",
+            "currentVersion": f"v{mcp_cur}" if not mcp_cur.startswith("v") else mcp_cur,
+            "availableVersion": mcp_up["tag"],
+            "upstream": "pypi:mcp",
+            "releaseUrl": mcp_up.get("releaseUrl") or "https://pypi.org/project/mcp/#history",
+            "detectedAt": now,
+        })
+
+# 6. Julia-1-ONNX check
+j_up = upstream.get("julia-1-onnx") or {}
+j_sha_file = cache_dir / "decision-model/julia-1-onnx/.upstream-sha"
+if j_up.get("sha") and j_sha_file.is_file():
+    j_cur = j_sha_file.read_text(encoding="utf-8").strip()
+    if j_cur and j_cur != j_up["sha"]:
+        queued.append({
+            "toolId": "julia-1-onnx",
+            "toolName": "Decision Evaluator Model",
+            "currentVersion": f"sha:{j_cur[:12]}",
+            "availableVersion": f"sha:{j_up['sha'][:12]}",
+            "upstream": "huggingface:SupersonicLabs/Julia-1-ONNX",
+            "releaseUrl": "https://huggingface.co/SupersonicLabs/Julia-1-ONNX/commits/main",
+            "detectedAt": now,
+        })
+
+# 7. ONNX Runtime check
+ort_up = upstream.get("onnxruntime") or {}
+if ort_up.get("version") and dec_py.is_file():
+    ort_cur = venv_pkg_ver(dec_py, "onnxruntime")
+    if ort_cur and norm_ver(ort_cur) != norm_ver(ort_up["version"]):
+        queued.append({
+            "toolId": "onnxruntime",
+            "toolName": "ONNX Runtime",
+            "currentVersion": f"v{ort_cur}" if not ort_cur.startswith("v") else ort_cur,
+            "availableVersion": ort_up["tag"],
+            "upstream": "pypi:onnxruntime",
+            "releaseUrl": ort_up.get("releaseUrl") or "https://pypi.org/project/onnxruntime/#history",
+            "detectedAt": now,
+        })
+
+# 8. GitHub CLI (gh) check
+gh_up = upstream.get("gh") or {}
+gh_bin = pathlib.Path(shutil.which("gh") or "/usr/local/bin/gh")
+if gh_up.get("tag") and gh_bin.is_file():
+    gh_cur = (cmd_ver([str(gh_bin), "--version"]).splitlines() or [""])[0]
+    if norm_ver(gh_cur) != norm_ver(gh_up["tag"]):
+        queued.append({
+            "toolId": "gh",
+            "toolName": "GitHub CLI (gh)",
+            "currentVersion": f"v{norm_ver(gh_cur)}" if norm_ver(gh_cur) else (gh_cur or "installed"),
+            "availableVersion": gh_up["tag"],
+            "upstream": "github:cli/cli",
+            "releaseUrl": f"https://github.com/cli/cli/releases/tag/{gh_up['tag']}",
+            "detectedAt": now,
+        })
+
+# 9. jq JSON Processor check
+jq_up = upstream.get("jq") or {}
+jq_bin = pathlib.Path(shutil.which("jq") or "/usr/local/bin/jq")
+if jq_up.get("tag") and jq_bin.is_file():
+    jq_cur = cmd_ver([str(jq_bin), "--version"])
+    if norm_ver(jq_cur) != norm_ver(jq_up["tag"]):
+        queued.append({
+            "toolId": "jq",
+            "toolName": "jq JSON Processor",
+            "currentVersion": f"v{norm_ver(jq_cur)}" if norm_ver(jq_cur) else (jq_cur or "installed"),
+            "availableVersion": jq_up["tag"],
+            "upstream": "github:jqlang/jq",
+            "releaseUrl": f"https://github.com/jqlang/jq/releases/tag/{jq_up['tag']}",
+            "detectedAt": now,
+        })
+
+# 10. uv Package Manager check
+uv_up = upstream.get("uv") or {}
+uv_bin = cache_dir / "bin/uv"
+if not uv_bin.is_file():
+    uv_bin = pathlib.Path(shutil.which("uv") or "/usr/local/bin/uv")
+if uv_up.get("tag") and uv_bin.is_file():
+    uv_cur = cmd_ver([str(uv_bin), "--version"])
+    if norm_ver(uv_cur) != norm_ver(uv_up["tag"]):
+        avail_tag = uv_up["tag"] if str(uv_up["tag"]).startswith("v") else f"v{uv_up['tag']}"
+        queued.append({
+            "toolId": "uv",
+            "toolName": "uv Package Manager",
+            "currentVersion": f"v{norm_ver(uv_cur)}" if norm_ver(uv_cur) else (uv_cur or "installed"),
+            "availableVersion": avail_tag,
+            "upstream": "github:astral-sh/uv",
+            "releaseUrl": f"https://github.com/astral-sh/uv/releases/tag/{uv_up['tag'].lstrip('v')}",
+            "detectedAt": now,
+        })
+
+queued_path.parent.mkdir(parents=True, exist_ok=True)
+queued_path.write_text(json.dumps({"checkedAt": now, "queued": queued}, indent=2) + "\n", encoding="utf-8")
+PY
+fi
+
+if [ "$CHECK_ONLY" = "1" ] && [ "$UPGRADE_FORCE" = "0" ]; then
+  if [ -x "$RUNTIME_DIR/bin/record_tool_inventory.py" ]; then
+    APPLET_ROOT="$APPLET_ROOT" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" FACTORY_CACHE_DIR="$CACHE_DIR" \
+      python3 "$RUNTIME_DIR/bin/record_tool_inventory.py" >/dev/null 2>&1 || true
+  fi
+  printf "%s\n" "$NOW_EPOCH" > "$UPGRADE_STAMP_FILE"
+  exit 0
+fi
 
 # ==============================================================================
 # PHASE 1: Core Lightweight CLIs + Primary Repo + LadybugDB Memory (Parallel)
@@ -380,13 +621,18 @@ ARCHON_LATEST_TAG=$(meta_field archon tag)
 ARCHON_LATEST_REV=$(meta_field archon revision)
 ARCHON_CUR_JSON="$CACHE_DIR/archon/current.json"
 ARCHON_CURRENT_REV=""
+ARCHON_CURRENT_TAG=""
 if [ -f "$ARCHON_CUR_JSON" ]; then
   ARCHON_CURRENT_REV=$(python3 -c "import json; print(json.load(open('$ARCHON_CUR_JSON')).get('revision',''))" 2>/dev/null || true)
+  ARCHON_CURRENT_TAG=$(python3 -c "import json; print(json.load(open('$ARCHON_CUR_JSON')).get('tag',''))" 2>/dev/null || true)
 fi
-TARGET_ARCHON_REV="${ARCHON_LATEST_REV:-$ARCHON_CURRENT_REV}"
-TARGET_ARCHON_TAG="$ARCHON_LATEST_TAG"
-if [ -z "$TARGET_ARCHON_TAG" ] && [ -f "$ARCHON_CUR_JSON" ]; then
-  TARGET_ARCHON_TAG=$(python3 -c "import json; print(json.load(open('$ARCHON_CUR_JSON')).get('tag',''))" 2>/dev/null || true)
+if [ "$UPGRADE_FORCE" = "1" ] || [ -z "$ARCHON_CURRENT_REV" ]; then
+  TARGET_ARCHON_REV="${ARCHON_LATEST_REV:-$ARCHON_CURRENT_REV}"
+  TARGET_ARCHON_TAG="${ARCHON_LATEST_TAG:-$ARCHON_CURRENT_TAG}"
+else
+  # Owner-gated upgrade rule: never switch active Archon revision during routine rehydrate without explicit approval.
+  TARGET_ARCHON_REV="$ARCHON_CURRENT_REV"
+  TARGET_ARCHON_TAG="$ARCHON_CURRENT_TAG"
 fi
 
 # Prepare Excalidraw-rs + LadybugDB venv IN PARALLEL so LadybugDB starts immediately
@@ -444,7 +690,10 @@ PID_REPO=$!
       LB_BEFORE=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'), m.version('psycopg'))" 2>/dev/null || true)
       "$UV_BIN" pip install --python "$CACHE_DIR/ladybug-venv/bin/python" --upgrade ladybug mcp starlette uvicorn dbos aiosqlite 'psycopg[binary]' >/dev/null 2>&1 || true
       LB_AFTER=$("$CACHE_DIR/ladybug-venv/bin/python" -c "import importlib.metadata as m; print(m.version('ladybug'), m.version('mcp'), m.version('dbos'), m.version('psycopg'))" 2>/dev/null || true)
-      [ "$LB_BEFORE" != "$LB_AFTER" ] && mark_upgraded "ladybug mcp-sdk"
+      if [ "$LB_BEFORE" != "$LB_AFTER" ]; then
+        mark_upgraded "ladybug"
+        mark_upgraded "mcp-sdk"
+      fi
     fi
   fi
 ) &
@@ -454,7 +703,7 @@ wait "$PID_REPO" "$PID_LBVENV" || true
 
 # Synchronize LadybugDB + index Excalidraw-rs immediately before Phase 2
 if [ -x "$CACHE_DIR/ladybug-venv/bin/python" ] && [ -f "$RUNTIME_DIR/bin/sync_ladybug_memory.py" ]; then
-  if [ ! -f "$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" ] || [ -f "$WORK_STATUS_DIR/upgraded.ladybug mcp-sdk" ]; then
+  if [ ! -f "$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" ] || [ -f "$WORK_STATUS_DIR/upgraded.ladybug" ] || [ -f "$WORK_STATUS_DIR/upgraded.mcp-sdk" ]; then
     APPLET_ROOT="$APPLET_ROOT" EXCALIDRAW_RS_ROOT="$RUNTIME_DIR/Excalidraw-rs" LADYBUG_DB_PATH="$CACHE_DIR/ladybug-memory/excalidraw-rs.lbug" \
       "$CACHE_DIR/ladybug-venv/bin/python" "$RUNTIME_DIR/bin/sync_ladybug_memory.py" >/dev/null 2>&1 || true
   fi
@@ -516,18 +765,27 @@ PID_OC=$!
 
 # 2b. Archon Orchestrator + Web UI
 (
+  ARCHON_INSTALL_LOG="$CACHE_DIR/archon-install.log"
   if [ -n "$TARGET_ARCHON_REV" ] && [ -n "$TARGET_ARCHON_TAG" ]; then
     ARCHON_DIR="$CACHE_DIR/archon/$TARGET_ARCHON_REV"
     WEB_DIST="$ARCHON_DIR/packages/web/dist"
+    ARCHON_OK=1
     if [ ! -d "$ARCHON_DIR/.git" ]; then
-      git clone --filter=blob:none --depth 1 --branch "$TARGET_ARCHON_TAG" https://github.com/coleam00/Archon.git "$ARCHON_DIR" >/dev/null 2>&1 || \
-        git clone --filter=blob:none https://github.com/coleam00/Archon.git "$ARCHON_DIR" >/dev/null 2>&1 || true
-      git -C "$ARCHON_DIR" checkout "$TARGET_ARCHON_REV" >/dev/null 2>&1 || true
+      if ! (git clone --filter=blob:none --depth 1 --branch "$TARGET_ARCHON_TAG" https://github.com/coleam00/Archon.git "$ARCHON_DIR" >>"$ARCHON_INSTALL_LOG" 2>&1 || \
+            git clone --filter=blob:none https://github.com/coleam00/Archon.git "$ARCHON_DIR" >>"$ARCHON_INSTALL_LOG" 2>&1); then
+        ARCHON_OK=0
+      else
+        git -C "$ARCHON_DIR" checkout "$TARGET_ARCHON_REV" >>"$ARCHON_INSTALL_LOG" 2>&1 || ARCHON_OK=0
+      fi
     fi
-    if [ -d "$ARCHON_DIR" ] && [ ! -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ]; then
-      (cd "$ARCHON_DIR" && (/usr/local/bin/bun install --frozen-lockfile >/dev/null 2>&1 || /usr/local/bin/bun install >/dev/null 2>&1 || true))
+    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR" ] && { [ ! -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/better-auth/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/hono/package.json" ] || [ ! -e "$ARCHON_DIR/node_modules/zod/package.json" ]; }; then
+      printf "[%s] Installing Archon dependencies for %s (%s)...\n" "$(date -u +%FT%TZ)" "$TARGET_ARCHON_TAG" "$TARGET_ARCHON_REV" >>"$ARCHON_INSTALL_LOG"
+      if ! (cd "$ARCHON_DIR" && (/usr/local/bin/bun install --frozen-lockfile >>"$ARCHON_INSTALL_LOG" 2>&1 || /usr/local/bin/bun install >>"$ARCHON_INSTALL_LOG" 2>&1)); then
+        printf "[%s] ERROR: Archon bun install failed; refusing to swap current checkout.\n" "$(date -u +%FT%TZ)" >>"$ARCHON_INSTALL_LOG"
+        ARCHON_OK=0
+      fi
     fi
-    if [ -d "$ARCHON_DIR" ] && [ ! -f "$WEB_DIST/index.html" ]; then
+    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR" ] && [ ! -f "$WEB_DIST/index.html" ]; then
       TMP_WEB=$(mktemp -d)
       if curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_WEB/checksums.txt" "https://github.com/coleam00/Archon/releases/download/${TARGET_ARCHON_TAG}/checksums.txt" && \
          curl -fsSL --retry 3 --retry-delay 1 -o "$TMP_WEB/archon-web.tar.gz" "https://github.com/coleam00/Archon/releases/download/${TARGET_ARCHON_TAG}/archon-web.tar.gz"; then
@@ -545,11 +803,17 @@ PID_OC=$!
             INDEX_DIR=$(dirname "$(find "$TMP_WEB" -name "index.html" | head -n 1 || true)")
             [ -d "$INDEX_DIR" ] && cp -a "$INDEX_DIR"/. "$WEB_DIST/"
           fi
+        else
+          printf "[%s] ERROR: Archon web bundle checksum mismatch.\n" "$(date -u +%FT%TZ)" >>"$ARCHON_INSTALL_LOG"
+          ARCHON_OK=0
         fi
+      else
+        printf "[%s] ERROR: Failed downloading Archon web release archive.\n" "$(date -u +%FT%TZ)" >>"$ARCHON_INSTALL_LOG"
+        ARCHON_OK=0
       fi
       rm -rf "$TMP_WEB"
     fi
-    if [ -d "$ARCHON_DIR/.git" ] && [ -f "$WEB_DIST/index.html" ]; then
+    if [ "$ARCHON_OK" = "1" ] && [ -d "$ARCHON_DIR/.git" ] && [ -f "$WEB_DIST/index.html" ] && [ -e "$ARCHON_DIR/node_modules/pino-pretty/package.json" ] && [ -e "$ARCHON_DIR/node_modules/better-auth/package.json" ] && [ -e "$ARCHON_DIR/node_modules/hono/package.json" ] && [ -e "$ARCHON_DIR/node_modules/zod/package.json" ]; then
       ln -sfn "$ARCHON_DIR" "$CACHE_DIR/archon/current"
       if [ "$ARCHON_CURRENT_REV" != "$TARGET_ARCHON_REV" ]; then
         mark_upgraded "archon"
@@ -602,7 +866,11 @@ PID_UPSTREAM=$!
       DEC_BEFORE=$("$CACHE_DIR/decision-venv/bin/python" -c "import importlib.metadata as m; print(m.version('onnxruntime'), m.version('mcp'), m.version('numpy'))" 2>/dev/null || true)
       "$UV_BIN" pip install --python "$CACHE_DIR/decision-venv/bin/python" --upgrade onnxruntime tokenizers numpy mcp starlette uvicorn >/dev/null 2>&1 || true
       DEC_AFTER=$("$CACHE_DIR/decision-venv/bin/python" -c "import importlib.metadata as m; print(m.version('onnxruntime'), m.version('mcp'), m.version('numpy'))" 2>/dev/null || true)
-      [ "$DEC_BEFORE" != "$DEC_AFTER" ] && mark_upgraded "decision-venv"
+      if [ "$DEC_BEFORE" != "$DEC_AFTER" ]; then
+        mark_upgraded "decision-venv"
+        mark_upgraded "onnxruntime"
+        mark_upgraded "mcp-sdk"
+      fi
     fi
   fi
 
@@ -701,8 +969,36 @@ PID_DECISION=$!
 wait "$PID_OC" "$PID_ARCHON" "$PID_UPSTREAM" "$PID_DECISION" || true
 
 # ==============================================================================
-# PHASE 3: Record Tool Inventory, Finalize Ladybug Sync & Stamp Upgrade State
+# PHASE 3: Reconcile Archon Systemd Unit, Record Tool Inventory & Stamp State
 # ==============================================================================
+
+ARCHON_UNIT="/etc/systemd/system/exofactory-archon.service"
+if [ "${FACTORY_SYSTEMD_MANAGED:-0}" = "1" ] && [ -f "$ARCHON_UNIT" ]; then
+  if grep -qE '^Memory(High|Max)=' "$ARCHON_UNIT" 2>/dev/null || ! grep -q 'UnsetEnvironment=.*GITHUB_APP_SLUG' "$ARCHON_UNIT" 2>/dev/null; then
+    ARCHON_UNIT_PORT="${ARCHON_WEB_PORT:-3090}"
+    cat > "$ARCHON_UNIT" <<UNIT
+[Unit]
+Description=ExoFactory Archon Backend & Web Server (127.0.0.1:$ARCHON_UNIT_PORT)
+After=network-online.target exofactory-ladybug.service
+
+[Service]
+Type=simple
+EnvironmentFile=$ENV_FILE
+UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET GITHUB_APP_WEBHOOK_SECRET GITHUB_APP_SLUG GITHUB_APP_INSTALLATION_ID GITHUB_PAT GH_TOKEN GITHUB_TOKEN
+Environment=PORT=$ARCHON_UNIT_PORT
+Environment=ARCHON_HOME=$RUNTIME_DIR/archon-home
+WorkingDirectory=$RUNTIME_DIR/Excalidraw-rs
+ExecStart=/bin/bash -c 'ARCHON_CUR=\$(readlink -f "$CACHE_DIR/archon/current" 2>/dev/null || true); [ -f "\$ARCHON_CUR/packages/cli/src/cli.ts" ] || ARCHON_CUR=\$(find "$CACHE_DIR/archon" -maxdepth 4 -path "*/packages/cli/src/cli.ts" | head -n 1 | xargs -r dirname | xargs -r dirname | xargs -r dirname); exec /usr/local/bin/bun "\$ARCHON_CUR/packages/cli/src/cli.ts" serve --port $ARCHON_UNIT_PORT'
+Restart=always
+RestartSec=5
+# No OS cgroup memory cap on exofactory-archon.service so crash causes remain directly observable.
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+fi
 
 UPGRADED_COMPONENTS=""
 for flag in "$WORK_STATUS_DIR"/upgraded.*; do
@@ -723,9 +1019,10 @@ if [ -x "$CACHE_DIR/ladybug-venv/bin/python" ] && [ -f "$RUNTIME_DIR/bin/sync_la
   fi
 fi
 
-if [ "$CHECK_UPDATES" = "1" ]; then
+if [ "$DISCOVER_UPDATES" = "1" ] || [ "$CHECK_UPDATES" = "1" ]; then
   printf "%s\n" "$NOW_EPOCH" > "$UPGRADE_STAMP_FILE"
 fi
 if [ -n "$UPGRADED_COMPONENTS" ]; then
   printf "%s\n" "$UPGRADED_COMPONENTS" > "$UPGRADED_FLAG_FILE"
+  rm -f "$QUEUED_UPGRADES_FILE"
 fi

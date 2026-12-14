@@ -1039,6 +1039,83 @@ def build_starlette_app() -> Starlette:
             _end_op(seq, "session_sql", "read-only SQL", t0, "error", str(exc))
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
+    async def session_prefs_get_ep(request):
+        user_key = request.query_params.get("userKey") or request.headers.get("x-exo-user-key") or ""
+        try:
+            return JSONResponse(session_dbos.get_user_preferences(user_key))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_prefs_put_ep(request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            return JSONResponse(
+                session_dbos.set_user_preference(
+                    str(body.get("userKey") or ""),
+                    str(body.get("prefKey") or ""),
+                    body.get("prefValue"),
+                )
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_open_questions_get_ep(request):
+        q = request.query_params
+        h = request.headers
+        try:
+            return JSONResponse(
+                session_dbos.list_open_questions(
+                    repo_id=q.get("repoId") or h.get("x-exo-repo-id"),
+                    branch=q.get("branch") or h.get("x-exo-branch"),
+                    visibility=q.get("visibility") or "all",
+                    github_login=q.get("githubLogin") or h.get("x-exo-github-login"),
+                    author_email=q.get("authorEmail") or h.get("x-exo-author-email"),
+                    include_resolved=str(q.get("includeResolved") or "").lower() in ("1", "true", "yes"),
+                )
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_open_questions_resolve_ep(request):
+        seq, t0 = _begin_op("session_resolve_question", "open-questions")
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            payload = session_dbos.resolve_open_question(
+                parent_event_id=str(body.get("parentEventId") or ""),
+                question=str(body.get("question") or ""),
+                answer=str(body.get("answer") or ""),
+                doc_path=str(body.get("docPath") or ""),
+                repo_id=body.get("repoId"),
+                branch=str(body.get("branch") or "main"),
+                visibility=str(body.get("visibility") or "shared"),
+                github_login=str(body.get("githubLogin") or ""),
+                author_email=str(body.get("authorEmail") or ""),
+                update_workflow=bool(body.get("updateWorkflow", True)),
+            )
+            _end_op(seq, "session_resolve_question", payload.get("questionKey", ""), t0, "ok", "resolved")
+            return JSONResponse(payload)
+        except Exception as exc:
+            _end_op(seq, "session_resolve_question", "open-questions", t0, "error", str(exc))
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    async def session_append_meta_ep(request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            return JSONResponse(
+                session_dbos.append_event_metadata(
+                    str(body.get("eventId") or ""),
+                    body.get("metadata") if isinstance(body.get("metadata"), dict) else {},
+                )
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
     starlette_app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -1051,7 +1128,12 @@ def build_starlette_app() -> Starlette:
             Route("/session/context", endpoint=session_context_ep, methods=["GET"]),
             Route("/session/events", endpoint=session_events_get_ep, methods=["GET"]),
             Route("/session/events", endpoint=session_events_post_ep, methods=["POST"]),
+            Route("/session/events/append-metadata", endpoint=session_append_meta_ep, methods=["POST"]),
             Route("/session/sql", endpoint=session_sql_ep, methods=["POST"]),
+            Route("/session/preferences", endpoint=session_prefs_get_ep, methods=["GET"]),
+            Route("/session/preferences", endpoint=session_prefs_put_ep, methods=["PUT"]),
+            Route("/session/open-questions", endpoint=session_open_questions_get_ep, methods=["GET"]),
+            Route("/session/open-questions/resolve", endpoint=session_open_questions_resolve_ep, methods=["POST"]),
             Route("/sse", endpoint=handle_sse, methods=["GET"]),
             Mount("/messages/", app=sse.handle_post_message),
             Mount("/mcp", app=session_manager.handle_request),
