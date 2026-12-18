@@ -62,6 +62,20 @@ function formatRepoLabel(projectSlug: string): string {
   return projectSlug;
 }
 
+function getModelSpecialty(modelId: string): string | null {
+  const s = modelId.toLowerCase();
+  if (/(lyria|whisper|tts|asr|audio|speech|voice)/.test(s)) return 'audio';
+  if (/(embed|retriever)/.test(s)) return 'embed';
+  if (/rerank/.test(s)) return 'rerank';
+  if (/(guard|shield|safety|moderation)/.test(s)) return 'guard';
+  if (/(ocr|parse|deplot)/.test(s)) return 'doc';
+  if (/(flux|sdxl|clip|diffusion|image)/.test(s)) return 'image';
+  if (/(neva|kosmos|vision|video-detector)/.test(s)) return 'vision';
+  if (/(reward|calibration|decider)/.test(s)) return 'eval';
+  if (/translate/.test(s)) return 'translate';
+  return null;
+}
+
 async function readJsonSafe<T>(resp: Response): Promise<{ okJson: boolean; data: T | null; rawText: string }> {
   const rawText = await resp.text();
   if (!rawText.trim()) {
@@ -2662,7 +2676,7 @@ export default function App() {
                           state.archon.opencodeVersion !== 'Not installed' &&
                           !/(?:^|\s)v?2\./.test(state.archon.opencodeVersion) && (
                             <p className="text-[11px] text-amber-400">
-                              OpenCode v2.x required (found {state.archon.opencodeVersion}).
+                              Agent runtime v2.x required (found {state.archon.opencodeVersion}).
                             </p>
                           )}
 
@@ -2700,7 +2714,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setActiveTab('workflows')}
-                            title="Bundled local System-1 Jev-equivalent decision model (SupersonicLabs/Julia-1-ONNX, Apache-2.0) via decision-model MCP — OpenCode free catalog has no Jev-like model"
+                            title="Bundled local System-1 decision model (Julia-1-ONNX, Apache-2.0) for fast binary, choice, and rubric gating"
                             className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border border-slate-800/80 bg-slate-900/50 text-slate-300 hover:border-slate-700 text-left transition-colors"
                           >
                             <span className="text-[11px] font-semibold text-slate-400 w-4 shrink-0">
@@ -2804,28 +2818,38 @@ export default function App() {
                                 state?.archon.tiers.large.model === modelId ||
                                 state?.archon.tiers.medium.model === modelId ||
                                 state?.archon.tiers.small.model === modelId;
+                              const specialty = getModelSpecialty(modelId);
                               return (
                                 <button
                                   key={modelId}
                                   type="button"
                                   disabled={savingTier}
                                   onClick={() => void handleAssignModel(selectedTier, modelId)}
-                                  className={`w-full text-left px-2 py-1 rounded text-[11px] font-mono truncate transition-colors ${
+                                  className={`w-full flex items-center justify-between gap-2 text-left px-2 py-1 rounded text-[11px] font-mono transition-colors ${
                                     isAssigned
                                       ? 'bg-slate-800 text-blue-300'
                                       : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
                                   }`}
-                                  title={`Assign ${modelId} to ${selectedTier} tier`}
+                                  title={
+                                    specialty
+                                      ? `Specialized (${specialty}) model — assign ${modelId} to ${selectedTier} tier`
+                                      : `Assign ${modelId} to ${selectedTier} tier`
+                                  }
                                 >
-                                  {modelId}
+                                  <span className="truncate">{modelId}</span>
+                                  {specialty && (
+                                    <span className="shrink-0 font-sans text-[10px] text-amber-300/80">
+                                      {specialty}
+                                    </span>
+                                  )}
                                 </button>
                               );
                             })
                           ) : (
                             <p className="text-[11px] text-slate-500 py-1.5">
                               {state?.bootstrap.status === 'running'
-                                ? 'Preparing OpenCode v2.x+ automatically...'
-                                : 'Waiting for OpenCode models catalog...'}
+                                ? 'Preparing background runtime automatically...'
+                                : 'Waiting for live model catalog...'}
                             </p>
                           )}
                         </div>
@@ -3184,24 +3208,19 @@ export default function App() {
                       setPushesSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
                     }
                     actions={
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="hidden md:inline text-xs font-mono text-slate-500">
-                          {state.github.owner}/{state.github.repo}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={pushing}
-                          onClick={() => void handlePushChanges()}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
-                            (state.github.aheadCount ?? 0) > 0
-                              ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
-                              : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
-                          }`}
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{pushing ? 'Pushing...' : 'Push'}</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        disabled={pushing}
+                        onClick={() => void handlePushChanges()}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                          (state.github.aheadCount ?? 0) > 0
+                            ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                            : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                        }`}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{pushing ? 'Pushing...' : 'Push'}</span>
+                      </button>
                     }
                   >
                     <div className="divide-y divide-slate-800/80">
@@ -3283,27 +3302,22 @@ export default function App() {
                       setCommitsSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))
                     }
                     actions={
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="hidden md:inline text-xs font-mono text-slate-500">
-                          {state.github.owner}/{state.github.repo}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleToggleCommitPane}
-                          aria-expanded={commitPaneOpen}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                            commitPaneOpen
-                              ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
-                              : (state.github.uncommittedCount ?? 0) > 0 ||
-                                  Boolean(state.github.pendingCommitMessage)
-                                ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
-                                : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
-                          }`}
-                        >
-                          <GitCommit className="w-3.5 h-3.5" />
-                          <span>Commit</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={handleToggleCommitPane}
+                        aria-expanded={commitPaneOpen}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                          commitPaneOpen
+                            ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
+                            : (state.github.uncommittedCount ?? 0) > 0 ||
+                                Boolean(state.github.pendingCommitMessage)
+                              ? 'bg-blue-600 hover:bg-blue-500 text-slate-100'
+                              : 'border border-slate-700 text-slate-200 hover:bg-slate-800'
+                        }`}
+                      >
+                        <GitCommit className="w-3.5 h-3.5" />
+                        <span>Commit</span>
+                      </button>
                     }
                   >
                     {commitPaneOpen && (
