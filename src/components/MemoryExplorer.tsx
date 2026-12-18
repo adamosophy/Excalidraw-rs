@@ -71,6 +71,7 @@ interface MemoryExplorerProps {
 
 const DOC_STATUS_OPTIONS = [
   'accepted',
+  'amended',
   'proposed',
   'active',
   'draft',
@@ -85,6 +86,9 @@ function getDocStatusSelectClasses(status: string): string {
   const s = (status || '').toLowerCase();
   if (s === 'accepted' || s === 'active') {
     return 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300';
+  }
+  if (s === 'amended') {
+    return 'border-indigo-500/40 bg-indigo-950/35 text-indigo-300';
   }
   if (s === 'proposed' || s === 'draft' || s === 'review') {
     return 'border-amber-500/40 bg-amber-950/35 text-amber-300';

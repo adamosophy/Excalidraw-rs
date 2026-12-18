@@ -1,7 +1,8 @@
 ---
-status: "accepted"
+status: "amended"
 date: 2026-11-29
-decision-makers: owner (adamosophy@gmail.com)
+updated: 2026-12-18
+decision-makers: owner (adamosophy@gmail.com, eurasiansonline@gmail.com)
 ---
 
 # Adopt MADR 4.0.0 for Architectural Decisions
@@ -15,6 +16,7 @@ decision-makers: owner (adamosophy@gmail.com)
 * Keep `AGENTS.md` strictly behavioral and lean.
 * Maintain durable, version-controlled records for product and architecture choices.
 * Support parent decisions with granular sub-decisions (`docs/adr/NNN-short/NNN-sub.md`).
+* Distinguish completed ADRs that incorporate post-approval implementation annotations (`amended`, rendered in indigo) from plain `accepted`, `proposed`, or `review` states.
 
 ## Considered Options
 
@@ -30,6 +32,10 @@ Chosen option: "MADR 4.0.0 (`docs/adr/NNN-short.md`)", because it standardizes m
 
 * Good, because autonomous agents and human reviewers share one structured index (`docs/adr/README.md`) before generating backlog stories.
 * Neutral, because every significant architectural shift requires adding or superseding a numbered ADR alongside `MISSION.md` and `PRD.md`.
+
+### Implementation Notes (2026-12-18)
+
+* Added `amended` (indigo badge in Indexed Docs and allowed backend doc-status value) for completed decisions carrying documented implementation-time annotations, constraints, or emergent refinements under `Implementation Notes`.
 
 ### Confirmation
 

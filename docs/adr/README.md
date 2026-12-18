@@ -6,7 +6,7 @@ This directory maintains the architectural and product decisions for **Excalidra
 
 | ID | Title | Status | Date |
 | --- | --- | --- | --- |
-| [001](001-madr.md) | Adopt MADR 4.0.0 for Architectural Decisions | Accepted | 2026-11-29 |
+| [001](001-madr.md) | Adopt MADR 4.0.0 for Architectural Decisions | Amended | 2026-11-29 (updated 2026-12-18) |
 | [002](002-rust-leptos.md) | Pure-Rust Core, Leptos CSR WebAssembly UI, and CI Verification Boundary | Accepted | 2026-11-29 |
 | [003](003-p2p-collab.md) | Serverless Peer-to-Peer Collaboration and Social Workspace | Accepted | 2026-11-29 |
 | [003/001](003-p2p-collab/001-loro-crdt.md) | Use Loro CRDT for Scene Convergence and Ephemeral Awareness | Accepted | 2026-11-29 |

@@ -40,18 +40,19 @@ ExoFactory, ExoNovel, and ExoFlow share managed PostgreSQL clusters and multi-pr
    * Remove hardcoded primary project/branch assumptions from `scripts/factory/session_dbos.py`, resolving the active healthy PostgreSQL 18 writer dynamically (`exofactory` database on `neon-eu-02` or the lowest-compute healthy peer).
    * Migrate all existing local SQLite `session_events` and `resolved_questions` idempotently into the PostgreSQL `exofactory` database with sequence reconciliation so total history remains intact.
 4. **Alibaba PostgreSQL 18 Backup Peer & Shared Pool Coordinator (`8.209.97.235`):**
-   * Verified host baseline (`iZgw847pz5hr77jauex8r8Z`, SSH via `ALIBABA_PEM` with line-wrap normalization): **Alibaba Cloud Linux 4.0.8 (OpenAnolis Edition)**, 2 vCPUs, 1.6 GiB RAM (0 B configured swap), 40 GB root volume (34 GB available), `glibc 2.38`, `OpenSSL 3.0.12`, native `docker` (`24.0.9`), and native `nodejs` (`24.22.3`).
-   * Because the OS package repositories only ship PostgreSQL `15.20` (and `libicu 72.1`, whereas external RHEL-9 RPMs target `libicu 67`), deploy **PostgreSQL 18** (`pg-alibaba-01`, pinned to track the active Neon `18.x` cluster version) using an isolated official `postgres:18` container with persistent local volume storage plus compressed swap/`zram` headroom so logical replication, `pg_dump`, and `pg_restore` stay version-locked with zero OS library conflicts.
+   * Verified host baseline (`iZgw847pz5hr77jauex8r8Z`, SSH via `ALIBABA_PEM` with line-wrap normalization): **Alibaba Cloud Linux 4.0.8 (OpenAnolis Edition)**, 2 vCPUs, 2 GB nominal VM RAM (1,711 MiB kernel-visible `MemTotal`, 0 B configured swap), 40 GB root volume (34 GB available), `glibc 2.38`, `OpenSSL 3.0.12`, `libicu 72.1`, and native `nodejs` (`24.22.3`).
+   * Because the OS repository only ships PostgreSQL `15.20`, EOL PGDG Fedora 39–41 RPMs return `404`, and PGDG EL-9/EL-10 RPMs diverge on `libicu`/`glibc` ABI versions, install **native PostgreSQL 18.7** (matching Neon `neon-eu-02` `18.7` directly from official `ftp.postgresql.org/pub/source/v18.7/` compiled against OS `openssl-devel`, `libicu-devel`, `lz4-devel`, `libzstd-devel`, `readline-devel`, and `systemd-devel`) managed as a native `postgresql-18.service` with zero Docker daemon memory overhead.
+   * Lighten baseline OS memory without custom OS code by enabling `zram-generator` (`zstd` compressed RAM swap), bounding `systemd-journald` memory/disk retention, disabling redundant or unused daemons (`rsyslog` duplicate logging, `gssproxy`, `auditd`, `systemd-homed`), and managing `aegis` (`AliYunDun`) per owner security policy.
    * Provision `exofactory`, `exonovel`, and `exoflow` backup databases on `pg-alibaba-01` participating in loop-free bidirectional pulsed logical sync (`WITH (origin = 'none')` + `dblink`/`NOTIFY`).
    * Host the centralized shared **Pool Coordinator** (`nodejs` 24 service) on `8.209.97.235` to track Neon compute consumption via metadata-only API checks (without waking idle serverless databases), direct writes/reads to the least-consumed healthy database node, quarantine exhausted peers until `quota_reset_at`, and coordinate mid-stream credential rotation across inference and database pools.
 5. **Implementation-Time Annotations Rule:**
-   * Any non-trivial constraints, configuration adjustments, or emergent requirements discovered during execution are appended under an explicit `Implementation Notes` section in this ADR with status reclassified away from plain `proposed`/`accepted` for unambiguous audit traceability.
+   * Any non-trivial constraints, configuration adjustments, or emergent requirements discovered during execution are appended under an explicit `Implementation Notes` section in this ADR and reclassified to `amended` (rendered as an indigo status badge) for unambiguous audit traceability.
 
 ## Consequences
 
 * Good, because ExoFactory, ExoNovel, and ExoFlow share one canonical naming scheme, one unified credential and database registry, and one version-locked PostgreSQL 18 backup and coordination tier on `8.209.97.235`.
 * Good, because moving ExoFactory session history into pooled PostgreSQL 18 eliminates container-local data loss while leaving `exonovel` and `exoflow` databases isolated.
-* Good, because verifying `8.209.97.235` before installation prevented installing an incompatible PostgreSQL 15 OS package or mismatched RHEL-9 library build.
+* Good, because running native PostgreSQL 18.7 directly on `8.209.97.235` avoids ~120–150 MB of container-daemon overhead while remaining ABI-clean on Alibaba Cloud Linux 4 and exact-version-matched to Neon 18.7.
 
 ## More Information
 

@@ -2507,6 +2507,7 @@ function extractTitle(filePath: string, fallback: string): string {
 const ALLOWED_DOC_STATUSES = new Set([
   'proposed',
   'accepted',
+  'amended',
   'active',
   'draft',
   'review',
