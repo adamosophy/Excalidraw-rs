@@ -26,6 +26,7 @@ interface ActivityMetricsTabsProps {
   togglePanelCollapsed: (panelId: string) => void;
   togglePanelHelp: (panelId: string) => void;
   getServerDisplayName: (name: string) => string;
+  scope?: 'all' | 'project' | 'ops';
 }
 
 function readInitialMetricTab(): ActivityMetricTabId {
@@ -58,8 +59,14 @@ export function ActivityMetricsTabs({
   togglePanelCollapsed,
   togglePanelHelp,
   getServerDisplayName,
+  scope = 'all',
 }: ActivityMetricsTabsProps) {
-  const [metricTab, setMetricTab] = useState<ActivityMetricTabId>(readInitialMetricTab);
+  const [metricTab, setMetricTab] = useState<ActivityMetricTabId>(() => {
+    const initial = readInitialMetricTab();
+    if (scope === 'project' && (initial === 'latency' || initial === 'retrieval')) return 'footprint';
+    if (scope === 'ops' && (initial === 'footprint' || initial === 'coverage')) return 'latency';
+    return initial;
+  });
   const [barThicknessPx, setBarThicknessPx] = useState<number>(DEFAULT_PRIMARY_BAR_THICKNESS_PX);
   const primaryBarTrackRef = useRef<HTMLDivElement | null>(null);
 
@@ -219,7 +226,7 @@ export function ActivityMetricsTabs({
   const totalObserved = memTotal + decisionCalls;
   const offloadPct = totalObserved > 0 ? Math.round((decisionCalls / totalObserved) * 100) : 0;
 
-  const tabs: Array<{
+  const allTabs: Array<{
     id: ActivityMetricTabId;
     panelId: string;
     label: string;
@@ -270,7 +277,14 @@ export function ActivityMetricsTabs({
     },
   ];
 
+  const tabs = allTabs.filter((t) => {
+    if (scope === 'project') return t.id === 'footprint' || t.id === 'coverage';
+    if (scope === 'ops') return t.id === 'latency' || t.id === 'retrieval';
+    return true;
+  });
+
   const activeMeta = tabs.find((t) => t.id === metricTab) || tabs[0];
+  const activeTabId = activeMeta.id;
   const tabHelpOpen = isHelpOpen('panel-activity-metrics');
 
   const renderFootprintBody = () => (
@@ -801,95 +815,97 @@ export function ActivityMetricsTabs({
 
   if (gridMode) {
     return (
-      <section aria-label="MCP Memory & Telemetry Insights" className="space-y-4">
+      <section aria-label={scope === 'project' ? 'Architecture & Code Coverage' : 'Service Telemetry Insights'} className="space-y-4">
         <div className="flex items-center justify-between gap-3 px-1">
           <span className="text-[11px] font-medium text-slate-400 truncate min-w-0">
-            Telemetry Overview
+            {scope === 'project' ? 'Architecture & Code Coverage' : scope === 'ops' ? 'Service Telemetry' : 'Telemetry Overview'}
           </span>
           {renderLayoutToggle(false)}
         </div>
 
-        {/* Row 2: Architecture vs. Code Coverage + Per-Module Spec-to-Code Coverage */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-          <CollapsibleSectionCard
-            id={tabs[0].panelId}
-            title={tabs[0].label}
-            explanation={tabs[0].explanation}
-            collapsed={isPanelCollapsed(tabs[0].panelId)}
-            helpOpen={isHelpOpen(tabs[0].panelId)}
-            onToggleCollapse={() => togglePanelCollapsed(tabs[0].panelId)}
-            onToggleHelp={() => togglePanelHelp(tabs[0].panelId)}
-            fillHeight
-            rightMeta={
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                {tabs[0].summary}
-              </span>
-            }
-          >
-            <div className="p-4 flex-1 min-h-0 flex flex-col">{renderFootprintBody()}</div>
-          </CollapsibleSectionCard>
+        {(scope === 'all' || scope === 'project') && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <CollapsibleSectionCard
+              id={allTabs[0].panelId}
+              title={allTabs[0].label}
+              explanation={allTabs[0].explanation}
+              collapsed={isPanelCollapsed(allTabs[0].panelId)}
+              helpOpen={isHelpOpen(allTabs[0].panelId)}
+              onToggleCollapse={() => togglePanelCollapsed(allTabs[0].panelId)}
+              onToggleHelp={() => togglePanelHelp(allTabs[0].panelId)}
+              fillHeight
+              rightMeta={
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {allTabs[0].summary}
+                </span>
+              }
+            >
+              <div className="p-4 flex-1 min-h-0 flex flex-col">{renderFootprintBody()}</div>
+            </CollapsibleSectionCard>
 
-          <CollapsibleSectionCard
-            id={tabs[1].panelId}
-            title={tabs[1].label}
-            explanation={tabs[1].explanation}
-            collapsed={isPanelCollapsed(tabs[1].panelId)}
-            helpOpen={isHelpOpen(tabs[1].panelId)}
-            onToggleCollapse={() => togglePanelCollapsed(tabs[1].panelId)}
-            onToggleHelp={() => togglePanelHelp(tabs[1].panelId)}
-            fillHeight
-            rightMeta={
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                {tabs[1].summary}
-              </span>
-            }
-          >
-            <div className="p-4 flex-1 min-h-0 flex flex-col">
-              {renderCoverageBody('space-y-2')}
-            </div>
-          </CollapsibleSectionCard>
-        </div>
-
-        {/* Row 3: Service Latency & Operation Mix + Retrieval & Decision Offload */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-          <CollapsibleSectionCard
-            id={tabs[2].panelId}
-            title={tabs[2].label}
-            explanation={tabs[2].explanation}
-            collapsed={isPanelCollapsed(tabs[2].panelId)}
-            helpOpen={isHelpOpen(tabs[2].panelId)}
-            onToggleCollapse={() => togglePanelCollapsed(tabs[2].panelId)}
-            onToggleHelp={() => togglePanelHelp(tabs[2].panelId)}
-            fillHeight
-            rightMeta={
-              <div className="font-mono text-[11px] text-slate-300 tabular-nums">
-                <span>avg {avgLatency}ms</span>
-                <span className="text-slate-600"> · </span>
-                <span>peak {peakLatency}ms</span>
+            <CollapsibleSectionCard
+              id={allTabs[1].panelId}
+              title={allTabs[1].label}
+              explanation={allTabs[1].explanation}
+              collapsed={isPanelCollapsed(allTabs[1].panelId)}
+              helpOpen={isHelpOpen(allTabs[1].panelId)}
+              onToggleCollapse={() => togglePanelCollapsed(allTabs[1].panelId)}
+              onToggleHelp={() => togglePanelHelp(allTabs[1].panelId)}
+              fillHeight
+              rightMeta={
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {allTabs[1].summary}
+                </span>
+              }
+            >
+              <div className="p-4 flex-1 min-h-0 flex flex-col">
+                {renderCoverageBody('space-y-2')}
               </div>
-            }
-          >
-            <div className="p-4 flex-1 min-h-0 flex flex-col">{renderLatencyBody()}</div>
-          </CollapsibleSectionCard>
+            </CollapsibleSectionCard>
+          </div>
+        )}
 
-          <CollapsibleSectionCard
-            id={tabs[3].panelId}
-            title={tabs[3].label}
-            explanation={tabs[3].explanation}
-            collapsed={isPanelCollapsed(tabs[3].panelId)}
-            helpOpen={isHelpOpen(tabs[3].panelId)}
-            onToggleCollapse={() => togglePanelCollapsed(tabs[3].panelId)}
-            onToggleHelp={() => togglePanelHelp(tabs[3].panelId)}
-            fillHeight
-            rightMeta={
-              <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
-                {tabs[3].summary}
-              </span>
-            }
-          >
-            <div className="p-4 flex-1 min-h-0 flex flex-col">{renderRetrievalBody(true)}</div>
-          </CollapsibleSectionCard>
-        </div>
+        {(scope === 'all' || scope === 'ops') && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <CollapsibleSectionCard
+              id={allTabs[2].panelId}
+              title={allTabs[2].label}
+              explanation={allTabs[2].explanation}
+              collapsed={isPanelCollapsed(allTabs[2].panelId)}
+              helpOpen={isHelpOpen(allTabs[2].panelId)}
+              onToggleCollapse={() => togglePanelCollapsed(allTabs[2].panelId)}
+              onToggleHelp={() => togglePanelHelp(allTabs[2].panelId)}
+              fillHeight
+              rightMeta={
+                <div className="font-mono text-[11px] text-slate-300 tabular-nums">
+                  <span>avg {avgLatency}ms</span>
+                  <span className="text-slate-600"> · </span>
+                  <span>peak {peakLatency}ms</span>
+                </div>
+              }
+            >
+              <div className="p-4 flex-1 min-h-0 flex flex-col">{renderLatencyBody()}</div>
+            </CollapsibleSectionCard>
+
+            <CollapsibleSectionCard
+              id={allTabs[3].panelId}
+              title={allTabs[3].label}
+              explanation={allTabs[3].explanation}
+              collapsed={isPanelCollapsed(allTabs[3].panelId)}
+              helpOpen={isHelpOpen(allTabs[3].panelId)}
+              onToggleCollapse={() => togglePanelCollapsed(allTabs[3].panelId)}
+              onToggleHelp={() => togglePanelHelp(allTabs[3].panelId)}
+              fillHeight
+              rightMeta={
+                <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                  {allTabs[3].summary}
+                </span>
+              }
+            >
+              <div className="p-4 flex-1 min-h-0 flex flex-col">{renderRetrievalBody(true)}</div>
+            </CollapsibleSectionCard>
+          </div>
+        )}
       </section>
     );
   }
@@ -990,16 +1006,16 @@ export function ActivityMetricsTabs({
 
       {/* Active Tab Panel */}
       <div
-        id={`activity-metric-panel-${metricTab}`}
+        id={`activity-metric-panel-${activeTabId}`}
         role="tabpanel"
-        aria-labelledby={`activity-metric-tab-${metricTab}`}
+        aria-labelledby={`activity-metric-tab-${activeTabId}`}
         className="p-4"
       >
-        {metricTab === 'footprint' && renderFootprintBody()}
-        {metricTab === 'coverage' &&
+        {activeTabId === 'footprint' && renderFootprintBody()}
+        {activeTabId === 'coverage' &&
           renderCoverageBody('grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2.5')}
-        {metricTab === 'latency' && renderLatencyBody()}
-        {metricTab === 'retrieval' && renderRetrievalBody(false)}
+        {activeTabId === 'latency' && renderLatencyBody()}
+        {activeTabId === 'retrieval' && renderRetrievalBody(false)}
       </div>
     </section>
   );

@@ -42,8 +42,10 @@ ExoFactory currently configures a single AI execution provider (**OpenCode**) ba
      1. Mark that specific key in timed cooldown (exponential or header-derived `Retry-After` backoff) via `provider_pool_events` without exposing secret key bytes.
      2. Automatically select the next healthy key in the same provider pool (or next configured fallback provider in the tier routing policy if all keys for the primary provider are cooling down).
      3. Seamlessly resume the interrupted turn using Archon/OpenCode `--session <sessionId>` continuation (or clean turn replay when a mid-stream provider boundary switch occurs) so work continues uninterrupted until completion or true exhaustion of all pooled keys/providers.
-4. **Telemetry & Token Pool Visibility:**
-   * Display active key slot, remaining healthy key count per provider, and active cooldown timers inside `Archon Orchestrator Configuration` without leaking raw secrets to the browser.
+4. **Telemetry, Filtering & Zero-Noise UI Controls:**
+   * Display active key slot counts, remaining healthy key counts per provider, and active cooldown timers inside **`Health` -> `Provider & Database Pool`** without leaking raw secrets to the browser.
+   * Present provider filter chips (inference and database providers) inside a **collapsible panel** whose open/closed state persists exclusively in the backend database (`user_preferences`), never in browser `localStorage`. Each chip renders a crisp provider avatar, name, and count, and acts as a **multi-select toggle** filtering the rows below.
+   * Render compact row controls without redundant text noise: omit duplicate uppercase provider tags where the row already identifies the provider (use a small provider avatar instead), and place an icon-only Pause/Resume toggle directly beside the Delete icon (with accessible `aria-label` and `title` tooltips).
 
 ## Consequences
 

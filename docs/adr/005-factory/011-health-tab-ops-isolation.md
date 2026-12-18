@@ -1,6 +1,7 @@
 ---
-status: "proposed"
+status: "accepted"
 date: 2026-12-18
+updated: 2026-12-18
 decision-makers: owner (adamosophy@gmail.com)
 ---
 
@@ -33,7 +34,7 @@ ExoFactory currently distributes internal platform operations, runtime diagnosti
 * **Option B:** Keep `Live Monitor` passive and leave runtime, MCP, **Provider & Database Pool**, and upgrade widgets distributed across `Overview`, `Memory Explorer`, and `Archon Runs`
 * **Option C:** Move tool upgrades only to a modal while leaving `Environment & Diagnostics`, `Provider & Database Pool`, and `MCP Servers` inside `Overview`, `Archon Runs`, and `Memory Explorer`
 
-## Proposed Scope (Pending Owner Approval — Not Yet Implemented)
+## Accepted Scope (Approved 2026-12-18)
 
 ### 1. Top Bar Navigation: Replace `Live Monitor` with `Health`
 
@@ -101,8 +102,7 @@ Once ExoFactory internals move to `Health`, **`Overview`** is reorganized into a
 
 ## Consequences
 
-* Neutral until approved: **no production `Health` tab or `Overview` reorganization code is implemented yet**; this ADR defines the complete specification for owner review first (`AGENTS.md` Rules 4 and 17).
-* Good once approved and implemented, because operators gain a single authoritative **Health** surface for all ExoFactory upgrades, MCP/DBOS services, **Provider & Database Pool** failover, and host readiness; project tabs become clean, distraction-free coding surfaces; and ExoFactory's UI presents neutral product capabilities without advertising third-party brands.
+* Good, because operators gain a single authoritative **Health** surface for all ExoFactory upgrades, MCP/DBOS services, **Provider & Database Pool** failover, and host readiness; project tabs become clean, distraction-free coding surfaces; and ExoFactory's UI presents neutral product capabilities without advertising third-party brands.
 
 ## More Information
 

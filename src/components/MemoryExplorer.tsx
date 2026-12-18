@@ -204,56 +204,6 @@ function getServerDisplayName(name: string): string {
   return name;
 }
 
-function getServerMeta(
-  srv: McpServerActivity,
-  graph: MemoryGraphPayload | null,
-  memoryStats?: MemoryHealth['architectureGraph'] | null,
-  decision?: DecisionModelState | null,
-): {
-  role: string;
-  transport: string;
-  scopeLabel: string;
-  scopeValue: string;
-} {
-  if (srv.name === 'architecture-graph' || srv.name === 'ladybug-memory') {
-    const crates = memoryStats?.crates ?? graph?.crates?.length ?? 10;
-    const docs = memoryStats?.docs ?? graph?.docs?.length ?? 0;
-    const upstream = memoryStats?.upstream_packages ?? graph?.mapsFrom?.length ?? 6;
-    const lessons = memoryStats?.lessons ?? graph?.lessons?.length ?? 0;
-    const unloadNote =
-      memoryStats?.idleUnloadSec && memoryStats.idleUnloadSec > 0
-        ? ` · auto-unload ${Math.round(memoryStats.idleUnloadSec / 60)}m`
-        : '';
-    const rawVol = memoryStats?.volumeKey || '';
-    const volNote = rawVol
-      ? `${rawVol.startsWith('overlay:') ? 'Personal workspace' : 'Shared workspace'} · `
-      : '';
-    return {
-      role: 'Embedded property-graph and full-text operational memory storing module dependencies, governing ADRs, session notes, and runtime guardrails.',
-      transport: 'Streamable HTTP (/mcp) & SSE (/sse) on 127.0.0.1:3177',
-      scopeLabel: 'Indexed Architecture Store',
-      scopeValue: `${volNote}${crates} modules · ${docs} docs · ${upstream} upstream refs · ${lessons} guardrails${unloadNote}`,
-    };
-  }
-  if (srv.name === 'codebase-memory') {
-    const repos = (srv.indexedRepos || []).map(formatRepoLabel);
-    return {
-      role: 'Structural code-symbol, caller, and Markdown heading indexer giving coding sessions fast navigation across Excalidraw-rs and upstream Excalidraw.',
-      transport: 'Local stdio service (codebase-memory-mcp)',
-      scopeLabel: 'Watched Repositories',
-      scopeValue: repos.length > 0 ? repos.join(', ') : 'Awaiting initial index',
-    };
-  }
-  return {
-    role: 'Local Decision Evaluator routing lightweight classification, triage, and workflow gate checks without calling paid cloud LLMs.',
-    transport: 'Streamable HTTP (/mcp), SSE (/sse) & REST (/decide) on 127.0.0.1:3178',
-    scopeLabel: 'ONNX Runtime Profile',
-    scopeValue: `${decision?.upstream || 'SupersonicLabs/Julia-1-ONNX'} · ${decision?.params || '144.3M'} · ${decision?.backend || 'onnxruntime-cpu'}${
-      decision?.warmMs ? ` (warmed in ${decision.warmMs}ms)` : ''
-    }`,
-  };
-}
-
 function LiveStatusLight({
   pulsing,
   healthy,
@@ -328,7 +278,6 @@ export function MemoryExplorer({
     },
   });
   const inspectorCollapsed = isHeaderCollapsed('panel-module-inspector', false);
-  const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
 
   // Indexed Docs inline split-viewer & status editor state
   const [selectedDocPath, setSelectedDocPath] = useState<string | null>(null);
@@ -585,10 +534,6 @@ export function MemoryExplorer({
 
   const togglePanelHelp = (id: string) => {
     toggleHeaderHelp(id);
-  };
-
-  const toggleServerRow = (name: string) => {
-    setExpandedServers((prev) => ({ ...prev, [name]: !prev[name] }));
   };
 
   const toggleInspectorCollapsed = () => {
@@ -1317,7 +1262,7 @@ export function MemoryExplorer({
                     label: `Lessons & Guardrails (${graph?.lessons?.length ?? 0})`,
                     icon: ShieldAlert,
                   },
-                  { id: 'activity', label: 'Live MCP Activity', icon: Activity },
+                  { id: 'activity', label: 'Spec Coverage', icon: Activity },
                   { id: 'session', label: 'Session Stream', icon: History },
                 ] as const
               ).map((item) => {
@@ -2213,210 +2158,25 @@ export function MemoryExplorer({
             </CollapsibleSectionCard>
           )}
 
-          {tab === 'activity' && (() => {
-            const serversCollapsed = isPanelCollapsed('panel-mcp-servers');
-            const recentOpsCollapsed = isPanelCollapsed('panel-recent-ops');
-            const bothTopExpanded = !serversCollapsed && !recentOpsCollapsed;
-
-            const events = effectiveActivity?.events || [];
-
-            return (
-              <div className="space-y-4">
-                {/* Row 1: MCP Servers + Recent Memory Operations */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-                  <CollapsibleSectionCard
-                    id="panel-mcp-servers"
-                    title="MCP Servers"
-                    icon={<Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                    explanation="Shows the real-time connection health, transport endpoints, and indexed scopes of ExoFactory's three MCP servers: Architecture & Policy Store, Code Structure Indexer, and the local Decision Evaluator. Expand any MCP server row to inspect its latest operations."
-                    collapsed={serversCollapsed}
-                    helpOpen={isHelpOpen('panel-mcp-servers')}
-                    onToggleCollapse={() => togglePanelCollapsed('panel-mcp-servers')}
-                    onToggleHelp={() => togglePanelHelp('panel-mcp-servers')}
-                    fillHeight
-                    rightMeta={
-                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        {(effectiveActivity?.servers || []).length} configured
-                      </span>
-                    }
-                  >
-                    <div className="divide-y divide-slate-800/70">
-                      {(effectiveActivity?.servers || []).map((srv) => {
-                        const isExpanded = Boolean(expandedServers[srv.name]);
-                        const isConnected = srv.status === 'connected';
-                        const isWarning =
-                          srv.status === 'starting' ||
-                          srv.status === 'warming' ||
-                          srv.status === 'pending';
-                        const hasRecentEvent = srv.lastEvent?.ts
-                          ? nowMs - Date.parse(srv.lastEvent.ts) < 6000
-                          : false;
-                        const isPulsing =
-                          Boolean(srv.activeOp) ||
-                          hasRecentEvent ||
-                          (pulseUntilByServer[srv.name] || 0) > nowMs;
-                        const displayName = getServerDisplayName(srv.name);
-                        const meta = getServerMeta(srv, graph, memoryStats, decision);
-                        const statusLabel = srv.activeOp
-                          ? `${displayName}: active (${srv.activeOp.op})`
-                          : isPulsing
-                            ? `${displayName}: recent service operation`
-                            : `${displayName}: ${srv.status}`;
-
-                        return (
-                          <div key={srv.name}>
-                            <button
-                              type="button"
-                              onClick={() => toggleServerRow(srv.name)}
-                              aria-expanded={isExpanded}
-                              className="w-full px-4 py-2.5 flex items-center justify-between gap-4 text-left hover:bg-slate-900/60 transition-colors"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                {isExpanded ? (
-                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                ) : (
-                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                )}
-                                <span className="text-xs font-semibold text-[#e5e9f0] shrink-0">
-                                  {displayName}
-                                </span>
-                                <span className="text-xs text-slate-400 truncate">
-                                  {srv.stateLabel}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-3 shrink-0">
-                                {srv.lastEvent && (
-                                  <span className="hidden sm:inline text-[11px] font-mono text-slate-500 tabular-nums">
-                                    {srv.lastEvent.op} · {formatRelativeTime(srv.lastEvent.ts)}
-                                  </span>
-                                )}
-                                <LiveStatusLight
-                                  pulsing={isPulsing}
-                                  healthy={isConnected}
-                                  warning={isWarning}
-                                  label={statusLabel}
-                                />
-                              </div>
-                            </button>
-
-                            {isExpanded && (
-                              <div className="px-4 py-3.5 bg-slate-900/45 border-t border-slate-800/60 space-y-3">
-                                <p className="text-xs text-slate-300 leading-relaxed">{meta.role}</p>
-
-                                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-                                  <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
-                                    <div className="text-[11px] font-medium text-slate-400">
-                                      Transport &amp; Endpoint
-                                    </div>
-                                    <div className="font-mono text-[11px] text-slate-200 break-words">
-                                      {meta.transport}
-                                    </div>
-                                  </div>
-                                  <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
-                                    <div className="text-[11px] font-medium text-slate-400">
-                                      {meta.scopeLabel}
-                                    </div>
-                                    <div className="text-[11px] text-slate-200 break-words">
-                                      {meta.scopeValue}
-                                    </div>
-                                  </div>
-                                  <div className="p-2.5 rounded border border-slate-800/80 bg-slate-950/60 space-y-1">
-                                    <div className="text-[11px] font-medium text-slate-400">
-                                      Last Operation
-                                    </div>
-                                    <div className="font-mono text-[11px] text-slate-200 tabular-nums">
-                                      {srv.lastEvent
-                                        ? `${srv.lastEvent.op} · ${srv.lastEvent.target} (${srv.lastEvent.durationMs}ms · ${formatRelativeTime(srv.lastEvent.ts)})`
-                                        : 'No operations recorded yet'}
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </CollapsibleSectionCard>
-
-                  <div className={bothTopExpanded ? 'lg:relative lg:h-full' : ''}>
-                    <CollapsibleSectionCard
-                      id="panel-recent-ops"
-                      title="Recent Memory Operations"
-                      icon={<Activity className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
-                      explanation="Live chronological audit trail of every read query, document sync, code structure lookup, and triage decision handled by the background services. This confirms active agent grounding in real time without tailing raw logs."
-                      collapsed={recentOpsCollapsed}
-                      helpOpen={isHelpOpen('panel-recent-ops')}
-                      onToggleCollapse={() => togglePanelCollapsed('panel-recent-ops')}
-                      onToggleHelp={() => togglePanelHelp('panel-recent-ops')}
-                      expandedClassName={bothTopExpanded ? 'lg:absolute lg:inset-0' : ''}
-                      fillHeight
-                      rightMeta={
-                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                          {events.length} recent events
-                        </span>
-                      }
-                    >
-                      <div
-                        className={`divide-y divide-slate-800/70 overflow-y-auto ${
-                          !serversCollapsed
-                            ? 'max-h-60 lg:max-h-none lg:flex-1 lg:min-h-0'
-                            : 'max-h-48'
-                        }`}
-                      >
-                        {events.map((ev) => (
-                          <div
-                            key={ev.id}
-                            className="px-4 py-2.5 flex items-center justify-between gap-4 text-xs"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <GitBranch className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                              <span className="text-slate-400 w-36 shrink-0 truncate">
-                                {getServerDisplayName(ev.server)}
-                              </span>
-                              <span className="font-mono font-medium text-blue-300 shrink-0">
-                                {ev.op}
-                              </span>
-                              <span className="text-slate-300 truncate">{ev.target}</span>
-                            </div>
-                            <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
-                              <span>{ev.durationMs}ms</span>
-                              <span className="inline-flex items-center gap-1">
-                                <Clock className="w-3 h-3" />
-                                {formatRelativeTime(ev.ts)}
-                              </span>
-                            </div>
-                          </div>
-                        ))}
-                        {events.length === 0 && (
-                          <p className="p-4 text-xs text-slate-400">
-                            Waiting for live background service events...
-                          </p>
-                        )}
-                      </div>
-                    </CollapsibleSectionCard>
-                  </div>
-                </div>
-
-                {/* Unified 4-Tab / 4-Panel Telemetry Section */}
-                <ActivityMetricsTabs
-                  effectiveActivity={effectiveActivity}
-                  graph={graph}
-                  memoryStats={memoryStats}
-                  decision={decision}
-                  totalCrates={totalCrates}
-                  gridMode={isPanelCollapsed('panel-activity-grid-mode')}
-                  onToggleGridMode={() => togglePanelCollapsed('panel-activity-grid-mode')}
-                  isPanelCollapsed={isPanelCollapsed}
-                  isHelpOpen={isHelpOpen}
-                  togglePanelCollapsed={togglePanelCollapsed}
-                  togglePanelHelp={togglePanelHelp}
-                  getServerDisplayName={getServerDisplayName}
-                />
-              </div>
-            );
-          })()}
+          {tab === 'activity' && (
+            <div className="space-y-4">
+              <ActivityMetricsTabs
+                scope="project"
+                effectiveActivity={effectiveActivity}
+                graph={graph}
+                memoryStats={memoryStats}
+                decision={decision}
+                totalCrates={totalCrates}
+                gridMode={isPanelCollapsed('panel-activity-grid-mode')}
+                onToggleGridMode={() => togglePanelCollapsed('panel-activity-grid-mode')}
+                isPanelCollapsed={isPanelCollapsed}
+                isHelpOpen={isHelpOpen}
+                togglePanelCollapsed={togglePanelCollapsed}
+                togglePanelHelp={togglePanelHelp}
+                getServerDisplayName={getServerDisplayName}
+              />
+            </div>
+          )}
 
           {tab === 'session' && (
             <div className="space-y-4">
@@ -2425,19 +2185,7 @@ export function MemoryExplorer({
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#e5e9f0]">
                     <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>DBOS Durable Session Stream</span>
-                    <span className="text-slate-600">·</span>
-                    <span className="font-mono text-[11px] text-emerald-300">
-                      {sessionStatus?.engine === 'postgres' ? 'PostgreSQL + DBOS' : 'SQLite WAL + DBOS'}
-                    </span>
-                    {sessionStatus?.dbosSdkActive && (
-                      <>
-                        <span className="text-slate-600">·</span>
-                        <span className="font-mono text-[11px] text-blue-300">
-                          Checkpointing Active
-                        </span>
-                      </>
-                    )}
+                    <span>Session Stream</span>
                   </div>
                   <p className="text-[11px] font-mono text-slate-400 tabular-nums">
                     {sessionStatus

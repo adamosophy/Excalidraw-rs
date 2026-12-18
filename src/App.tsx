@@ -37,8 +37,8 @@ import {
   GitActivitySectionHeader,
   type DateSortDirection,
 } from './components/GitActivitySectionHeader';
+import { HealthSurface } from './components/HealthSurface';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
-import { ProviderPoolPanel } from './components/ProviderPoolPanel';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
 import { useUserHeaderState } from './hooks/useUserHeaderState';
 import type {
@@ -198,7 +198,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Activity }> = [
 ];
 
 type TierKey = 'large' | 'medium' | 'small';
-type AppSurface = 'factory' | 'archon-standalone';
+type AppSurface = 'factory' | 'archon-standalone' | 'health';
 
 const SIDEBAR_WIDTH_KEY = 'mc.sidebar.width';
 const SIDEBAR_COLLAPSED_KEY = 'mc.sidebar.collapsed';
@@ -257,7 +257,7 @@ function readInitialFlag(key: string, fallback = false): boolean {
 function readInitialSurface(): AppSurface {
   try {
     const raw = window.localStorage.getItem(APP_SURFACE_KEY);
-    if (raw === 'archon-standalone' || raw === 'factory') return raw;
+    if (raw === 'archon-standalone' || raw === 'factory' || raw === 'health') return raw;
   } catch {
     // ignore
   }
@@ -386,7 +386,6 @@ export default function App() {
   const [upgradingToolId, setUpgradingToolId] = useState<string | null>(null);
   const [upgradeNotice, setUpgradeNotice] = useState<string | null>(null);
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
-  const [dismissedUpgradeSig, setDismissedUpgradeSig] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [gatewaySession, setGatewaySession] = useState<GatewaySessionStatus | null>(null);
   const [gatewayChecked, setGatewayChecked] = useState(false);
@@ -450,13 +449,12 @@ export default function App() {
 
   const providerExpanded = !isHeaderCollapsed('panel-sidebar-provider', true);
   const modelsExpanded = !isHeaderCollapsed('panel-sidebar-models', true);
-  const diagnosticsExpanded = !isHeaderCollapsed('panel-overview-runtime', true);
+  const snapshotExpanded = !isHeaderCollapsed('panel-overview-snapshot', false);
   const modulesExpanded = !isHeaderCollapsed('panel-overview-modules', false);
   const pushesExpanded = !isHeaderCollapsed('panel-github-pushes', false);
   const commitsExpanded = !isHeaderCollapsed('panel-github-commits', false);
   const pullsExpanded = !isHeaderCollapsed('panel-github-pulls', false);
   const workflowsExpanded = !isHeaderCollapsed('panel-github-workflows', false);
-  const poolExpanded = !isHeaderCollapsed('panel-workflows-pool', false);
   const [poolOverride, setPoolOverride] = useState<ProviderPoolState | null>(null);
 
   const [pushesFilter, setPushesFilter] = useState('');
@@ -586,7 +584,7 @@ export default function App() {
   }, [recomputeMaxModelsBodyHeight, sidebarCollapsed, providerExpanded, modelsExpanded, appSurface]);
 
   useEffect(() => {
-    if (!diagnosticsExpanded || activeTab !== 'overview' || appSurface !== 'factory') return;
+    if (!snapshotExpanded || activeTab !== 'overview' || appSurface !== 'factory') return;
     const el = heatmapContainerRef.current;
     if (!el) return;
     const measure = () => {
@@ -601,7 +599,7 @@ export default function App() {
       ro?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [diagnosticsExpanded, activeTab, appSurface, sidebarWidth, sidebarCollapsed, state?.activityHeatmap?.length]);
+  }, [snapshotExpanded, activeTab, appSurface, sidebarWidth, sidebarCollapsed, state?.activityHeatmap?.length]);
 
   useEffect(() => {
     if (!resizingModelPanel) return;
@@ -2061,28 +2059,46 @@ export default function App() {
         </div>
 
         <div className="order-1 sm:order-2 w-full sm:w-auto flex items-center justify-between sm:justify-end gap-3 text-[14.5px] font-mono text-slate-400 tabular-nums shrink-0">
-          {state && !isArchonReady && state.hostMode !== 'standby' ? (
-            <button
-              type="button"
-              onClick={() => setAppSurface('archon-standalone')}
-              className="inline-flex items-center gap-2 text-amber-300 hover:text-amber-200 whitespace-nowrap transition-colors"
-            >
-              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-              <span>Archon starting — view progress</span>
-            </button>
-          ) : (
-            <span className="inline-flex items-center gap-2 whitespace-nowrap min-w-0">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  liveConnected ? 'bg-emerald-400' : 'bg-amber-400'
+          {(() => {
+            const pendingUpgradeCount = state?.queuedUpgrades?.length ?? 0;
+            const archonStarting = Boolean(state && !isArchonReady && state.hostMode !== 'standby');
+            const dotClass =
+              !liveConnected || archonStarting || pendingUpgradeCount > 0
+                ? 'bg-amber-400'
+                : 'bg-emerald-400';
+            return (
+              <button
+                type="button"
+                onClick={() => setAppSurface('health')}
+                aria-pressed={appSurface === 'health'}
+                title={
+                  pendingUpgradeCount > 0
+                    ? `${pendingUpgradeCount} component upgrade(s) waiting in Health`
+                    : archonStarting
+                      ? 'Background orchestrator starting — open Health'
+                      : 'ExoFactory Health, Upgrades, Services & Pool'
+                }
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded text-sm font-sans font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  appSurface === 'health'
+                    ? 'bg-slate-800 text-[#e5e9f0]'
+                    : 'text-slate-300 hover:text-[#e5e9f0] hover:bg-slate-900'
                 }`}
-              />
-              <span>Live Monitor</span>
-              {state?.updatedAt && (
-                <span className="text-slate-500">· {formatRelTime(state.updatedAt)}</span>
-              )}
-            </span>
-          )}
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                <span>Health</span>
+                {pendingUpgradeCount > 0 && (
+                  <span className="font-mono text-xs text-amber-300 tabular-nums">
+                    ({pendingUpgradeCount})
+                  </span>
+                )}
+                {!pendingUpgradeCount && state?.updatedAt && (
+                  <span className="hidden md:inline font-mono text-xs text-slate-500 tabular-nums">
+                    · {formatRelTime(state.updatedAt)}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
 
           {isUserSignedIn && (
             <div ref={profileMenuRef} className="relative shrink-0">
@@ -2363,6 +2379,41 @@ export default function App() {
           </div>
         );
       })()}
+
+      {/* Surface 3: Dedicated Health & Operations Surface */}
+      {appSurface === 'health' && (
+        <HealthSurface
+          state={state}
+          memoryHealth={memoryHealth}
+          pool={poolOverride || state?.providerPool}
+          readOnlyPool={Boolean(
+            gatewaySession?.gatewayRequired &&
+              !gatewaySession.operatorAccess &&
+              state?.activeProject?.canWriteCanonical === false,
+          )}
+          sessionToken={githubSessionToken}
+          opencodeModelsCount={opencodeModels.length}
+          upgradingToolId={upgradingToolId}
+          upgradeNotice={upgradeNotice}
+          upgradeError={upgradeError}
+          onDismissUpgradeNotice={() => setUpgradeNotice(null)}
+          onDismissUpgradeError={() => setUpgradeError(null)}
+          onApproveUpgrade={handleApproveUpgrade}
+          archonRestarting={archonRestarting}
+          onRestartArchon={handleRestartArchon}
+          onOpenDocument={openDocumentInReader}
+          onRefreshPool={refreshPoolState}
+          onSavePoolEntry={handleSavePoolEntry}
+          onDeletePoolEntry={handleDeletePoolEntry}
+          onSyncPoolNodes={handleSyncPoolNodes}
+          isHeaderCollapsed={isHeaderCollapsed}
+          isHeaderHelpOpen={isHeaderHelpOpen}
+          toggleHeaderCollapsed={toggleHeaderCollapsed}
+          toggleHeaderHelp={toggleHeaderHelp}
+          getServiceDisplayName={getServiceDisplayName}
+          formatRelTime={formatRelTime}
+        />
+      )}
 
       {/* Surface 2: Factory (Mission Control) Shell (Kept mounted so switching tabs never resets Factory state) */}
       <div
@@ -2679,18 +2730,18 @@ export default function App() {
                           <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         )}
                         <h2 className="text-xs font-semibold text-slate-200 truncate">
-                          Archon Provider ({state?.archon.assistant || 'opencode'})
+                          Model Tier Routing
                         </h2>
                       </div>
                       <div className="flex flex-col items-end justify-center leading-[1.15] gap-0.5 shrink-0">
                         <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                          {state?.archon.opencodeVersion || 'Checking CLI...'}
+                          {state?.archon.opencodeVersion || 'Checking...'}
                         </span>
                         <span
                           title={
                             state?.archon.opencodeUpdatedAt
                               ? `Last updated to ${state.archon.opencodeVersion} on ${new Date(state.archon.opencodeUpdatedAt).toLocaleString()}`
-                              : 'Installing or verifying OpenCode runtime'
+                              : 'Verifying execution runtime'
                           }
                           className={`text-[10px] font-mono tabular-nums whitespace-nowrap ${
                             state?.archon.opencodeUpdatedAt ? 'text-emerald-400' : 'text-amber-400'
@@ -2702,7 +2753,7 @@ export default function App() {
                     </button>
                   </section>
 
-                  {/* Pane 2: Free OpenCode Model Catalog — Header on Top, Resizes & Expands Downward */}
+                  {/* Pane 2: Free Tier Model Catalog — Header on Top, Resizes & Expands Downward */}
                   <section className="border-t border-slate-800/80 flex flex-col">
                     <button
                       ref={modelsHeaderRef}
@@ -2717,7 +2768,7 @@ export default function App() {
                         ) : (
                           <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         )}
-                        <span>Free Models ({opencodeModels.length})</span>
+                        <span>Free Tier Models ({opencodeModels.length})</span>
                       </span>
                       <span className="whitespace-nowrap shrink-0">
                         Live · set {selectedTier.toUpperCase()}
@@ -2736,7 +2787,7 @@ export default function App() {
                               type="text"
                               value={modelFilter}
                               onChange={(e) => setModelFilter(e.target.value)}
-                              placeholder="Filter opencode models..."
+                              placeholder="Filter available models..."
                               className="w-full pl-6 pr-2 py-1 text-[11px] bg-slate-900 border border-slate-800 rounded text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                             />
                           </div>
@@ -2859,104 +2910,6 @@ export default function App() {
                 </div>
               )}
 
-              {upgradeNotice && (
-                <div className="px-4 py-2.5 rounded-lg border border-emerald-500/35 bg-emerald-950/25 flex items-center justify-between gap-3 text-xs text-emerald-300">
-                  <span>{upgradeNotice}</span>
-                  <button
-                    type="button"
-                    onClick={() => setUpgradeNotice(null)}
-                    aria-label="Dismiss upgrade notice"
-                    className="text-emerald-400 hover:text-emerald-200"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {upgradeError && (
-                <div className="px-4 py-2.5 rounded-lg border border-rose-500/40 bg-rose-950/25 flex items-center justify-between gap-3 text-xs text-rose-200">
-                  <span>{upgradeError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setUpgradeError(null)}
-                    aria-label="Dismiss upgrade error"
-                    className="text-rose-400 hover:text-rose-200"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {(() => {
-                const queued = state?.queuedUpgrades || [];
-                const sig = queued.map((u) => `${u.toolId}:${u.availableVersion}`).sort().join('|');
-                if (queued.length === 0 || dismissedUpgradeSig === sig) return null;
-                return (
-                  <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                        <ArrowUpCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span>
-                          Queued Tool Upgrades Awaiting Approval ({queued.length})
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDismissedUpgradeSig(sig)}
-                        title="Hide banner (upgrades remain waiting in Tool Inventory and Workflows)"
-                        aria-label="Dismiss upgrade banner"
-                        className="inline-flex items-center gap-1 text-[11px] text-amber-300/80 hover:text-amber-100"
-                      >
-                        <span>Later</span>
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="divide-y divide-amber-500/20">
-                      {queued.map((upg) => (
-                        <div
-                          key={upg.toolId}
-                          className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-[#e5e9f0]">{upg.toolName}</span>
-                              <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-                                {upg.currentVersion} -&gt; {upg.availableVersion}
-                              </span>
-                              {upg.releaseUrl && (
-                                <a
-                                  href={upg.releaseUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 text-[11px] text-blue-300 hover:text-blue-200"
-                                >
-                                  <span>Release notes</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-slate-400">
-                              {upg.upstream} · detected {formatRelTime(upg.detectedAt)}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={upgradingToolId === upg.toolId}
-                            onClick={() => void handleApproveUpgrade(upg.toolId)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 text-xs font-medium disabled:opacity-50 shrink-0"
-                          >
-                            <ArrowUpCircle className="w-3.5 h-3.5" />
-                            <span>
-                              {upgradingToolId === upg.toolId ? 'Upgrading...' : 'Approve & Upgrade'}
-                            </span>
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-
               {loading && !state ? (
                 <div className="space-y-4">
                   <div className="h-24 rounded-lg bg-slate-900 border border-slate-800 animate-pulse" />
@@ -2966,435 +2919,183 @@ export default function App() {
 
               {activeTab === 'overview' && state && (
                 <div className="space-y-6">
-                  {/* Collapsible Runtime, Memory & Environment Pane */}
+                  {/* Project-First Engineering Snapshot (ExoFactory internal ops isolated to Health tab) */}
                   <CollapsibleSectionCard
-                    id="panel-overview-runtime"
-                    title="ExoFactory Runtime & Memory Status"
+                    id="panel-overview-snapshot"
+                    title={`${state.activeProject?.name || 'Excalidraw-rs'} Engineering Snapshot`}
                     titleClassName="text-sm font-semibold text-[#e5e9f0]"
-                    explanation="Inspect live OpenCode runtime health, Architecture & Policy Memory counts, Code Structure repository indexes, MCP server statuses, environment keys, and daily activity velocity."
-                    collapsed={!diagnosticsExpanded}
-                    helpOpen={isHeaderHelpOpen('panel-overview-runtime')}
-                    onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-runtime', true)}
-                    onToggleHelp={() => toggleHeaderHelp('panel-overview-runtime')}
-                    flowRightMeta
+                    explanation="Repository-focused summary of Architecture Memory coverage, indexed code structure, and daily code and documentation velocity."
+                    collapsed={!snapshotExpanded}
+                    helpOpen={isHeaderHelpOpen('panel-overview-snapshot')}
+                    onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-snapshot', false)}
+                    onToggleHelp={() => toggleHeaderHelp('panel-overview-snapshot')}
                     rightMeta={
-                      <>
-                        {state.hostMode === 'gateway' && (
-                          <span className="pointer-events-none text-xs font-mono text-emerald-400 tabular-nums whitespace-nowrap max-w-full">
-                            Direct Host
-                          </span>
-                        )}
-                        {state.hostMode === 'remote' && (
-                          <span
-                            className={`pointer-events-none text-xs font-mono tabular-nums max-w-full break-words sm:whitespace-nowrap ${
-                              state.remoteConnected ? 'text-emerald-400' : 'text-amber-400'
-                            }`}
-                          >
-                            Remote · {state.remoteHost || 'exosystems.net'}
-                          </span>
-                        )}
-                        {state.hostMode === 'standby' && (
-                          <span className="pointer-events-none text-xs font-mono text-blue-300 tabular-nums whitespace-nowrap max-w-full">
-                            Thin Standby
-                          </span>
-                        )}
-                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap max-w-full">
-                          {state.archon.opencodeVersion}
-                        </span>
-                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums max-w-full break-words sm:whitespace-nowrap">
-                          Architecture Memory:{' '}
-                          {memoryHealth?.architectureGraph?.ok
-                            ? `${memoryHealth.architectureGraph.crates ?? 0} modules · ${memoryHealth.architectureGraph.docs ?? 0} docs`
-                            : 'starting'}
-                        </span>
-                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap max-w-full">
-                          Code Structure:{' '}
-                          {memoryHealth?.codebaseMemory?.ok
-                            ? `${(memoryHealth.codebaseMemory.projects || []).length} repos`
-                            : 'pending'}
-                        </span>
-                        <span className="pointer-events-none text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap max-w-full">
-                          MCP:{' '}
-                          {effectiveMcpServers.filter((s) => s.status === 'connected').length}/
-                          {effectiveMcpServers.length}
-                        </span>
-                      </>
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {crateCounts.verified} verified · {crateCounts.written} written · {crateCounts.planned} planned
+                      </span>
                     }
                   >
-                    <div className="p-4 space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2">
-                          <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span>OpenCode Runtime</span>
-                            <Terminal className="w-4 h-4 text-slate-500" />
-                          </div>
-                          <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
-                            {state.archon.opencodeVersion}
-                          </p>
-                          <p className="text-xs font-medium text-blue-300 tabular-nums">
-                            {opencodeModels.length} Free OpenCode models
-                          </p>
-                          <p className="text-[11px] text-slate-400 font-mono leading-snug line-clamp-2 break-words">
-                            L: {state.archon.tiers.large.model.replace('opencode/', '')} · D: julia-1-onnx
-                          </p>
+                    <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+                      {/* Card 1: Architecture Memory */}
+                      <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5 flex flex-col justify-between">
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                          <span>Architecture Memory</span>
+                          <button
+                            type="button"
+                            onClick={() => openMemoryExplorer('graph')}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+                          >
+                            <Database className="w-3.5 h-3.5" />
+                            <span>Explore</span>
+                          </button>
                         </div>
-
-                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5">
-                          <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span>
-                              Architecture Memory ({state.activeProject?.memoryStoreId || 'excalidraw-rs.store'})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => openMemoryExplorer('graph')}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300"
-                            >
-                              <Database className="w-3.5 h-3.5" />
-                              <span>Explore Graph</span>
-                            </button>
-                          </div>
-                          {memoryHealth?.architectureGraph?.ok ? (
-                            <>
-                              <div className="grid grid-cols-3 gap-1.5 pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => openMemoryExplorer('graph')}
-                                  className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
-                                >
-                                  <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                    {memoryHealth.architectureGraph?.crates ?? 0}
-                                  </div>
-                                  <div className="text-[11px] text-slate-400">Modules</div>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openMemoryExplorer('docs')}
-                                  className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
-                                >
-                                  <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                    {memoryHealth.architectureGraph?.docs ?? 0}
-                                  </div>
-                                  <div className="text-[11px] text-slate-400">Docs</div>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openMemoryExplorer('lessons')}
-                                  className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors"
-                                >
-                                  <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                                    {memoryHealth.architectureGraph?.lessons ?? 0}
-                                  </div>
-                                  <div className="text-[11px] text-slate-400">Lessons</div>
-                                </button>
-                              </div>
-                              <p className="text-[11px] text-slate-400 tabular-nums">
-                                {crateCounts.verified} verified · {crateCounts.written} code written ·{' '}
-                                {crateCounts.planned} planned
-                              </p>
-                            </>
-                          ) : (
-                            <>
-                              <p className="font-mono text-base font-semibold text-[#e5e9f0]">
-                                Starting / Initializing
-                              </p>
-                              <p className="text-xs text-slate-400">
-                                {memoryHealth?.architectureGraph?.error || 'Waiting for MCP server'}
-                              </p>
-                            </>
-                          )}
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openMemoryExplorer('graph')}
+                            className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors cursor-pointer"
+                          >
+                            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                              {memoryHealth?.architectureGraph?.crates ?? state.crates.length}
+                            </div>
+                            <div className="text-[11px] text-slate-400">Modules</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMemoryExplorer('docs')}
+                            className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors cursor-pointer"
+                          >
+                            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                              {memoryHealth?.architectureGraph?.docs ?? state.documents.length}
+                            </div>
+                            <div className="text-[11px] text-slate-400">Docs</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMemoryExplorer('lessons')}
+                            className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors cursor-pointer"
+                          >
+                            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                              {memoryHealth?.architectureGraph?.lessons ?? 0}
+                            </div>
+                            <div className="text-[11px] text-slate-400">Lessons</div>
+                          </button>
                         </div>
+                        {(() => {
+                          const total = Math.max(1, crateCounts.verified + crateCounts.written + crateCounts.planned);
+                          return (
+                            <div className="h-3.5 rounded-md bg-slate-900 overflow-hidden flex">
+                              {crateCounts.verified > 0 && (
+                                <div
+                                  className="h-full bg-emerald-500"
+                                  style={{ width: `${(crateCounts.verified / total) * 100}%` }}
+                                  title={`${crateCounts.verified} verified`}
+                                />
+                              )}
+                              {crateCounts.written > 0 && (
+                                <div
+                                  className="h-full bg-amber-400"
+                                  style={{ width: `${(crateCounts.written / total) * 100}%` }}
+                                  title={`${crateCounts.written} code written`}
+                                />
+                              )}
+                              {crateCounts.planned > 0 && (
+                                <div
+                                  className="h-full bg-slate-700"
+                                  style={{ width: `${(crateCounts.planned / total) * 100}%` }}
+                                  title={`${crateCounts.planned} planned`}
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
 
-                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2">
-                          <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span>Code Structure Indexer</span>
-                            <button
-                              type="button"
-                              onClick={() => openMemoryExplorer('activity')}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300"
-                            >
-                              <Layers className="w-3.5 h-3.5" />
-                              <span>Live Activity</span>
-                            </button>
-                          </div>
+                      {/* Card 2: Code Structure Index */}
+                      <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5 flex flex-col justify-between">
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                          <span>Code Structure Index</span>
+                          <button
+                            type="button"
+                            onClick={() => openMemoryExplorer('activity')}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>Coverage</span>
+                          </button>
+                        </div>
+                        <div>
                           <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
                             {memoryHealth?.codebaseMemory?.ok
                               ? `${(memoryHealth.codebaseMemory.projects || []).length} indexed repos`
                               : 'Pending index'}
                           </p>
                           <p
-                            className="text-xs text-slate-400 truncate"
+                            className="mt-1 text-xs text-slate-400 truncate"
                             title={(memoryHealth?.codebaseMemory?.projects || []).join(', ') || ''}
                           >
                             {memoryHealth?.codebaseMemory?.ok
                               ? (memoryHealth.codebaseMemory.projects || []).map(formatRepoLabel).join(' · ') ||
                                 'Initialized'
-                              : memoryHealth?.codebaseMemory?.error || 'Waiting for binary'}
+                              : 'Awaiting initial index'}
                           </p>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                          {memoryHealth?.activity?.codebaseStats
+                            ? `${memoryHealth.activity.codebaseStats.reduce((s, r) => s + r.files, 0).toLocaleString()} files · ${memoryHealth.activity.codebaseStats.reduce((s, r) => s + r.nodes, 0).toLocaleString()} symbols`
+                            : 'Branch ' + (state.repoBranch || 'main')}
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                              OpenCode MCP Servers · Live Activity
-                            </h3>
-                            <button
-                              type="button"
-                              onClick={() => openMemoryExplorer('activity')}
-                              className="text-[11px] font-medium text-blue-400 hover:text-blue-300"
-                            >
-                              Full Feed
-                            </button>
+                      {/* Card 3: Daily Code & Doc Activity Heatmap */}
+                      <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2 flex flex-col justify-between min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                          <span className="truncate">Daily Code &amp; Doc Activity</span>
+                          <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 shrink-0">
+                            <span>Less</span>
+                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
+                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
+                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
+                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
+                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
+                            <span>More</span>
                           </div>
-                          {effectiveMcpServers.length ? (
-                            <div className="space-y-3">
-                              <div className="divide-y divide-slate-800/80">
-                                {effectiveMcpServers.map((srv) => {
-                                  const connected = srv.status === 'connected';
-                                  const srvAct = memoryHealth?.activity?.servers.find(
-                                    (a) => a.name === srv.name,
-                                  );
-                                  const lastEv = srvAct?.lastEvent;
-                                  return (
-                                    <div key={srv.name} className="py-2 space-y-1 text-xs">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="font-medium text-slate-200">
-                                          {getServiceDisplayName(srv.name)}
-                                        </span>
-                                        <span
-                                          className={`inline-flex items-center gap-1.5 font-mono ${
-                                            connected ? 'text-emerald-400' : 'text-amber-400'
-                                          }`}
-                                        >
-                                          {connected ? (
-                                            <CheckCircle2 className="w-3.5 h-3.5" />
-                                          ) : (
-                                            <XCircle className="w-3.5 h-3.5" />
-                                          )}
-                                          {srvAct?.activeOp
-                                            ? `active: ${srvAct.activeOp.op}`
-                                            : srv.status}
-                                        </span>
-                                      </div>
-                                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                                        <span className="truncate">
-                                          {srvAct?.stateLabel || 'Ready'}
-                                        </span>
-                                        {lastEv && (
-                                          <span className="font-mono text-slate-500 shrink-0">
-                                            last: {lastEv.op} · {formatRelTime(lastEv.ts)} (
-                                            {lastEv.durationMs}ms)
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              {memoryHealth?.activity && memoryHealth.activity.events.length > 0 && (
-                                <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                                  <div className="text-[11px] font-medium text-slate-400">
-                                    Recent Operations
-                                  </div>
-                                  <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
-                                    {memoryHealth.activity.events.map((ev: McpActivityEvent) => (
+                        </div>
+                        {state.activityHeatmap && state.activityHeatmap.length > 0 ? (() => {
+                          const allCells = state.activityHeatmap;
+                          const totalWeeks = Math.max(1, Math.floor(allCells.length / 7));
+                          const fitWeeks =
+                            heatmapWidth > 0 ? Math.floor((heatmapWidth + 4) / 14) : 14;
+                          const visibleWeeks = Math.max(8, Math.min(totalWeeks, fitWeeks));
+                          const visibleCells = allCells.slice(-visibleWeeks * 7);
+                          const columns: typeof visibleCells[] = [];
+                          for (let i = 0; i < visibleCells.length; i += 7) {
+                            columns.push(visibleCells.slice(i, i + 7));
+                          }
+                          return (
+                            <div ref={heatmapContainerRef} className="w-full overflow-hidden">
+                              <div
+                                className="flex items-stretch justify-between gap-1 w-full"
+                                role="grid"
+                                aria-label="Daily repository code and ADR activity matrix"
+                              >
+                                {columns.map((week, wIdx) => (
+                                  <div key={week[0]?.date || wIdx} className="flex flex-col gap-1 shrink-0">
+                                    {week.map((cell) => (
                                       <div
-                                        key={ev.id}
-                                        className="flex items-center justify-between gap-2 text-[11px] font-mono"
-                                      >
-                                        <span className="text-slate-300 truncate">
-                                          <span className="text-slate-500">
-                                            {getServiceDisplayName(ev.server)}:
-                                          </span>{' '}
-                                          <span className="text-blue-300">{ev.op}</span>{' '}
-                                          <span className="text-slate-400">({ev.target})</span>
-                                        </span>
-                                        <span className="text-slate-500 shrink-0 tabular-nums">
-                                          {formatRelTime(ev.ts)}
-                                        </span>
-                                      </div>
+                                        key={cell.date}
+                                        title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
+                                        className={`w-2.5 h-2.5 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
+                                      />
                                     ))}
                                   </div>
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <p className="text-xs text-slate-400">
-                              Automatic monitoring will populate as OpenCode and Architecture Memory settle.
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-3">
-                          <div className="space-y-2.5">
-                            <h3 className="text-sm font-semibold text-[#e5e9f0]">
-                              Environment &amp; Diagnostics
-                            </h3>
-                            <div className="space-y-1.5 text-xs">
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">ExoFactory Host</span>
-                                <span
-                                  className={`font-mono ${
-                                    state.hostMode === 'gateway'
-                                      ? 'text-emerald-400'
-                                      : state.hostMode === 'remote'
-                                        ? state.remoteConnected
-                                          ? 'text-emerald-400'
-                                          : 'text-amber-400'
-                                        : state.hostMode === 'standby'
-                                          ? 'text-blue-300'
-                                          : 'text-slate-300'
-                                  }`}
-                                >
-                                  {state.hostMode === 'gateway'
-                                    ? 'Direct Host (exosystems.net)'
-                                    : state.hostMode === 'remote'
-                                      ? `Remote (${state.remoteHost || 'exosystems.net'})`
-                                      : state.hostMode === 'standby'
-                                        ? 'Thin Standby'
-                                        : 'Local Container'}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">GITHUB_PAT</span>
-                                <span className={`font-mono ${state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'}`}>
-                                  {state.github.authenticated
-                                    ? 'Present'
-                                    : state.hostMode === 'gateway' || state.hostMode === 'remote'
-                                      ? 'Not set on host'
-                                      : 'Not set in container'}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">OPENCODE_API_KEY</span>
-                                <span className={`font-mono ${state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                  {state.github.opencodeKeyPresent
-                                    ? 'Present'
-                                    : state.hostMode === 'gateway' || state.hostMode === 'remote'
-                                      ? 'Optional (Free models active)'
-                                      : 'Not set in container'}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-400">GEMINI_API_KEY</span>
-                                <span className={`font-mono ${state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                  {state.github.geminiKeyPresent
-                                    ? 'Present'
-                                    : state.hostMode === 'gateway' || state.hostMode === 'remote'
-                                      ? 'Not set on host'
-                                      : 'Not set in container'}
-                                </span>
+                                ))}
                               </div>
                             </div>
-                          </div>
-
-                          {state.activityHeatmap && state.activityHeatmap.length > 0 && (() => {
-                            const allCells = state.activityHeatmap;
-                            const totalWeeks = Math.max(1, Math.floor(allCells.length / 7));
-                            const fitWeeks =
-                              heatmapWidth > 0 ? Math.floor((heatmapWidth + 4) / 14) : 16;
-                            const visibleWeeks = Math.max(8, Math.min(totalWeeks, fitWeeks));
-                            const visibleCells = allCells.slice(-visibleWeeks * 7);
-                            const columns: typeof visibleCells[] = [];
-                            for (let i = 0; i < visibleCells.length; i += 7) {
-                              columns.push(visibleCells.slice(i, i + 7));
-                            }
-                            return (
-                              <div className="space-y-1.5 pt-1 min-w-0">
-                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                                  <span className="truncate">
-                                    Daily Code &amp; Doc Activity{' '}
-                                    <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                                      ({visibleWeeks}w · {visibleWeeks * 7}d)
-                                    </span>
-                                  </span>
-                                  <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 shrink-0">
-                                    <span>Less</span>
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
-                                    <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
-                                    <span>More</span>
-                                  </div>
-                                </div>
-                                <div ref={heatmapContainerRef} className="w-full overflow-hidden">
-                                  <div
-                                    className="flex items-stretch justify-between gap-1 w-full"
-                                    role="grid"
-                                    aria-label="Daily repository code and ADR activity matrix"
-                                  >
-                                    {columns.map((week, wIdx) => (
-                                      <div key={week[0]?.date || wIdx} className="flex flex-col gap-1 shrink-0">
-                                        {week.map((cell) => (
-                                          <div
-                                            key={cell.date}
-                                            title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
-                                            className={`w-2.5 h-2.5 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
-                                          />
-                                        ))}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })()}
-
-                          <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5 text-xs">
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="text-slate-400">
-                                  Tool Inventory
-                                  {(state.queuedUpgrades?.length ?? 0) > 0 && (
-                                    <span className="ml-1.5 font-mono text-amber-300">
-                                      · {state.queuedUpgrades!.length} upgrade awaiting approval
-                                    </span>
-                                  )}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => openDocumentInReader('docs/tool-inventory.md')}
-                                  className="font-mono text-blue-400 hover:text-blue-300 truncate tabular-nums"
-                                >
-                                  {state.toolInventory
-                                    ? `${Object.keys(state.toolInventory.tools).length} tracked · ${state.toolInventory.history.length} log entries`
-                                    : 'View docs/tool-inventory.md'}
-                                </button>
-                              </div>
-                              {state.queuedUpgrades && state.queuedUpgrades.length > 0 && (
-                                <div className="rounded border border-amber-500/35 bg-amber-950/20 px-2.5 py-2 space-y-1.5">
-                                  {state.queuedUpgrades.map((upg) => (
-                                    <div
-                                      key={`inv-${upg.toolId}`}
-                                      className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                                    >
-                                      <span className="text-slate-200 font-mono truncate">
-                                        {upg.toolName}: {upg.currentVersion} -&gt; {upg.availableVersion}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={upgradingToolId === upg.toolId}
-                                        onClick={() => void handleApproveUpgrade(upg.toolId)}
-                                        className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-slate-100 font-medium disabled:opacity-50 shrink-0"
-                                      >
-                                        {upgradingToolId === upg.toolId ? 'Upgrading...' : 'Approve & Upgrade'}
-                                      </button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-slate-400">Service Monitor</span>
-                              <span className="font-mono text-emerald-400 truncate max-w-xs">
-                                {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
+                          );
+                        })() : (
+                          <div className="text-xs text-slate-500">Activity history populates from repository commits.</div>
+                        )}
                       </div>
                     </div>
                   </CollapsibleSectionCard>
@@ -3509,32 +3210,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {state.queuedUpgrades && state.queuedUpgrades.length > 0 && (
-                      <div className="rounded border border-amber-500/35 bg-amber-950/20 px-3 py-2.5 space-y-1.5">
-                        <div className="text-xs font-medium text-amber-200">
-                          Waiting Upgrades in Queue ({state.queuedUpgrades.length})
-                        </div>
-                        {state.queuedUpgrades.map((upg) => (
-                          <div
-                            key={`wf-${upg.toolId}`}
-                            className="flex flex-wrap items-center justify-between gap-2 text-xs"
-                          >
-                            <span className="font-mono text-slate-200">
-                              {upg.toolName}: {upg.currentVersion} -&gt; {upg.availableVersion}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={upgradingToolId === upg.toolId}
-                              onClick={() => void handleApproveUpgrade(upg.toolId)}
-                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-slate-100 font-medium disabled:opacity-50 shrink-0"
-                            >
-                              {upgradingToolId === upg.toolId ? 'Upgrading...' : 'Approve & Upgrade'}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                       {/* Left Column: Stacked Tiers (L, M, S, D) */}
                       <div className="space-y-3">
@@ -3585,7 +3260,7 @@ export default function App() {
                             {state.archon.decision?.model || 'local/julia-1-onnx'}
                           </div>
                           <p className="text-[11px] text-slate-400">
-                            Bundled {state.archon.decision?.params || '144.3M'} System-1 ONNX model (Apache-2.0) via local Decision Evaluator (no free decision model in OpenCode).
+                            Bundled {state.archon.decision?.params || '144.3M'} local CPU triage model via Decision Evaluator.
                           </p>
                         </div>
                       </div>
@@ -3600,34 +3275,6 @@ export default function App() {
                     </div>
                   </section>
 
-                  <CollapsibleSectionCard
-                    id="workflows-pool"
-                    title="Provider & Database Pool"
-                    icon={<Database className="w-4 h-4 text-blue-400" />}
-                    explanation="Encrypted multi-key inference pool (OpenCode, NVIDIA, OpenRouter) with automatic mid-session rotation and PostgreSQL 18 cluster failover."
-                    collapsed={!poolExpanded}
-                    helpOpen={isHeaderHelpOpen('panel-workflows-pool')}
-                    onToggleCollapse={() => toggleHeaderCollapsed('panel-workflows-pool', false)}
-                    onToggleHelp={() => toggleHeaderHelp('panel-workflows-pool')}
-                    rightMeta={
-                      <span className="text-[11px] font-mono text-slate-400">
-                        {(poolOverride || state.providerPool)?.entries.length ?? 0} entries
-                      </span>
-                    }
-                  >
-                    <ProviderPoolPanel
-                      pool={poolOverride || state.providerPool}
-                      readOnly={Boolean(
-                        gatewaySession?.gatewayRequired &&
-                          !gatewaySession.operatorAccess &&
-                          state.activeProject?.canWriteCanonical === false,
-                      )}
-                      onRefresh={refreshPoolState}
-                      onSaveEntry={handleSavePoolEntry}
-                      onDeleteEntry={handleDeletePoolEntry}
-                      onSyncNodes={handleSyncPoolNodes}
-                    />
-                  </CollapsibleSectionCard>
                 </div>
               )}
 
