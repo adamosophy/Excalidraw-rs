@@ -1,5 +1,5 @@
 ---
-status: "accepted"
+status: "amended"
 date: 2026-12-14
 updated: 2026-12-18
 decision-makers: owner (adamosophy@gmail.com, eurasiansonline@gmail.com)
@@ -53,8 +53,8 @@ ExoFactory currently configures a single AI execution provider (**OpenCode**) ba
 
 ## Implementation Notes (2026-12-18)
 
-* **Dynamic Free-Tier Model Catalogs (`server.ts`, `scripts/factory/opencode.jsonc`):** Replaced hardcoded 3-model NVIDIA and OpenRouter whitelists with cached live discovery (5-minute TTL) from `https://integrate.api.nvidia.com/v1/models` (using the pooled/environment NVIDIA key when available) and `https://openrouter.ai/api/v1/models` (strictly `$0/$0` text-output models excluding dynamic `-1` routers and audio-only models, deduplicating alias entries, sorted newest first). Live discovery writes synchronized whitelists to `opencode.jsonc` and feeds the unified **Free Tier Models** catalog and `/api/archon/config` validation.
-* **Full Click-to-Edit CRUD (`src/components/ProviderPoolPanel.tsx`):** Clicking an existing inference key slot or database node row loads its fields (`provider`, `label`, `priority`, `enabled`, `status`) into the inline form below for editing and saving. Secret values remain optional during edit so existing AES-256-GCM encrypted credentials are preserved when left blank.
+* **Zero-Exclusion Dynamic Model Catalogs (`server.ts`, `scripts/factory/opencode.jsonc`):** Replaced all hardcoded NVIDIA and OpenRouter whitelists with live cached discovery (5-minute TTL) from `https://integrate.api.nvidia.com/v1/models` (using the pooled/environment NVIDIA key when available) and `https://openrouter.ai/api/v1/models` (`$0/$0` free-tier models). **All** returned live models — including audio, multimodal, embedding, rerank, guard, and decision specialists — are retained without unilateral filtering or hardcoded ranking so specialized models remain available for review and task-specific routing.
+* **Full Click-to-Edit CRUD & Add Database Node (`src/components/ProviderPoolPanel.tsx`):** Clicking an existing inference key slot or database node row loads its fields (`provider`, `label`, `priority`, `enabled`, `status`) into the inline form below for editing and saving (preserving encrypted secrets when left blank). Added an inline **`Add Node`** form in the **PostgreSQL 18 Cluster Pool** so new Neon or PostgreSQL nodes can be registered directly from the UI. Row layouts place masked keys and priority inline beside larger labels for readability.
 
 ## More Information
 

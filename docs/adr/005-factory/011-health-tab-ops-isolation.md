@@ -1,5 +1,5 @@
 ---
-status: "accepted"
+status: "amended"
 date: 2026-12-18
 updated: 2026-12-18
 decision-makers: owner (adamosophy@gmail.com)
@@ -105,8 +105,10 @@ Once ExoFactory internals move to `Health`, **`Overview`** is reorganized into a
 
 ## Implementation Notes (2026-12-18)
 
-* **Services Panel Refinement (`src/components/HealthSurface.tsx`, `server.ts`):** Renamed `MCP Services · Live Activity` to **`Services · Live Activity`** (and outer section title to **`Services & Live Telemetry`**), expanded panel and operations feed height by ~30% (`340px`), and made the **Durable Session Engine** row collapsible/expandable matching the service rows above it.
+* **Services Panel Refinement (`src/components/HealthSurface.tsx`, `server.ts`):** Renamed `MCP Services · Live Activity` to **`Services · Live Activity`** (and outer section title to **`Services & Live Telemetry`**), expanded panel and operations feed height by ~30% (`340px`), moved the manual **Refresh** icon directly into the **Durable Session Engine** row header beside the active node label, and replaced the cramped boxed grid with a clean, box-free layout featuring visual quota/event bars and readable summary rows.
 * **Cached Live Database Metrics:** Added a 60-second server-side TTL cache around `/api/session/status` enriched with active pool node usage/version metadata and cached Pool Coordinator `/health` status (backup peer PG version and free RAM). Browsers read the cached snapshot rather than polling Neon directly, avoiding unnecessary serverless compute wake-ups.
+* **Runtime Upgrade Awareness & Human-Facing UI Copy:** Added a modest live upgrade indicator inside **Runtime & Orchestrator** when queued updates match the runtime/orchestrator components, and rewrote Health panel explanations in clear, approachable language explaining both what is displayed and when to use each control.
+* **Visual Engineering Snapshot & Telemetry Header (`src/components/EngineeringSnapshot.tsx`, `src/components/ActivityMetricsTabs.tsx`):** Redesigned **Architecture Memory** as an interactive SVG module dependency ring and **Code Structure Index** as a proportional SVG treemap with larger breathable framing and a DB-persisted **Tabs / Grid** toggle matching **Telemetry** (renamed from `Service Telemetry` and matched to standard UI heading scale).
 
 ## More Information
 

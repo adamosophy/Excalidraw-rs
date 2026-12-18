@@ -2461,30 +2461,6 @@ let cachedFreeRegistry: { fetchedAt: number; freeIds: Set<string> } | null = nul
 let cachedNvidiaModels: { fetchedAt: number; ids: string[] } | null = null;
 let cachedOpenRouterModels: { fetchedAt: number; ids: string[] } | null = null;
 
-const NON_CHAT_NVIDIA_PATTERN =
-  /(embed|rerank|reward|parse|ocr|guard|shield|safety|clip|sdxl|flux|whisper|tts|asr|retriever|deplot|neva|kosmos|video-detector|gliner|pii|calibration|decider|translate)/i;
-
-function nvidiaModelRank(id: string): number {
-  const s = id.toLowerCase();
-  if (s.includes('glm-5')) return 1;
-  if (s.includes('nemotron-3.5-super')) return 2;
-  if (s.includes('nemotron-3.5-lightning')) return 3;
-  if (s.includes('nemotron-3-ultra')) return 4;
-  if (s.includes('kimi-k3')) return 5;
-  if (s.includes('qwen4')) return 6;
-  if (s.includes('minimax-m3')) return 7;
-  if (s.includes('step-5')) return 8;
-  if (s.includes('laguna')) return 9;
-  if (s.includes('nemotron-3-nano')) return 10;
-  if (s.includes('nemotron-3.5')) return 11;
-  if (s.includes('inkling-2')) return 12;
-  if (s.includes('cosmos-reason')) return 13;
-  if (s.includes('gemma-4')) return 14;
-  if (s.includes('gemma-3')) return 15;
-  if (s.includes('starcoder')) return 16;
-  return 50;
-}
-
 async function resolveProviderKeyForCatalog(provider: string): Promise<string> {
   const env = loadFactoryEnv();
   const envKey =
@@ -2532,18 +2508,12 @@ async function fetchLiveNvidiaFreeModels(force = false): Promise<string[]> {
     const rawIds = Array.isArray(data.data)
       ? data.data.map((m) => String(m.id || '').trim()).filter(Boolean)
       : [];
-    const filtered = Array.from(
-      new Set(rawIds.filter((id) => !NON_CHAT_NVIDIA_PATTERN.test(id))),
-    ).sort((a, b) => {
-      const ra = nvidiaModelRank(a);
-      const rb = nvidiaModelRank(b);
-      if (ra !== rb) return ra - rb;
-      return a.localeCompare(b);
-    });
-    if (filtered.length > 0) {
-      cachedNvidiaModels = { fetchedAt: Date.now(), ids: filtered };
+    // Retain every live model returned by the provider (no unilateral filtering or ranking).
+    const allIds = Array.from(new Set(rawIds)).sort((a, b) => a.localeCompare(b));
+    if (allIds.length > 0) {
+      cachedNvidiaModels = { fetchedAt: Date.now(), ids: allIds };
     }
-    return filtered;
+    return allIds;
   } catch {
     return cachedNvidiaModels?.ids ?? [];
   }
@@ -2570,27 +2540,22 @@ async function fetchLiveOpenRouterFreeModels(force = false): Promise<string[]> {
         id?: string;
         created?: number;
         pricing?: { prompt?: string | number; completion?: string | number };
-        architecture?: { output_modalities?: string[] };
       }>;
     };
     const items = Array.isArray(data.data) ? data.data : [];
+    // Retain every zero-cost ($0/$0) live model including audio, multimodal, and specialist aliases.
     const freeEntries = items
       .filter((m) => {
         const id = String(m.id || '').trim();
-        if (!id || id.startsWith('~')) return false;
-        if (/lyria/i.test(id)) return false;
+        if (!id) return false;
         const p = String(m.pricing?.prompt ?? '');
         const c = String(m.pricing?.completion ?? '');
-        if (p !== '0' || c !== '0') return false;
-        const outs = m.architecture?.output_modalities;
-        if (Array.isArray(outs) && outs.length > 0 && !outs.includes('text')) return false;
-        return true;
+        return p === '0' && c === '0';
       })
       .sort((a, b) => {
-        const aRouter = a.id === 'openrouter/free' ? 1 : 0;
-        const bRouter = b.id === 'openrouter/free' ? 1 : 0;
-        if (aRouter !== bRouter) return aRouter - bRouter;
-        return (Number(b.created) || 0) - (Number(a.created) || 0);
+        const diff = (Number(b.created) || 0) - (Number(a.created) || 0);
+        if (diff !== 0) return diff;
+        return String(a.id || '').localeCompare(String(b.id || ''));
       });
     const ids = Array.from(new Set(freeEntries.map((m) => String(m.id || '').trim()).filter(Boolean)));
     if (ids.length > 0) {

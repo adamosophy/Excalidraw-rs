@@ -37,6 +37,7 @@ import {
   GitActivitySectionHeader,
   type DateSortDirection,
 } from './components/GitActivitySectionHeader';
+import { EngineeringSnapshot } from './components/EngineeringSnapshot';
 import { HealthSurface } from './components/HealthSurface';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
@@ -1390,10 +1391,13 @@ export default function App() {
     serviceKind: 'inference' | 'database';
     provider: string;
     label: string;
+    roleOrTier?: string;
+    endpointUrl?: string;
     secret?: string;
     priority: number;
     enabled?: boolean;
     status?: string;
+    metadata?: Record<string, unknown>;
   }): Promise<boolean> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (githubSessionRef.current) headers['X-GitHub-Session'] = githubSessionRef.current;
@@ -2919,186 +2923,22 @@ export default function App() {
 
               {activeTab === 'overview' && state && (
                 <div className="space-y-6">
-                  {/* Project-First Engineering Snapshot (ExoFactory internal ops isolated to Health tab) */}
-                  <CollapsibleSectionCard
-                    id="panel-overview-snapshot"
-                    title={`${state.activeProject?.name || 'Excalidraw-rs'} Engineering Snapshot`}
-                    titleClassName="text-sm font-semibold text-[#e5e9f0]"
-                    explanation="Repository-focused summary of Architecture Memory coverage, indexed code structure, and daily code and documentation velocity."
+                  <EngineeringSnapshot
+                    state={state}
+                    memoryHealth={memoryHealth}
+                    crateCounts={crateCounts}
                     collapsed={!snapshotExpanded}
                     helpOpen={isHeaderHelpOpen('panel-overview-snapshot')}
+                    gridMode={isHeaderCollapsed('panel-overview-snapshot-grid', true)}
+                    heatmapWidth={heatmapWidth}
+                    heatmapContainerRef={heatmapContainerRef}
                     onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-snapshot', false)}
                     onToggleHelp={() => toggleHeaderHelp('panel-overview-snapshot')}
-                    rightMeta={
-                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        {crateCounts.verified} verified · {crateCounts.written} written · {crateCounts.planned} planned
-                      </span>
-                    }
-                  >
-                    <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
-                      {/* Card 1: Architecture Memory */}
-                      <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5 flex flex-col justify-between">
-                        <div className="flex items-center justify-between text-xs text-slate-400">
-                          <span>Architecture Memory</span>
-                          <button
-                            type="button"
-                            onClick={() => openMemoryExplorer('graph')}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
-                          >
-                            <Database className="w-3.5 h-3.5" />
-                            <span>Explore</span>
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openMemoryExplorer('graph')}
-                            className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors cursor-pointer"
-                          >
-                            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                              {memoryHealth?.architectureGraph?.crates ?? state.crates.length}
-                            </div>
-                            <div className="text-[11px] text-slate-400">Modules</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openMemoryExplorer('docs')}
-                            className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors cursor-pointer"
-                          >
-                            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                              {memoryHealth?.architectureGraph?.docs ?? state.documents.length}
-                            </div>
-                            <div className="text-[11px] text-slate-400">Docs</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openMemoryExplorer('lessons')}
-                            className="p-2 rounded border border-slate-800 bg-slate-900/70 hover:border-blue-500/60 text-left transition-colors cursor-pointer"
-                          >
-                            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                              {memoryHealth?.architectureGraph?.lessons ?? 0}
-                            </div>
-                            <div className="text-[11px] text-slate-400">Lessons</div>
-                          </button>
-                        </div>
-                        {(() => {
-                          const total = Math.max(1, crateCounts.verified + crateCounts.written + crateCounts.planned);
-                          return (
-                            <div className="h-3.5 rounded-md bg-slate-900 overflow-hidden flex">
-                              {crateCounts.verified > 0 && (
-                                <div
-                                  className="h-full bg-emerald-500"
-                                  style={{ width: `${(crateCounts.verified / total) * 100}%` }}
-                                  title={`${crateCounts.verified} verified`}
-                                />
-                              )}
-                              {crateCounts.written > 0 && (
-                                <div
-                                  className="h-full bg-amber-400"
-                                  style={{ width: `${(crateCounts.written / total) * 100}%` }}
-                                  title={`${crateCounts.written} code written`}
-                                />
-                              )}
-                              {crateCounts.planned > 0 && (
-                                <div
-                                  className="h-full bg-slate-700"
-                                  style={{ width: `${(crateCounts.planned / total) * 100}%` }}
-                                  title={`${crateCounts.planned} planned`}
-                                />
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </div>
-
-                      {/* Card 2: Code Structure Index */}
-                      <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2.5 flex flex-col justify-between">
-                        <div className="flex items-center justify-between text-xs text-slate-400">
-                          <span>Code Structure Index</span>
-                          <button
-                            type="button"
-                            onClick={() => openMemoryExplorer('activity')}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
-                          >
-                            <Layers className="w-3.5 h-3.5" />
-                            <span>Coverage</span>
-                          </button>
-                        </div>
-                        <div>
-                          <p className="font-mono text-base font-semibold text-[#e5e9f0] tabular-nums">
-                            {memoryHealth?.codebaseMemory?.ok
-                              ? `${(memoryHealth.codebaseMemory.projects || []).length} indexed repos`
-                              : 'Pending index'}
-                          </p>
-                          <p
-                            className="mt-1 text-xs text-slate-400 truncate"
-                            title={(memoryHealth?.codebaseMemory?.projects || []).join(', ') || ''}
-                          >
-                            {memoryHealth?.codebaseMemory?.ok
-                              ? (memoryHealth.codebaseMemory.projects || []).map(formatRepoLabel).join(' · ') ||
-                                'Initialized'
-                              : 'Awaiting initial index'}
-                          </p>
-                        </div>
-                        <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                          {memoryHealth?.activity?.codebaseStats
-                            ? `${memoryHealth.activity.codebaseStats.reduce((s, r) => s + r.files, 0).toLocaleString()} files · ${memoryHealth.activity.codebaseStats.reduce((s, r) => s + r.nodes, 0).toLocaleString()} symbols`
-                            : 'Branch ' + (state.repoBranch || 'main')}
-                        </div>
-                      </div>
-
-                      {/* Card 3: Daily Code & Doc Activity Heatmap */}
-                      <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/50 space-y-2 flex flex-col justify-between min-w-0">
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                          <span className="truncate">Daily Code &amp; Doc Activity</span>
-                          <div className="inline-flex items-center gap-1 text-[10px] text-slate-500 shrink-0">
-                            <span>Less</span>
-                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-slate-800/80 border-slate-800" />
-                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-950 border-emerald-800/70" />
-                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-700/80 border-emerald-600/60" />
-                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-500/85 border-emerald-400/70" />
-                            <span className="w-2.5 h-2.5 rounded-[2px] border bg-emerald-400 border-emerald-300" />
-                            <span>More</span>
-                          </div>
-                        </div>
-                        {state.activityHeatmap && state.activityHeatmap.length > 0 ? (() => {
-                          const allCells = state.activityHeatmap;
-                          const totalWeeks = Math.max(1, Math.floor(allCells.length / 7));
-                          const fitWeeks =
-                            heatmapWidth > 0 ? Math.floor((heatmapWidth + 4) / 14) : 14;
-                          const visibleWeeks = Math.max(8, Math.min(totalWeeks, fitWeeks));
-                          const visibleCells = allCells.slice(-visibleWeeks * 7);
-                          const columns: typeof visibleCells[] = [];
-                          for (let i = 0; i < visibleCells.length; i += 7) {
-                            columns.push(visibleCells.slice(i, i + 7));
-                          }
-                          return (
-                            <div ref={heatmapContainerRef} className="w-full overflow-hidden">
-                              <div
-                                className="flex items-stretch justify-between gap-1 w-full"
-                                role="grid"
-                                aria-label="Daily repository code and ADR activity matrix"
-                              >
-                                {columns.map((week, wIdx) => (
-                                  <div key={week[0]?.date || wIdx} className="flex flex-col gap-1 shrink-0">
-                                    {week.map((cell) => (
-                                      <div
-                                        key={cell.date}
-                                        title={`${cell.date}: ${cell.count} updates (${cell.codeCount} code · ${cell.docCount} docs/ADRs · ${cell.commits} commits)`}
-                                        className={`w-2.5 h-2.5 rounded-[2px] border transition-colors ${getHeatmapSquareClass(cell.count)}`}
-                                      />
-                                    ))}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        })() : (
-                          <div className="text-xs text-slate-500">Activity history populates from repository commits.</div>
-                        )}
-                      </div>
-                    </div>
-                  </CollapsibleSectionCard>
+                    onToggleGridMode={() => toggleHeaderCollapsed('panel-overview-snapshot-grid', true)}
+                    onOpenMemoryExplorer={openMemoryExplorer}
+                    formatRepoLabel={formatRepoLabel}
+                    getHeatmapSquareClass={getHeatmapSquareClass}
+                  />
 
                   {/* Rust Workspace Architecture Modules Table with 3-State Lights */}
                   <CollapsibleSectionCard

@@ -28,10 +28,13 @@ export interface ProviderPoolPanelProps {
     serviceKind: 'inference' | 'database';
     provider: string;
     label: string;
+    roleOrTier?: string;
+    endpointUrl?: string;
     secret?: string;
     priority: number;
     enabled?: boolean;
     status?: string;
+    metadata?: Record<string, unknown>;
   }) => Promise<boolean>;
   onDeleteEntry: (entryId: string) => Promise<void>;
   onSyncNodes: () => Promise<void>;
@@ -215,7 +218,14 @@ export function ProviderPoolPanel({
   const [submitting, setSubmitting] = useState(false);
 
   const [editingDb, setEditingDb] = useState<PoolEntrySummary | null>(null);
+  const [addingDb, setAddingDb] = useState(false);
+  const [dbProvider, setDbProvider] = useState('neon');
   const [dbLabel, setDbLabel] = useState('');
+  const [dbRole, setDbRole] = useState('serverless-pool');
+  const [dbEndpoint, setDbEndpoint] = useState('');
+  const [dbProjectId, setDbProjectId] = useState('');
+  const [dbBranch, setDbBranch] = useState('main');
+  const [dbSecret, setDbSecret] = useState('');
   const [dbPriority, setDbPriority] = useState('50');
   const [dbEnabled, setDbEnabled] = useState(true);
   const [savingDb, setSavingDb] = useState(false);
@@ -373,34 +383,73 @@ export function ProviderPoolPanel({
 
   const startEditDb = (db: PoolEntrySummary) => {
     if (readOnly) return;
+    setAddingDb(false);
     setEditingDb(db);
+    setDbProvider(db.provider.toLowerCase());
     setDbLabel(db.label);
+    setDbRole(db.roleOrTier || 'pool-node');
+    setDbEndpoint(db.endpointUrl || '');
+    setDbProjectId(typeof db.metadata?.projectId === 'string' ? db.metadata.projectId : '');
+    setDbBranch(typeof db.metadata?.branchName === 'string' ? db.metadata.branchName : 'main');
+    setDbSecret('');
     setDbPriority(String(db.priority ?? 50));
     setDbEnabled(db.enabled);
   };
 
+  const startAddDb = () => {
+    if (readOnly) return;
+    setEditingDb(null);
+    setAddingDb(true);
+    setDbProvider('neon');
+    setDbLabel('');
+    setDbRole('serverless-pool');
+    setDbEndpoint('');
+    setDbProjectId('');
+    setDbBranch('main');
+    setDbSecret('');
+    setDbPriority('60');
+    setDbEnabled(true);
+  };
+
+  const closeDbForm = () => {
+    setEditingDb(null);
+    setAddingDb(false);
+    setDbSecret('');
+  };
+
   const handleSaveDb = async (e: FormEvent) => {
     e.preventDefault();
-    if (readOnly || !editingDb || savingDb) return;
+    if (readOnly || (!editingDb && !addingDb) || savingDb) return;
     const cleanLabel = dbLabel.trim();
     if (!cleanLabel) return;
+    const trimmedSecret = dbSecret.trim();
+    if (addingDb && dbProvider === 'neon' && !dbProjectId.trim()) return;
     setSavingDb(true);
     try {
+      const metadata: Record<string, unknown> = editingDb?.metadata ? { ...editingDb.metadata } : {};
+      if (dbProvider === 'neon') {
+        if (dbProjectId.trim()) metadata.projectId = dbProjectId.trim();
+        if (dbBranch.trim()) metadata.branchName = dbBranch.trim();
+      }
       const ok = await onSaveEntry({
-        entryId: editingDb.entryId,
+        ...(editingDb ? { entryId: editingDb.entryId } : {}),
         serviceKind: 'database',
-        provider: editingDb.provider,
+        provider: dbProvider,
         label: cleanLabel,
+        roleOrTier: dbRole.trim() || (dbProvider === 'neon' ? 'serverless-pool' : 'pool-node'),
+        ...(dbEndpoint.trim() ? { endpointUrl: dbEndpoint.trim() } : {}),
+        ...(trimmedSecret ? { secret: trimmedSecret } : {}),
+        ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
         priority: Math.max(1, Math.min(999, Number(dbPriority) || 50)),
         enabled: dbEnabled,
         status: dbEnabled
-          ? editingDb.status === 'disabled'
-            ? 'healthy'
-            : editingDb.status
+          ? editingDb && editingDb.status !== 'disabled'
+            ? editingDb.status
+            : 'healthy'
           : 'disabled',
       });
       if (ok) {
-        setEditingDb(null);
+        closeDbForm();
       }
     } finally {
       setSavingDb(false);
@@ -567,41 +616,45 @@ export function ProviderPoolPanel({
                           : 'border-slate-800 bg-slate-900/45'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <ProviderAvatar provider={entry.provider} kind="inference" />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-semibold text-slate-200 truncate">
-                            {getCleanEntryTitle(entry)}
+                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                        <span className="text-[13px] font-semibold text-slate-100 truncate">
+                          {getCleanEntryTitle(entry)}
+                        </span>
+                        <span className="text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap">
+                          {entry.secretPreview || '****'}
+                        </span>
+                        <span className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                          P{entry.priority}
+                        </span>
+                        {entry.failureCount > 0 && (
+                          <span className="text-xs font-mono text-amber-300 tabular-nums whitespace-nowrap">
+                            {entry.failureCount} err
                           </span>
-                          {isHealthy ? (
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${getStatusDotClass(
-                                entry.status,
-                                entry.enabled,
-                              )}`}
-                              title={statusLabel}
-                              aria-label={statusLabel}
-                            />
-                          ) : (
-                            <span
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 ${getStatusBadgeClass(
-                                entry.status,
-                                entry.enabled,
-                              )}`}
-                            >
-                              {statusLabel}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-[11px] font-mono text-slate-400">
-                          <span>{entry.secretPreview || '****'}</span>
-                          <span>P{entry.priority}</span>
-                          {entry.failureCount > 0 && (
-                            <span className="text-amber-300">{entry.failureCount} err</span>
-                          )}
-                          {entry.secretSource === 'env' && <span>env</span>}
-                        </div>
+                        )}
+                        {entry.secretSource === 'env' && (
+                          <span className="text-xs text-slate-500 whitespace-nowrap">host env</span>
+                        )}
+                        {isHealthy ? (
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 self-center ${getStatusDotClass(
+                              entry.status,
+                              entry.enabled,
+                            )}`}
+                            title={statusLabel}
+                            aria-label={statusLabel}
+                          />
+                        ) : (
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[11px] font-medium shrink-0 self-center ${getStatusBadgeClass(
+                              entry.status,
+                              entry.enabled,
+                            )}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        )}
                       </div>
                     </div>
                     {isEditable && (
@@ -763,20 +816,30 @@ export function ProviderPoolPanel({
               <h4 className="text-xs font-semibold text-[#e5e9f0]">PostgreSQL 18 Cluster Pool</h4>
             </div>
             {!readOnly && (
-              <button
-                type="button"
-                disabled={syncingNodes || !pool?.coordinatorConfigured}
-                title={
-                  pool?.coordinatorConfigured
-                    ? 'Synchronize active Neon databases to standby backup peer'
-                    : 'Pool coordinator is not connected'
-                }
-                onClick={() => void handleTriggerSync()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingNodes ? 'animate-spin' : ''}`} />
-                <span>{syncingNodes ? 'Syncing...' : 'Sync Backup Peer'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={startAddDb}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Node</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingNodes || !pool?.coordinatorConfigured}
+                  title={
+                    pool?.coordinatorConfigured
+                      ? 'Copy active Neon databases to the standby backup peer'
+                      : 'Pool coordinator is not connected'
+                  }
+                  onClick={() => void handleTriggerSync()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-slate-700 text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingNodes ? 'animate-spin' : ''}`} />
+                  <span>{syncingNodes ? 'Syncing...' : 'Sync Backup Peer'}</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -793,7 +856,7 @@ export function ProviderPoolPanel({
                 const statusLabel = formatStatusLabel(db);
                 const pct =
                   typeof db.usageRatio === 'number' && Number.isFinite(db.usageRatio)
-                    ? `${Math.round(db.usageRatio * 100)}% compute`
+                    ? `${Math.round(db.usageRatio * 100)}% used`
                     : null;
                 const pgVer =
                   db.metadata && typeof db.metadata.pgVersion === 'string'
@@ -825,39 +888,45 @@ export function ProviderPoolPanel({
                           : 'border-slate-800 bg-slate-900/45'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <ProviderAvatar provider={db.provider} kind="database" />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold text-slate-100 truncate">
-                            {db.label}
+                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                        <span className="text-[13px] font-mono font-semibold text-slate-100 truncate">
+                          {db.label}
+                        </span>
+                        <span className="text-xs font-mono text-slate-400 whitespace-nowrap">
+                          {pgVer}
+                        </span>
+                        <span className="text-xs text-slate-400 whitespace-nowrap">
+                          {db.roleOrTier || 'pool-node'}
+                        </span>
+                        <span className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                          P{db.priority}
+                        </span>
+                        {pct && (
+                          <span className="text-xs font-mono text-slate-300 tabular-nums whitespace-nowrap">
+                            {pct}
                           </span>
-                          {isHealthy ? (
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${getStatusDotClass(
-                                db.status,
-                                db.enabled,
-                              )}`}
-                              title={statusLabel}
-                              aria-label={statusLabel}
-                            />
-                          ) : (
-                            <span
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 ${getStatusBadgeClass(
-                                db.status,
-                                db.enabled,
-                              )}`}
-                            >
-                              {statusLabel}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-[11px] font-mono text-slate-400">
-                          <span>{pgVer}</span>
-                          <span>{db.roleOrTier || 'pool-node'}</span>
-                          <span>P{db.priority}</span>
-                          {pct && <span>{pct}</span>}
-                        </div>
+                        )}
+                        {isHealthy ? (
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 self-center ${getStatusDotClass(
+                              db.status,
+                              db.enabled,
+                            )}`}
+                            title={statusLabel}
+                            aria-label={statusLabel}
+                          />
+                        ) : (
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[11px] font-medium shrink-0 self-center ${getStatusBadgeClass(
+                              db.status,
+                              db.enabled,
+                            )}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -866,31 +935,90 @@ export function ProviderPoolPanel({
             </div>
           )}
 
-          {!readOnly && editingDb && (
+          {!readOnly && (editingDb || addingDb) && (
             <form
               onSubmit={(e) => void handleSaveDb(e)}
-              className="pt-2 border-t border-slate-800/80 space-y-2"
+              className="pt-2.5 border-t border-slate-800/80 space-y-2.5"
             >
-              <div className="flex items-center justify-between gap-2 text-[11px] text-blue-300">
-                <span className="truncate font-medium">Editing node: {editingDb.label}</span>
+              <div className="flex items-center justify-between gap-2 text-xs text-blue-300">
+                <span className="truncate font-medium">
+                  {editingDb ? `Editing node: ${editingDb.label}` : 'Add database node'}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setEditingDb(null)}
+                  onClick={closeDbForm}
                   className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                   <span>Cancel</span>
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={dbProvider}
+                  disabled={Boolean(editingDb)}
+                  onChange={(e) => setDbProvider(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-60"
+                >
+                  <option value="neon">Neon</option>
+                  <option value="postgresql">PostgreSQL</option>
+                </select>
                 <input
                   type="text"
                   value={dbLabel}
                   onChange={(e) => setDbLabel(e.target.value)}
-                  placeholder="Node label"
+                  placeholder="Node label (e.g. neon-eu-03)"
                   required
-                  className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-blue-500"
+                  className="px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                 />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={dbRole}
+                  onChange={(e) => setDbRole(e.target.value)}
+                  placeholder="Role (e.g. serverless-pool)"
+                  className="px-2.5 py-1.5 text-xs rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                />
+                {dbProvider === 'neon' ? (
+                  <input
+                    type="text"
+                    value={dbProjectId}
+                    onChange={(e) => setDbProjectId(e.target.value)}
+                    placeholder="Neon Project ID"
+                    required={addingDb}
+                    className="px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={dbEndpoint}
+                    onChange={(e) => setDbEndpoint(e.target.value)}
+                    placeholder="Connection URL (postgresql://...)"
+                    className="px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                )}
+              </div>
+              {dbProvider === 'neon' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={dbBranch}
+                    onChange={(e) => setDbBranch(e.target.value)}
+                    placeholder="Branch name (default: main)"
+                    className="px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={dbSecret}
+                    onChange={(e) => setDbSecret(e.target.value)}
+                    placeholder={editingDb ? 'Leave blank to keep API key' : 'Neon API key (optional if shared)'}
+                    className="px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="number"
                   min={1}
@@ -915,11 +1043,11 @@ export function ProviderPoolPanel({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingDb || !dbLabel.trim()}
+                  disabled={savingDb || !dbLabel.trim() || (addingDb && dbProvider === 'neon' && !dbProjectId.trim())}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50 cursor-pointer"
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{savingDb ? 'Saving...' : 'Save Changes'}</span>
+                  {editingDb ? <Save className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  <span>{savingDb ? 'Saving...' : editingDb ? 'Save Changes' : 'Add Node'}</span>
                 </button>
               </div>
             </form>

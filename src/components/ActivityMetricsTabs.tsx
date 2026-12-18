@@ -815,11 +815,11 @@ export function ActivityMetricsTabs({
 
   if (gridMode) {
     return (
-      <section aria-label={scope === 'project' ? 'Architecture & Code Coverage' : 'Service Telemetry Insights'} className="space-y-4">
-        <div className="flex items-center justify-between gap-3 px-1">
-          <span className="text-[11px] font-medium text-slate-400 truncate min-w-0">
-            {scope === 'project' ? 'Architecture & Code Coverage' : scope === 'ops' ? 'Service Telemetry' : 'Telemetry Overview'}
-          </span>
+      <section aria-label={scope === 'project' ? 'Architecture & Code Coverage' : scope === 'ops' ? 'Telemetry' : 'Telemetry Overview'} className="space-y-4">
+        <div className="flex items-center justify-between gap-3 px-0.5">
+          <h3 className="text-sm font-semibold text-[#e5e9f0] truncate min-w-0">
+            {scope === 'project' ? 'Architecture & Code Coverage' : scope === 'ops' ? 'Telemetry' : 'Telemetry Overview'}
+          </h3>
           {renderLayoutToggle(false)}
         </div>
 

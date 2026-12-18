@@ -85,10 +85,13 @@ export interface HealthSurfaceProps {
     serviceKind: 'inference' | 'database';
     provider: string;
     label: string;
+    roleOrTier?: string;
+    endpointUrl?: string;
     secret?: string;
     priority: number;
     enabled?: boolean;
     status?: string;
+    metadata?: Record<string, unknown>;
   }) => Promise<boolean>;
   onDeletePoolEntry: (entryId: string) => Promise<void>;
   onSyncPoolNodes: () => Promise<void>;
@@ -273,7 +276,7 @@ export function HealthSurface({
         id="panel-health-upgrades"
         title="Component Inventory & Upgrade Queue"
         icon={<Wrench className="w-4 h-4 text-amber-400" />}
-        explanation="Central queue for reviewing and approving component updates across ExoFactory's memory services, session engine, evaluator, orchestrator, and runtime tools, together with the full historical upgrade log."
+        explanation="Check what versions of ExoFactory's core tools are installed and approve waiting updates here. Nothing upgrades automatically — review a waiting release below and click Approve & Upgrade when you're ready to apply it."
         collapsed={upgradesCollapsed}
         helpOpen={isHeaderHelpOpen('panel-health-upgrades')}
         onToggleCollapse={() => toggleHeaderCollapsed('panel-health-upgrades', false)}
@@ -431,7 +434,7 @@ export function HealthSurface({
         id="panel-health-services"
         title="Services & Live Telemetry"
         icon={<Server className="w-4 h-4 text-emerald-400" />}
-        explanation="Live status for ExoFactory's background services, durable session storage engine with cached database metrics, recent service operations, and operational latency/offload metrics."
+        explanation="See at a glance whether ExoFactory's background helpers and active session database are running smoothly. Click any row to inspect what it does, its live database capacity, or recent activity. Use the Refresh icon beside the database name if you want an immediate check instead of waiting for the 60-second snapshot."
         collapsed={servicesCollapsed}
         helpOpen={isHeaderHelpOpen('panel-health-services')}
         onToggleCollapse={() => toggleHeaderCollapsed('panel-health-services', false)}
@@ -510,7 +513,7 @@ export function HealthSurface({
                   );
                 })}
 
-                {/* Collapsible Durable Session Engine Row with Cached Live DB Metrics */}
+                {/* Collapsible Durable Session Engine Row with Header-Inline Refresh & Box-Free Visual Metrics */}
                 {(() => {
                   const dbExpanded = Boolean(expandedServers['durable-session-engine']);
                   const activeNodeLabel =
@@ -529,6 +532,19 @@ export function HealthSurface({
                       : typeof poolDbMatch?.usageRatio === 'number'
                         ? poolDbMatch.usageRatio
                         : null;
+                  const usedPct = usageRatio !== null ? Math.min(100, Math.max(0, Math.round(usageRatio * 100))) : null;
+                  const quotaBarColor =
+                    usedPct === null
+                      ? 'bg-slate-600'
+                      : usedPct >= 85
+                        ? 'bg-rose-500'
+                        : usedPct >= 65
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-500';
+                  const totalEv = sessionStatus?.totalEvents ?? 0;
+                  const sharedEv = sessionStatus?.sharedEvents ?? totalEv;
+                  const personalEv = sessionStatus?.personalEvents ?? Math.max(0, totalEv - sharedEv);
+                  const sharedPct = totalEv > 0 ? Math.round((sharedEv / totalEv) * 100) : 100;
                   const pgVer =
                     sessionStatus?.activeNodeMetrics?.pgVersion ||
                     (typeof poolDbMatch?.metadata?.pgVersion === 'string'
@@ -540,132 +556,176 @@ export function HealthSurface({
                       ? poolDbMatch.metadata.region
                       : null);
                   const coord = sessionStatus?.coordinatorHealth;
+                  const peerFreePct =
+                    coord?.freeMb != null && coord?.totalMb && coord.totalMb > 0
+                      ? Math.round((coord.freeMb / coord.totalMb) * 100)
+                      : null;
                   return (
                     <div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedServers((prev) => ({
-                            ...prev,
-                            'durable-session-engine': !prev['durable-session-engine'],
-                          }))
-                        }
-                        aria-expanded={dbExpanded}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/55 transition-colors text-xs cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-900/55 transition-colors">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedServers((prev) => ({
+                              ...prev,
+                              'durable-session-engine': !prev['durable-session-engine'],
+                            }))
+                          }
+                          aria-expanded={dbExpanded}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        >
                           {dbExpanded ? (
                             <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           ) : (
                             <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           )}
                           <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          <span className="font-medium text-slate-200 truncate">
+                          <span className="text-[13px] font-medium text-slate-200 truncate">
                             Durable Session Engine
                           </span>
-                          <span className="text-[11px] font-mono text-slate-400 truncate hidden sm:inline">
+                          <span className="text-xs font-mono text-slate-400 truncate hidden sm:inline">
                             {activeNodeLabel}
                           </span>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0 ${
-                            sessionStatus?.engine === 'postgres'
-                              ? 'text-emerald-400'
-                              : sessionStatus?.ok
-                                ? 'text-amber-300'
-                                : 'text-slate-400'
-                          }`}
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>
-                            {sessionStatus
-                              ? sessionStatus.engine === 'postgres'
-                                ? 'PostgreSQL'
-                                : 'SQLite'
-                              : 'checking'}
+                        </button>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={refreshingDbMetrics}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void loadSessionStatus(true);
+                            }}
+                            aria-label="Refresh database metrics"
+                            title="Refresh live database snapshot now"
+                            className="inline-flex items-center justify-center p-1 rounded border border-slate-800 text-slate-400 hover:text-slate-100 hover:border-slate-600 hover:bg-slate-800/80 disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${refreshingDbMetrics ? 'animate-spin' : ''}`}
+                            />
+                          </button>
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-mono text-xs shrink-0 ${
+                              sessionStatus?.engine === 'postgres'
+                                ? 'text-emerald-400'
+                                : sessionStatus?.ok
+                                  ? 'text-amber-300'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>
+                              {sessionStatus
+                                ? sessionStatus.engine === 'postgres'
+                                  ? 'PostgreSQL'
+                                  : 'SQLite'
+                                : 'checking'}
+                            </span>
                           </span>
-                        </span>
-                      </button>
+                        </div>
+                      </div>
 
                       {dbExpanded && (
-                        <div className="px-4 py-3 bg-slate-900/45 border-t border-slate-800/60 space-y-2.5 text-xs">
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
-                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
-                              <div className="text-slate-500">Active Node</div>
-                              <div className="font-mono text-slate-200 truncate">
-                                {activeNodeLabel}
-                                {pgVer ? ` · PG ${pgVer}` : ''}
+                        <div className="px-5 py-4 bg-slate-900/40 border-t border-slate-800/60 space-y-4">
+                          {/* Visual Meters (box-free) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                            <div className="space-y-1.5">
+                              <div className="flex items-baseline justify-between gap-2 text-xs">
+                                <span className="text-slate-300 font-medium">Compute Allowance</span>
+                                <span className="font-mono text-slate-200 tabular-nums">
+                                  {usedPct !== null ? `${usedPct}% used` : 'Local storage'}
+                                </span>
+                              </div>
+                              <div className="h-3 rounded-md bg-slate-800/90 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-md transition-all ${quotaBarColor}`}
+                                  style={{ width: `${usedPct !== null ? Math.max(3, usedPct) : 8}%` }}
+                                />
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {usedPct !== null
+                                  ? `${100 - usedPct}% remaining this cycle`
+                                  : 'Embedded fallback — zero cloud quota'}
                               </div>
                             </div>
-                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
-                              <div className="text-slate-500">Session Events</div>
-                              <div className="font-mono text-slate-200 tabular-nums">
-                                {sessionStatus?.totalEvents ?? 0} total
-                                {typeof sessionStatus?.sharedEvents === 'number'
-                                  ? ` · ${sessionStatus.sharedEvents} shared`
-                                  : ''}
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-baseline justify-between gap-2 text-xs">
+                                <span className="text-slate-300 font-medium">Saved Session History</span>
+                                <span className="font-mono text-slate-200 tabular-nums">
+                                  {totalEv.toLocaleString()} events
+                                </span>
                               </div>
-                            </div>
-                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
-                              <div className="text-slate-500">Compute Quota</div>
-                              <div className="font-mono text-slate-200 tabular-nums">
-                                {usageRatio !== null ? `${Math.round(usageRatio * 100)}% used` : 'Local / n/a'}
+                              <div className="h-3 rounded-md bg-slate-800/90 overflow-hidden flex">
+                                {sharedEv > 0 && (
+                                  <div
+                                    className="h-full bg-blue-500 transition-all"
+                                    style={{ width: `${sharedPct}%` }}
+                                    title={`${sharedEv} shared events`}
+                                  />
+                                )}
+                                {personalEv > 0 && (
+                                  <div
+                                    className="h-full bg-purple-400 transition-all"
+                                    style={{ width: `${100 - sharedPct}%` }}
+                                    title={`${personalEv} personal events`}
+                                  />
+                                )}
                               </div>
-                            </div>
-                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
-                              <div className="text-slate-500">Last Event</div>
-                              <div className="font-mono text-slate-200 tabular-nums">
-                                {sessionStatus?.latestEventAt
-                                  ? formatRelTime(sessionStatus.latestEventAt)
-                                  : 'None'}
-                                {sessionStatus?.authors?.length
-                                  ? ` · ${sessionStatus.authors.length} author${sessionStatus.authors.length === 1 ? '' : 's'}`
-                                  : ''}
-                              </div>
-                            </div>
-                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
-                              <div className="text-slate-500">Route / Region</div>
-                              <div className="font-mono text-slate-200 truncate">
-                                {sessionStatus?.connectionSource || 'direct'}
-                                {region ? ` · ${region}` : ''}
-                              </div>
-                            </div>
-                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
-                              <div className="text-slate-500">Backup Peer</div>
-                              <div className="font-mono text-slate-200 truncate">
-                                {coord
-                                  ? `${coord.nodeId || 'pg-alibaba-01'}${
-                                      coord.freeMb != null ? ` · ${coord.freeMb}MB free` : ''
-                                    }`
-                                  : pool?.coordinatorReachable
-                                    ? pool.nodeId || 'pg-alibaba-01'
-                                    : 'Standby'}
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                                <span>{sharedEv.toLocaleString()} shared · {personalEv.toLocaleString()} personal</span>
+                                <span>
+                                  {sessionStatus?.latestEventAt
+                                    ? `Last ${formatRelTime(sessionStatus.latestEventAt)}`
+                                    : 'No events yet'}
+                                </span>
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                            <span className="font-mono truncate">
-                              {sessionStatus?.postgresHost
-                                ? `Host: ${sessionStatus.postgresHost}`
-                                : 'Embedded local SQLite store'}
-                              {sessionStatus?.cachedAt
-                                ? ` · snapshot ${formatRelTime(sessionStatus.cachedAt)} (${sessionStatus.cacheTtlSec ?? 60}s cache)`
-                                : ''}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={refreshingDbMetrics}
-                              onClick={() => void loadSessionStatus(true)}
-                              aria-label="Refresh database metrics"
-                              title="Refresh cached snapshot"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer shrink-0"
-                            >
-                              <RefreshCw
-                                className={`w-3 h-3 ${refreshingDbMetrics ? 'animate-spin' : ''}`}
-                              />
-                              <span>Refresh</span>
-                            </button>
+                          {/* Open hairline-divided readable details (zero nested boxes) */}
+                          <div className="divide-y divide-slate-800/70 border-t border-slate-800/70 text-xs">
+                            <div className="py-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                              <span className="text-slate-400">Active Database</span>
+                              <span className="font-mono text-slate-200">
+                                {activeNodeLabel}
+                                {pgVer ? ` · PG ${pgVer}` : ''}
+                                {region ? ` · ${region}` : ''}
+                              </span>
+                            </div>
+                            <div className="py-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                              <span className="text-slate-400">Backup Peer</span>
+                              <span className="font-mono text-slate-200 tabular-nums">
+                                {coord
+                                  ? `${coord.nodeId || 'pg-alibaba-01'}${
+                                      coord.pgVersion ? ` · ${coord.pgVersion}` : ''
+                                    }${
+                                      coord.freeMb != null && peerFreePct !== null
+                                        ? ` · ${coord.freeMb} MB free RAM (${peerFreePct}%)`
+                                        : ''
+                                    }`
+                                  : pool?.coordinatorReachable
+                                    ? pool.nodeId || 'pg-alibaba-01'
+                                    : 'Standby'}
+                              </span>
+                            </div>
+                            <div className="py-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                              <span className="text-slate-400">Contributors &amp; Snapshot</span>
+                              <span className="font-mono text-slate-300 tabular-nums">
+                                {sessionStatus?.authors?.length ?? 0}{' '}
+                                {(sessionStatus?.authors?.length ?? 0) === 1 ? 'author' : 'authors'}
+                                {sessionStatus?.cachedAt
+                                  ? ` · updated ${formatRelTime(sessionStatus.cachedAt)} (${sessionStatus.cacheTtlSec ?? 60}s cache)`
+                                  : ''}
+                              </span>
+                            </div>
+                            {sessionStatus?.postgresHost && (
+                              <div className="pt-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                                <span className="text-slate-400">Host</span>
+                                <span className="font-mono text-slate-400 break-all">
+                                  {sessionStatus.postgresHost}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}
@@ -739,7 +799,7 @@ export function HealthSurface({
         id="panel-health-pool"
         title="Provider & Database Pool"
         icon={<Database className="w-4 h-4 text-blue-400" />}
-        explanation="Encrypted multi-key inference pool with automatic mid-session rotation and PostgreSQL 18 cluster failover."
+        explanation="Manage your shared pool of AI provider keys and database nodes here. Click any provider chip to filter the list, click any row to edit its label, priority, or key, or use Add Node to expand the PostgreSQL cluster."
         collapsed={poolCollapsed}
         helpOpen={isHeaderHelpOpen('panel-health-pool')}
         onToggleCollapse={() => toggleHeaderCollapsed('panel-health-pool', false)}
@@ -765,62 +825,100 @@ export function HealthSurface({
       </CollapsibleSectionCard>
 
       {/* 4. Runtime & Orchestrator */}
-      <CollapsibleSectionCard
-        id="panel-health-runtime"
-        title="Runtime & Orchestrator"
-        icon={<Terminal className="w-4 h-4 text-slate-300" />}
-        explanation="Active execution runtime version, model tier routing summary, orchestrator restart control, and background service monitor status."
-        collapsed={runtimeCollapsed}
-        helpOpen={isHeaderHelpOpen('panel-health-runtime')}
-        onToggleCollapse={() => toggleHeaderCollapsed('panel-health-runtime', false)}
-        onToggleHelp={() => toggleHeaderHelp('panel-health-runtime')}
-        rightMeta={
-          <span className="text-[11px] font-mono text-slate-400">
-            {state.hostMode === 'gateway'
-              ? 'Direct Host'
-              : state.hostMode === 'remote'
-                ? `Remote · ${state.remoteHost || 'exosystems.net'}`
-                : state.hostMode === 'standby'
-                  ? 'Thin Standby'
-                  : 'Local Runtime'}
-          </span>
-        }
-      >
-        <div className="p-4">
-          <div className="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-4 text-xs">
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-                  {state.archon.opencodeVersion}
-                </span>
-                <span className="text-[11px] text-blue-300 tabular-nums">
-                  {opencodeModelsCount} Free Tier Models
-                </span>
-                <span className="text-[11px] font-mono text-slate-400">
-                  L: {state.archon.tiers.large.model} · D: local/julia-1-onnx
+      {(() => {
+        const runtimeUpgrades = queuedUpgrades.filter((u) => {
+          const hay = `${u.toolId} ${u.toolName}`.toLowerCase();
+          return hay.includes('opencode') || hay.includes('archon') || hay.includes('julia');
+        });
+        return (
+          <CollapsibleSectionCard
+            id="panel-health-runtime"
+            title="Runtime & Orchestrator"
+            icon={<Terminal className="w-4 h-4 text-slate-300" />}
+            explanation="See which version of the execution runtime is active, which model is currently assigned to your Large tier, and whether a newer release is waiting for your approval above. Click Restart Orchestrator only if background workflows appear stuck or after switching runtime settings."
+            collapsed={runtimeCollapsed}
+            helpOpen={isHeaderHelpOpen('panel-health-runtime')}
+            onToggleCollapse={() => toggleHeaderCollapsed('panel-health-runtime', false)}
+            onToggleHelp={() => toggleHeaderHelp('panel-health-runtime')}
+            rightMeta={
+              <div className="flex items-center gap-3 text-[11px] font-mono">
+                {runtimeUpgrades.length > 0 && (
+                  <span className="text-amber-300">
+                    {runtimeUpgrades.length} update{runtimeUpgrades.length === 1 ? '' : 's'} waiting
+                  </span>
+                )}
+                <span className="text-slate-400">
+                  {state.hostMode === 'gateway'
+                    ? 'Direct Host'
+                    : state.hostMode === 'remote'
+                      ? `Remote · ${state.remoteHost || 'exosystems.net'}`
+                      : state.hostMode === 'standby'
+                        ? 'Thin Standby'
+                        : 'Local Runtime'}
                 </span>
               </div>
-              <div className="text-[11px] text-slate-400">
-                Service Monitor:{' '}
-                <span className="font-mono text-emerald-400">
-                  {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
-                </span>
+            }
+          >
+            <div className="p-4">
+              <div className="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-4 text-xs">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                      {state.archon.opencodeVersion}
+                    </span>
+                    <span className="text-xs text-blue-300 tabular-nums">
+                      {opencodeModelsCount} available models
+                    </span>
+                    <span className="text-xs font-mono text-slate-400">
+                      L: {state.archon.tiers.large.model} · D: local/julia-1-onnx
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+                    <span>
+                      Status:{' '}
+                      <span className="font-mono text-emerald-400">
+                        {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
+                      </span>
+                    </span>
+                    {runtimeUpgrades.map((u) => (
+                      <button
+                        key={u.toolId}
+                        type="button"
+                        onClick={() => {
+                          if (upgradesCollapsed) {
+                            toggleHeaderCollapsed('panel-health-upgrades', false);
+                          }
+                          document
+                            .getElementById('panel-health-upgrades')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {u.toolName} {u.currentVersion} -&gt; {u.availableVersion} waiting
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {state.hostMode !== 'standby' && (
+                  <button
+                    type="button"
+                    disabled={archonRestarting}
+                    title="Restart the orchestrator if runs appear stuck or after changing runtime configuration"
+                    onClick={() => void onRestartArchon()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50 shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${archonRestarting ? 'animate-spin' : ''}`} />
+                    <span>{archonRestarting ? 'Restarting...' : 'Restart Orchestrator'}</span>
+                  </button>
+                )}
               </div>
             </div>
-            {state.hostMode !== 'standby' && (
-              <button
-                type="button"
-                disabled={archonRestarting}
-                onClick={() => void onRestartArchon()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50 shrink-0 cursor-pointer"
-              >
-                <RotateCcw className={`w-3.5 h-3.5 ${archonRestarting ? 'animate-spin' : ''}`} />
-                <span>{archonRestarting ? 'Restarting...' : 'Restart Orchestrator'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </CollapsibleSectionCard>
+          </CollapsibleSectionCard>
+        );
+      })()}
     </div>
   );
 }
