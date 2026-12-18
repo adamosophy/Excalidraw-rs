@@ -8042,16 +8042,40 @@ async function startServer() {
       }
       return;
     }
-    const [{ status, data }, coordHealth, poolState] = await Promise.all([
+    const [{ status, data }, recentEvResp, coordHealth, poolState] = await Promise.all([
       callLocalSessionEngine<Record<string, unknown>>(
         'GET',
         `/session/status?repoId=${encodeURIComponent(repoId)}`,
         ['status', '--repo', repoId],
       ),
+      callLocalSessionEngine<{ ok?: boolean; events?: Array<{ createdAt?: string; visibility?: string }> }>(
+        'GET',
+        `/session/events?repoId=${encodeURIComponent(repoId)}&limit=200`,
+        ['events', '--repo', repoId, '--limit', '200'],
+      ).catch(() => ({ status: 500, data: null })),
       readCoordinatorHealthCached(forceRefresh),
       readProviderPoolState().catch(() => null),
     ]);
     if (status >= 200 && status < 300 && data && data.ok) {
+      // Build real 14-day daily session activity buckets (shared vs. personal)
+      const now = new Date();
+      const dayMap = new Map<string, { date: string; count: number; shared: number; personal: number }>();
+      for (let i = 13; i >= 0; i -= 1) {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+        const key = d.toISOString().slice(0, 10);
+        dayMap.set(key, { date: key, count: 0, shared: 0, personal: 0 });
+      }
+      const evList = Array.isArray(recentEvResp?.data?.events) ? recentEvResp.data.events : [];
+      for (const ev of evList) {
+        const dayKey = typeof ev.createdAt === 'string' ? ev.createdAt.slice(0, 10) : '';
+        const bucket = dayMap.get(dayKey);
+        if (!bucket) continue;
+        bucket.count += 1;
+        if (String(ev.visibility || 'shared').toLowerCase() === 'personal') bucket.personal += 1;
+        else bucket.shared += 1;
+      }
+      const dailyActivity = Array.from(dayMap.values());
+
       const activeNodeId =
         typeof data.postgresNodeId === 'string' ? data.postgresNodeId.toLowerCase() : '';
       const activeNodeEntry = poolState?.entries.find(
@@ -8063,6 +8087,7 @@ async function startServer() {
         ...data,
         cachedAt: new Date().toISOString(),
         cacheTtlSec: Math.round(SESSION_STATUS_CACHE_TTL_MS / 1000),
+        dailyActivity,
         activeNodeMetrics: activeNodeEntry
           ? {
               label: activeNodeEntry.label,
@@ -8076,6 +8101,18 @@ async function startServer() {
               region:
                 typeof activeNodeEntry.metadata?.region === 'string'
                   ? activeNodeEntry.metadata.region
+                  : null,
+              storageBytes:
+                typeof activeNodeEntry.metadata?.storageBytes === 'number'
+                  ? activeNodeEntry.metadata.storageBytes
+                  : null,
+              writtenBytes:
+                typeof activeNodeEntry.metadata?.writtenBytes === 'number'
+                  ? activeNodeEntry.metadata.writtenBytes
+                  : null,
+              ramLimitGb:
+                typeof activeNodeEntry.metadata?.ramLimitGb === 'number'
+                  ? activeNodeEntry.metadata.ramLimitGb
                   : null,
               lastCheckedAt: activeNodeEntry.lastCheckedAt ?? null,
             }

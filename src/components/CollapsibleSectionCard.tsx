@@ -55,7 +55,7 @@ export function CollapsibleSectionCard({
       className={`rounded-lg border border-slate-800 bg-slate-950/50 overflow-hidden ${containerSizingClass} ${className}`}
     >
       <div
-        className={`relative px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-slate-900/35 hover:bg-slate-900/65 transition-colors shrink-0 ${
+        className={`relative px-4 py-2.5 flex flex-wrap lg:flex-nowrap items-center gap-x-4 gap-y-1.5 bg-slate-900/35 hover:bg-slate-900/65 transition-colors shrink-0 ${
           showDivider ? 'border-b border-slate-800' : ''
         }`}
       >

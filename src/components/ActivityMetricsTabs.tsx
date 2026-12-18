@@ -243,7 +243,7 @@ export function ActivityMetricsTabs({
       icon: Database,
       summary: `${(memoryStats?.crates ?? totalCrates) + (memoryStats?.docs ?? docsList.length)} architecture nodes · ${cbmRepos.reduce((acc, r) => acc + r.nodes, 0).toLocaleString()} code symbols`,
       explanation:
-        'Compares high-level architecture memory in the Architecture & Policy Store (dependencies, governing docs, and upstream mappings) on the left against indexed code symbols (files, symbols, and call graphs) on the right.',
+        'Compare what is documented in project memory (dependencies, governing ADRs, and reference links) on the left with the actual indexed code symbols on the right so gaps jump out right away.',
     },
     {
       id: 'coverage',
@@ -253,7 +253,7 @@ export function ActivityMetricsTabs({
       icon: Layers,
       summary: `${writtenOrVerified}/${coverageRows.length} code active`,
       explanation:
-        "Shows every Rust module's journey from design spec to verified implementation. The emerald bar reflects governing ADRs and upstream JS/TS mappings; the blue bar shows indexed Rust code symbols extracted from implemented files.",
+        'See how far each module has moved from design spec to real code. The emerald bar reflects documented rules and references, while the blue bar shows implemented symbols extracted from code.',
     },
     {
       id: 'latency',
@@ -263,7 +263,7 @@ export function ActivityMetricsTabs({
       icon: Activity,
       summary: `avg ${avgLatency}ms · peak ${peakLatency}ms`,
       explanation:
-        'Displays call execution durations from oldest to newest across the Architecture & Policy Store, Code Structure Indexer, and local Decision Evaluator, paired with the mix of reads, sync writes, local decisions, and discovery handshakes.',
+        'Check how quickly background helpers are responding over time, from oldest to newest, alongside the mix of reads, syncs, quick local checks, and handshakes.',
     },
     {
       id: 'retrieval',
@@ -273,7 +273,7 @@ export function ActivityMetricsTabs({
       icon: Cpu,
       summary: hitPct !== null ? `${hitPct}% hit rate` : 'Idle · ready',
       explanation:
-        'Tracks memory lookup success reliability, average retrieval speed, and how many lightweight triage checks are handled by the free local Julia-1-ONNX model instead of consuming heavier LLM or graph calls.',
+        'Track how reliably memory lookups succeed, how fast they return on average, and how many lightweight checks your free local decision model handles so heavier models stay free for harder work.',
     },
   ];
 

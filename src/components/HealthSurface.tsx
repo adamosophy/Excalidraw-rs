@@ -44,6 +44,12 @@ interface HealthSessionStatus {
   cachedAt?: string;
   cacheTtlSec?: number;
   stale?: boolean;
+  dailyActivity?: Array<{
+    date: string;
+    count: number;
+    shared: number;
+    personal: number;
+  }>;
   activeNodeMetrics?: {
     label?: string;
     provider?: string;
@@ -51,6 +57,9 @@ interface HealthSessionStatus {
     usageRatio?: number | null;
     pgVersion?: string | null;
     region?: string | null;
+    storageBytes?: number | null;
+    writtenBytes?: number | null;
+    ramLimitGb?: number | null;
     lastCheckedAt?: string | null;
   } | null;
   coordinatorHealth?: {
@@ -61,6 +70,14 @@ interface HealthSessionStatus {
     totalMb?: number | null;
     uptimeSec?: number | null;
   } | null;
+}
+
+function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(bytes >= 100 * 1024 ** 2 ? 0 : 1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
 }
 
 export interface HealthSurfaceProps {
@@ -448,14 +465,14 @@ export function HealthSurface({
         <div className="p-4 space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             {/* Services + DBOS Session Engine */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col min-h-[340px]">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col min-h-[420px]">
               <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs shrink-0">
                 <span className="font-semibold text-slate-200">Services · Live Activity</span>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {effectiveMcpServers.length + 1} engines
                 </span>
               </div>
-              <div className="divide-y divide-slate-800/70 flex-1 overflow-y-auto max-h-[340px]">
+              <div className="divide-y divide-slate-800/70 flex-1 overflow-y-auto max-h-[420px]">
                 {effectiveMcpServers.map((srv) => {
                   const connected = srv.status === 'connected';
                   const isExpanded = Boolean(expandedServers[srv.name]);
@@ -536,15 +553,46 @@ export function HealthSurface({
                   const quotaBarColor =
                     usedPct === null
                       ? 'bg-slate-600'
-                      : usedPct >= 85
+                      : usedPct >= 90
                         ? 'bg-rose-500'
-                        : usedPct >= 65
-                          ? 'bg-amber-400'
-                          : 'bg-emerald-500';
+                        : usedPct >= 75
+                          ? 'bg-orange-400'
+                          : usedPct >= 60
+                            ? 'bg-amber-300'
+                            : 'bg-blue-500';
+                  const quotaTextColor =
+                    usedPct === null
+                      ? 'text-slate-300'
+                      : usedPct >= 90
+                        ? 'text-rose-400'
+                        : usedPct >= 75
+                          ? 'text-orange-400'
+                          : usedPct >= 60
+                            ? 'text-amber-300'
+                            : 'text-blue-400';
                   const totalEv = sessionStatus?.totalEvents ?? 0;
                   const sharedEv = sessionStatus?.sharedEvents ?? totalEv;
                   const personalEv = sessionStatus?.personalEvents ?? Math.max(0, totalEv - sharedEv);
-                  const sharedPct = totalEv > 0 ? Math.round((sharedEv / totalEv) * 100) : 100;
+                  const daily = sessionStatus?.dailyActivity || [];
+                  const maxDaily = Math.max(1, ...daily.map((d) => d.count));
+                  const storageBytes =
+                    typeof sessionStatus?.activeNodeMetrics?.storageBytes === 'number'
+                      ? sessionStatus.activeNodeMetrics.storageBytes
+                      : typeof poolDbMatch?.metadata?.storageBytes === 'number'
+                        ? poolDbMatch.metadata.storageBytes
+                        : null;
+                  const writtenBytes =
+                    typeof sessionStatus?.activeNodeMetrics?.writtenBytes === 'number'
+                      ? sessionStatus.activeNodeMetrics.writtenBytes
+                      : typeof poolDbMatch?.metadata?.writtenBytes === 'number'
+                        ? poolDbMatch.metadata.writtenBytes
+                        : null;
+                  const ramLimitGb =
+                    typeof sessionStatus?.activeNodeMetrics?.ramLimitGb === 'number'
+                      ? sessionStatus.activeNodeMetrics.ramLimitGb
+                      : typeof poolDbMatch?.metadata?.ramLimitGb === 'number'
+                        ? poolDbMatch.metadata.ramLimitGb
+                        : null;
                   const pgVer =
                     sessionStatus?.activeNodeMetrics?.pgVersion ||
                     (typeof poolDbMatch?.metadata?.pgVersion === 'string'
@@ -631,8 +679,8 @@ export function HealthSurface({
                             <div className="space-y-1.5">
                               <div className="flex items-baseline justify-between gap-2 text-xs">
                                 <span className="text-slate-300 font-medium">Compute Allowance</span>
-                                <span className="font-mono text-slate-200 tabular-nums">
-                                  {usedPct !== null ? `${usedPct}% used` : 'Local storage'}
+                                <span className={`font-mono font-semibold tabular-nums ${quotaTextColor}`}>
+                                  {usedPct !== null ? `${usedPct}%` : 'Local'}
                                 </span>
                               </div>
                               <div className="h-3 rounded-md bg-slate-800/90 overflow-hidden">
@@ -641,7 +689,7 @@ export function HealthSurface({
                                   style={{ width: `${usedPct !== null ? Math.max(3, usedPct) : 8}%` }}
                                 />
                               </div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className="text-[11px] text-slate-500 tabular-nums">
                                 {usedPct !== null
                                   ? `${100 - usedPct}% remaining this cycle`
                                   : 'Embedded fallback — zero cloud quota'}
@@ -650,29 +698,59 @@ export function HealthSurface({
 
                             <div className="space-y-1.5">
                               <div className="flex items-baseline justify-between gap-2 text-xs">
-                                <span className="text-slate-300 font-medium">Saved Session History</span>
+                                <span className="text-slate-300 font-medium">Session Activity (14d)</span>
                                 <span className="font-mono text-slate-200 tabular-nums">
-                                  {totalEv.toLocaleString()} events
+                                  {totalEv.toLocaleString()} total
                                 </span>
                               </div>
-                              <div className="h-3 rounded-md bg-slate-800/90 overflow-hidden flex">
-                                {sharedEv > 0 && (
-                                  <div
-                                    className="h-full bg-blue-500 transition-all"
-                                    style={{ width: `${sharedPct}%` }}
-                                    title={`${sharedEv} shared events`}
-                                  />
-                                )}
-                                {personalEv > 0 && (
-                                  <div
-                                    className="h-full bg-purple-400 transition-all"
-                                    style={{ width: `${100 - sharedPct}%` }}
-                                    title={`${personalEv} personal events`}
-                                  />
-                                )}
-                              </div>
+                              {daily.length > 0 ? (
+                                <div
+                                  className="h-9 flex items-end gap-1"
+                                  role="img"
+                                  aria-label="Daily session events over the last 14 days"
+                                >
+                                  {daily.map((day) => {
+                                    const hPct =
+                                      day.count > 0 ? Math.max(16, Math.round((day.count / maxDaily) * 100)) : 8;
+                                    const sharedPart = day.count > 0 ? (day.shared / day.count) * 100 : 100;
+                                    return (
+                                      <div
+                                        key={day.date}
+                                        title={`${day.date}: ${day.count} events (${day.shared} shared · ${day.personal} personal)`}
+                                        className="flex-1 h-full flex items-end"
+                                      >
+                                        <div
+                                          className={`w-full rounded-t-[2px] overflow-hidden flex flex-col justify-end transition-all ${
+                                            day.count === 0 ? 'bg-slate-800/70' : ''
+                                          }`}
+                                          style={{ height: `${hPct}%` }}
+                                        >
+                                          {day.personal > 0 && (
+                                            <div
+                                              className="w-full bg-purple-400"
+                                              style={{ height: `${100 - sharedPart}%` }}
+                                            />
+                                          )}
+                                          {day.shared > 0 && (
+                                            <div
+                                              className="w-full bg-blue-500"
+                                              style={{ height: `${sharedPart}%` }}
+                                            />
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <div className="h-9 flex items-center text-[11px] text-slate-500">
+                                  Activity bars populate after the first recorded session.
+                                </div>
+                              )}
                               <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                                <span>{sharedEv.toLocaleString()} shared · {personalEv.toLocaleString()} personal</span>
+                                <span>
+                                  {sharedEv.toLocaleString()} shared · {personalEv.toLocaleString()} personal
+                                </span>
                                 <span>
                                   {sessionStatus?.latestEventAt
                                     ? `Last ${formatRelTime(sessionStatus.latestEventAt)}`
@@ -686,10 +764,13 @@ export function HealthSurface({
                           <div className="divide-y divide-slate-800/70 border-t border-slate-800/70 text-xs">
                             <div className="py-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
                               <span className="text-slate-400">Active Database</span>
-                              <span className="font-mono text-slate-200">
+                              <span className="font-mono text-slate-200 tabular-nums">
                                 {activeNodeLabel}
                                 {pgVer ? ` · PG ${pgVer}` : ''}
                                 {region ? ` · ${region}` : ''}
+                                {storageBytes ? ` · ${formatBytesCompact(storageBytes)} storage` : ''}
+                                {writtenBytes ? ` · ${formatBytesCompact(writtenBytes)} written` : ''}
+                                {ramLimitGb ? ` · ${ramLimitGb} GB RAM max` : ''}
                               </span>
                             </div>
                             <div className="py-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
@@ -736,7 +817,7 @@ export function HealthSurface({
             </div>
 
             {/* Recent Service Operations */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col min-h-[340px]">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col min-h-[420px]">
               <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs shrink-0">
                 <span className="font-semibold text-slate-200 inline-flex items-center gap-2">
                   <Activity className="w-3.5 h-3.5 text-blue-400" />
@@ -746,7 +827,7 @@ export function HealthSurface({
                   {recentEvents.length}
                 </span>
               </div>
-              <div className="divide-y divide-slate-800/70 max-h-[340px] overflow-y-auto flex-1">
+              <div className="divide-y divide-slate-800/70 max-h-[420px] overflow-y-auto flex-1">
                 {recentEvents.map((ev: McpActivityEvent) => (
                   <div
                     key={ev.id}

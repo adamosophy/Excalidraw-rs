@@ -1572,9 +1572,7 @@ export default function App() {
         commitDraftDirtyRef.current = false;
         setCommitMessageDraft(state.github.pendingCommitMessage);
       }
-      if (!next) {
-        setChangesPanelOpen(false);
-      }
+      setChangesPanelOpen(next);
       return next;
     });
   };
@@ -2954,11 +2952,15 @@ export default function App() {
                     collapsed={!snapshotExpanded}
                     helpOpen={isHeaderHelpOpen('panel-overview-snapshot')}
                     gridMode={isHeaderCollapsed('panel-overview-snapshot-grid', true)}
+                    dailyCollapsed={isHeaderCollapsed('panel-overview-daily-activity', false)}
+                    dailyHelpOpen={isHeaderHelpOpen('panel-overview-daily-activity')}
                     heatmapWidth={heatmapWidth}
                     heatmapContainerRef={heatmapContainerRef}
                     onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-snapshot', false)}
                     onToggleHelp={() => toggleHeaderHelp('panel-overview-snapshot')}
                     onToggleGridMode={() => toggleHeaderCollapsed('panel-overview-snapshot-grid', true)}
+                    onToggleDailyCollapse={() => toggleHeaderCollapsed('panel-overview-daily-activity', false)}
+                    onToggleDailyHelp={() => toggleHeaderHelp('panel-overview-daily-activity')}
                     onOpenMemoryExplorer={openMemoryExplorer}
                     formatRepoLabel={formatRepoLabel}
                     getHeatmapSquareClass={getHeatmapSquareClass}
@@ -2974,7 +2976,7 @@ export default function App() {
                         · {crateCounts.verified} verified · {crateCounts.written} written · {crateCounts.planned} planned
                       </span>
                     }
-                    explanation="Track every planned Rust module's implementation progress across Verified Passing (CI checks passing), Code Written (implementation on branch), and Planned (documented in ADRs). Open the Interactive Dependency Map or Browse Docs anytime."
+                    explanation="See where every planned module stands at a glance: Verified Passing means automated checks are green, Code Written means work is on the branch, and Planned means it is documented and ready to build. Open the Interactive Dependency Map or Browse Docs anytime to dig deeper."
                     collapsed={!modulesExpanded}
                     helpOpen={isHeaderHelpOpen('panel-overview-modules')}
                     onToggleCollapse={() => toggleHeaderCollapsed('panel-overview-modules', false)}
@@ -3183,7 +3185,7 @@ export default function App() {
                     id="panel-github-pushes"
                     icon={<Upload className="w-4 h-4" />}
                     title="Recent Pushes"
-                    explanation="Shows recent pushes synced to GitHub alongside local commits ahead of origin. Filter by branch, contributor, or commit message, sort chronologically, or push pending local commits directly."
+                    explanation="Follow pushes that have reached GitHub alongside any local commits waiting to be sent up. Filter by branch, contributor, or message, flip the sort order, or click Push to publish your local commits when ready."
                     totalCount={rawPushes.length}
                     filteredCount={filteredSortedPushes.length}
                     statusHint={
@@ -3277,14 +3279,24 @@ export default function App() {
                     id="panel-github-commits"
                     icon={<GitCommit className="w-4 h-4" />}
                     title="Recent Commits"
-                    explanation="Browse commit history, inspect uncommitted file diffs, and create commits using pre-populated commit messages directly inside the workspace."
+                    explanation="Review your commit history and save pending changes right here. Click Commit (or the changed-files count) to preview every modified file and diff before typing your message — then click Push in Recent Pushes when you're ready to share them on GitHub."
                     totalCount={rawCommits.length}
                     filteredCount={filteredSortedCommits.length}
                     statusHint={
                       (state.github.uncommittedCount ?? 0) > 0 ? (
-                        <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
-                          · {state.github.uncommittedCount} uncommitted
-                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!commitPaneOpen) handleToggleCommitPane();
+                            else setChangesPanelOpen(true);
+                          }}
+                          title="Inspect changed files ready to commit"
+                          className="text-[11px] font-mono text-amber-300 hover:text-amber-200 tabular-nums shrink-0 underline-offset-2 hover:underline pointer-events-auto cursor-pointer"
+                        >
+                          · {state.github.uncommittedCount}{' '}
+                          {state.github.uncommittedCount === 1 ? 'changed file' : 'changed files'}
+                        </button>
                       ) : undefined
                     }
                     expanded={commitsExpanded}
@@ -3306,7 +3318,7 @@ export default function App() {
                         type="button"
                         onClick={handleToggleCommitPane}
                         aria-expanded={commitPaneOpen}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           commitPaneOpen
                             ? 'bg-slate-800 text-[#e5e9f0] border border-slate-600'
                             : (state.github.uncommittedCount ?? 0) > 0 ||
@@ -3322,26 +3334,28 @@ export default function App() {
                   >
                     {commitPaneOpen && (
                       <div className="p-4 border-b border-slate-800 bg-slate-950/60 space-y-3">
-                        <button
-                          type="button"
-                          onClick={handleToggleChangesPanel}
-                          aria-expanded={changesPanelOpen}
-                          className="w-full flex flex-wrap items-center justify-between gap-2 px-1.5 py-1 -mx-1.5 rounded text-xs text-left hover:bg-slate-900/70 transition-colors cursor-pointer"
-                        >
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[#e5e9f0]">
-                            <span>Commit Message</span>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                          <p className="text-slate-300">
+                            Saves the changed files below as a local commit on{' '}
+                            <span className="font-mono text-slate-100">main</span>. Click{' '}
+                            <strong className="text-slate-100">Push</strong> in Recent Pushes afterward to publish to GitHub.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={handleToggleChangesPanel}
+                            aria-expanded={changesPanelOpen}
+                            className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+                          >
+                            <span className="font-mono text-[11px] tabular-nums">
+                              {changesPanelOpen ? 'Hide diffs' : 'Show diffs'}
+                            </span>
                             <ChevronDown
-                              className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                              className={`w-3.5 h-3.5 transition-transform duration-150 ${
                                 changesPanelOpen ? 'rotate-180' : ''
                               }`}
                             />
-                          </span>
-                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                            {(state.github.uncommittedCount ?? 0) > 0
-                              ? `${state.github.uncommittedCount} changed paths on main`
-                              : 'Target branch: main'}
-                          </span>
-                        </button>
+                          </button>
+                        </div>
 
                         {changesPanelOpen && (
                           <CommitChangesPanel
@@ -3353,44 +3367,46 @@ export default function App() {
                           />
                         )}
 
-                        <textarea
-                          id="mc-commit-message"
-                          aria-label="Commit Message"
-                          rows={3}
-                          value={commitMessageDraft}
-                          onChange={(e) => {
-                            commitDraftDirtyRef.current = true;
-                            setCommitMessageDraft(e.target.value);
-                          }}
-                          onKeyDown={(e) => {
-                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !committing) {
-                              e.preventDefault();
-                              void handleCommitChanges();
-                            }
-                          }}
-                          placeholder="Enter commit message (auto-populated when tasks finish)..."
-                          className="w-full p-2.5 rounded-md border border-slate-700 bg-slate-900 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
-                        />
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            disabled={committing}
-                            onClick={() => {
-                              setCommitPaneOpen(false);
-                              setChangesPanelOpen(false);
+                        <div className="flex flex-col sm:flex-row items-stretch gap-2.5">
+                          <textarea
+                            id="mc-commit-message"
+                            aria-label="Commit Message"
+                            rows={3}
+                            value={commitMessageDraft}
+                            onChange={(e) => {
+                              commitDraftDirtyRef.current = true;
+                              setCommitMessageDraft(e.target.value);
                             }}
-                            className="px-3 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={committing || !commitMessageDraft.trim()}
-                            onClick={() => void handleCommitChanges()}
-                            className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50"
-                          >
-                            {committing ? 'Committing...' : 'Commit Changes'}
-                          </button>
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !committing) {
+                                e.preventDefault();
+                                void handleCommitChanges();
+                              }
+                            }}
+                            placeholder="Summarize what changed (auto-populated when tasks finish)..."
+                            className="flex-1 min-w-0 p-2.5 rounded-md border border-slate-700 bg-slate-900 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-y"
+                          />
+                          <div className="flex sm:flex-col justify-between gap-2 sm:w-28 shrink-0">
+                            <button
+                              type="button"
+                              disabled={committing || !commitMessageDraft.trim()}
+                              onClick={() => void handleCommitChanges()}
+                              className="flex-1 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              {committing ? 'Committing...' : 'Commit'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={committing}
+                              onClick={() => {
+                                setCommitPaneOpen(false);
+                                setChangesPanelOpen(false);
+                              }}
+                              className="flex-1 px-3 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -3443,7 +3459,7 @@ export default function App() {
                       id="panel-github-pulls"
                       icon={<GitPullRequest className="w-4 h-4" />}
                       title="Open Pull Requests"
-                      explanation="Tracks currently open pull requests for the active repository with keyword search, date sorting, and on-demand sync."
+                      explanation="See every pull request currently open for this repository. Search by title or author, switch between newest and oldest, or click Sync to check GitHub for fresh updates."
                       totalCount={rawPulls.length}
                       filteredCount={filteredSortedPulls.length}
                       expanded={pullsExpanded}
@@ -3519,7 +3535,7 @@ export default function App() {
                       id="panel-github-workflows"
                       icon={<GitBranch className="w-4 h-4" />}
                       title="GitHub Actions Workflows"
-                      explanation="Displays recent CI, formatting, test, and deployment runs on GitHub Actions. Trigger a fresh CI workflow directly from the Run CI button."
+                      explanation="Watch your automated checks, tests, and deploys run on GitHub Actions. Click any row to open the full log, or hit Run CI whenever you want to kick off a fresh build check."
                       totalCount={rawWorkflowRuns.length}
                       filteredCount={filteredSortedWorkflowRuns.length}
                       expanded={workflowsExpanded}

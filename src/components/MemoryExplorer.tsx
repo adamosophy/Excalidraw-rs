@@ -1674,7 +1674,7 @@ export function MemoryExplorer({
                     id="panel-indexed-docs"
                     title="Indexed Documents"
                     icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
-                    explanation="Browse, filter, preview, and update workflow statuses across all architecture ADRs, specifications, guides, and session notes indexed in Architecture & Policy Memory. Click any row to open it beside this list, and click that row again to close it."
+                    explanation="Find every ADR, guide, spec, and archived session note indexed in your project memory. Click any row to read it beside the list, update its status right on the right edge, or click the same row again to close it."
                     collapsed={!splitActive && isPanelCollapsed('panel-indexed-docs')}
                     helpOpen={isHelpOpen('panel-indexed-docs')}
                     onToggleCollapse={() => {
@@ -1920,7 +1920,7 @@ export function MemoryExplorer({
                     id="panel-indexed-doc-viewer"
                     title={selectedDocPath}
                     titleClassName="font-mono"
-                    explanation="Inline document viewer and editor. Toggle between formatted Rendered Markdown, Raw text, or Edit mode to save changes directly to the workspace and re-sync Architecture & Policy Memory without leaving Explorer."
+                    explanation="Read formatted Markdown, inspect raw source, or edit a document right inside Explorer. Saving writes straight to the workspace and keeps project memory up to date automatically."
                     collapsed={isPanelCollapsed('panel-indexed-doc-viewer')}
                     helpOpen={isHelpOpen('panel-indexed-doc-viewer')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-indexed-doc-viewer')}
@@ -2123,7 +2123,7 @@ export function MemoryExplorer({
               id="panel-lessons"
               title="Lessons & Operational Guardrails"
               icon={<ShieldAlert className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-              explanation="Verified engineering constraints and operational rules carried automatically across every coding session so mistakes are never repeated."
+              explanation="Hard-won rules and project guardrails saved from real sessions so everyone—and every future run—remembers them automatically instead of repeating old mistakes."
               collapsed={isPanelCollapsed('panel-lessons')}
               helpOpen={isHelpOpen('panel-lessons')}
               onToggleCollapse={() => togglePanelCollapsed('panel-lessons')}
@@ -2270,7 +2270,7 @@ export function MemoryExplorer({
                 id="panel-open-questions"
                 title="Open Questions"
                 icon={<ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
-                explanation="Review every unresolved question captured across AI sessions, type your answer or decision directly, and mark it resolved. Answers are permanently saved in the Session Stream and optionally recorded against the linked specification document."
+                explanation="Catch up on open questions captured during past sessions. Type your answer right inline and mark it resolved — your decision is saved permanently in Session History and linked back to the relevant document when one applies."
                 collapsed={isPanelCollapsed('panel-open-questions')}
                 helpOpen={isHelpOpen('panel-open-questions')}
                 onToggleCollapse={() => togglePanelCollapsed('panel-open-questions')}
@@ -2432,17 +2432,14 @@ export function MemoryExplorer({
                 explanation={
                   <div className="space-y-1.5">
                     <p>
-                      Follow every milestone in chronological order across sessions—combining manual entries with automatic captures whenever commits, pushes, builds, or document updates occur.
+                      Trace every project milestone in order — combining notes you record with automatic updates whenever commits, pushes, builds, or document edits happen.
                     </p>
                     <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
                       <li>
-                        <strong className="text-slate-200">Search &amp; Filter:</strong> Search across titles, rationales, captured prompts, decisions, open questions, changed files, and contributors, or narrow by visibility (
-                        <strong>Shared + My Personal</strong>, <strong>Shared Only</strong>,{' '}
-                        <strong>Personal Only</strong>), author, entry type, and sort order.
+                        <strong className="text-slate-200">Find Anything Quickly:</strong> Search titles, prompts, decisions, open questions, changed files, or contributors, and filter by Shared vs. Personal visibility.
                       </li>
                       <li>
-                        <strong className="text-slate-200">Context Recovery &amp; Linked Docs:</strong> Pair this feed with{' '}
-                        <strong>Recover Context</strong> at the top whenever resuming work, click any Markdown file chip to read that document inline, or click any row to inspect full prompt/decision details.
+                        <strong className="text-slate-200">Pick Up Right Where You Left Off:</strong> Click <strong>Recover Context</strong> whenever resuming after a break, click any Markdown file chip to read it inline, or click a row to inspect full details.
                       </li>
                     </ul>
                   </div>
@@ -2711,15 +2708,14 @@ export function MemoryExplorer({
                 explanation={
                   <div className="space-y-1.5">
                     <p>
-                      Run live read-only analytical queries across your project&apos;s session history to inspect team activity, track decision velocity, and paginate across milestones, contributors, and DBOS workflows.
+                      Ask deeper questions about your session history using safe, read-only SQL queries — great for checking team momentum, contributor activity, or decision trends.
                     </p>
                     <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
                       <li>
-                        <strong className="text-slate-200">Manual Presets &amp; Expanding Editor:</strong> Click any preset button to load its SQL into the editor for review or customization, then click blue{' '}
-                        <strong>Run SQL Query</strong> to execute up to 200 rows per page.
+                        <strong className="text-slate-200">Quick Presets:</strong> Click any preset to load a ready-made query into the editor, tweak it if you like, then click <strong>Run SQL Query</strong> (results load 200 rows at a time).
                       </li>
                       <li>
-                        <strong className="text-slate-200">Dynamic Column Filters &amp; Safe Reporting:</strong> Returned result sets automatically inspect categorical columns to create quick dropdown filters alongside targeted column search. Every query runs under strict read-only database isolation so records can never be modified or deleted from this panel.
+                        <strong className="text-slate-200">Always Read-Only:</strong> Nothing here can edit or delete your saved history, and returned columns automatically give you quick filter dropdowns.
                       </li>
                     </ul>
                   </div>
@@ -2970,16 +2966,14 @@ export function MemoryExplorer({
                   explanation={
                     <div className="space-y-1.5">
                       <p>
-                        Save a permanent note, summary, or architectural decision as project work progresses—without editing repository files or creating merge conflicts across teammates.
+                        Jot down a decision, note, or handoff summary right as work happens — no repository file edits or merge conflicts needed.
                       </p>
                       <ul className="list-disc pl-4 space-y-1 text-slate-300/90">
                         <li>
-                          <strong className="text-slate-200">Shared vs. Personal:</strong> Choose{' '}
-                          <strong>Shared</strong> for team-wide repository decisions and handoff summaries, or{' '}
-                          <strong>Personal</strong> for private branch notes and work-in-progress experiments.
+                          <strong className="text-slate-200">Shared vs. Personal:</strong> Use <strong>Shared</strong> for team-wide decisions and handoffs, or <strong>Personal</strong> for private scratch notes on your branch.
                         </li>
                         <li>
-                          <strong className="text-slate-200">Related Files &amp; Rationale:</strong> List affected files and capture why an approach was chosen—plus any unresolved questions—so collaborators and subsequent sessions pick up with full context immediately.
+                          <strong className="text-slate-200">Leave Helpful Breadcrumbs:</strong> Mention the files touched, why you chose this approach, and any open questions so the next session picks up smoothly.
                         </li>
                       </ul>
                     </div>

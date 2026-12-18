@@ -293,7 +293,7 @@ export function SpecsEditorPane({
             title="Specs, ADRs & Session Log"
             titleClassName="text-sm font-semibold text-[#e5e9f0]"
             icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
-            explanation="Browse every ADR, technical guide, specification, and historical session log in the repository. Click any row to open it in the reader beside this list, and click that row again to close the reader."
+            explanation="Find every ADR, guide, spec, and archived session note in one place. Click a row to open it beside the list, and click the same row again whenever you want to close it and reclaim the space."
             collapsed={false}
             helpOpen={isHelpOpen('panel-specs-list')}
             onToggleCollapse={() => {
@@ -437,7 +437,7 @@ export function SpecsEditorPane({
             </span>
           ) : undefined
         }
-        explanation="Read formatted Rendered Markdown, inspect Raw text, or Edit this document directly. Saving writes the file and updates Architecture & Policy Memory immediately."
+        explanation="Read formatted Markdown, glance at the raw source, or edit this document right here. Saving writes straight to the repository and refreshes project memory automatically so nothing falls out of sync."
         collapsed={isCollapsed('panel-specs-reader', false)}
         helpOpen={isHelpOpen('panel-specs-reader')}
         onToggleCollapse={() => toggleCollapsed('panel-specs-reader', false)}

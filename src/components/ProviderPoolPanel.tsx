@@ -182,10 +182,31 @@ function getStatusBadgeClass(status: string, enabled: boolean): string {
   return 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300';
 }
 
+function formatBytesShort(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(bytes >= 100 * 1024 ** 2 ? 0 : 1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function getQuotaPctColorClass(pct: number): string {
+  if (pct >= 90) return 'text-rose-400';
+  if (pct >= 75) return 'text-orange-400';
+  if (pct >= 60) return 'text-amber-300';
+  return 'text-blue-400';
+}
+
 function formatStatusLabel(entry: PoolEntrySummary): string {
   if (!entry.enabled) return 'Paused';
   if (entry.status === 'rate_limited') return 'Cooldown';
-  if (entry.status === 'exhausted') return 'Exhausted';
+  if (entry.status === 'exhausted') {
+    const pct =
+      typeof entry.usageRatio === 'number' && Number.isFinite(entry.usageRatio)
+        ? Math.min(100, Math.max(0, Math.round(entry.usageRatio * 100)))
+        : 100;
+    return `${pct}%`;
+  }
   if (entry.status === 'offline') return 'Offline';
   return 'Healthy';
 }
@@ -483,7 +504,7 @@ export function ProviderPoolPanel({
         id="panel-pool-provider-chips"
         title="Providers"
         icon={<Filter className="w-3.5 h-3.5 text-slate-300" />}
-        explanation="Select one or more providers to filter the inference keys and database nodes displayed below. Counts on each chip show healthy vs. total entries for that provider."
+        explanation="Pick one or more providers to narrow down the API keys and database nodes shown below. The counts on each chip show how many entries are currently healthy out of the total registered."
         collapsed={chipsCollapsed}
         helpOpen={chipsHelpOpen}
         onToggleCollapse={onToggleChipsCollapsed}
@@ -562,14 +583,14 @@ export function ProviderPoolPanel({
         </div>
       </CollapsibleSectionCard>
 
-      {/* Two-Column Pool Layout: Inference Keys + Database Cluster */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      {/* Stacked Pool Layout: Inference API Keys first, PostgreSQL Cluster Pool below */}
+      <div className="space-y-4">
         {/* Inference Key Pool */}
         <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-blue-400" />
-              <h4 className="text-xs font-semibold text-[#e5e9f0]">Inference API Key Slots</h4>
+              <h4 className="text-xs font-semibold text-[#e5e9f0]">Inference API Keys</h4>
             </div>
             <span className="text-[11px] font-mono text-slate-400 tabular-nums">
               {hasFilter
@@ -607,7 +628,7 @@ export function ProviderPoolPanel({
                           }
                         : undefined
                     }
-                    title={isEditable ? 'Click to edit slot' : undefined}
+                    title={isEditable ? 'Click to edit key' : undefined}
                     className={`px-3 py-2 rounded border flex items-center justify-between gap-2 text-xs transition-colors ${
                       isSelected
                         ? 'border-blue-500/80 bg-blue-950/25'
@@ -748,7 +769,7 @@ export function ProviderPoolPanel({
                 ) : (
                   <input
                     type="text"
-                    placeholder="Slot label (e.g. Key 2)"
+                    placeholder="Key label (e.g. Key 2)"
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
                     required
@@ -759,7 +780,7 @@ export function ProviderPoolPanel({
               {selectedProvider === 'custom' && (
                 <input
                   type="text"
-                  placeholder="Slot label (e.g. Key 1)"
+                  placeholder="Key label (e.g. Key 1)"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                   required
@@ -854,14 +875,29 @@ export function ProviderPoolPanel({
               {visibleDatabases.map((db) => {
                 const isHealthy = db.enabled && db.status === 'healthy';
                 const statusLabel = formatStatusLabel(db);
-                const pct =
+                const isQuotaExhausted = db.enabled && db.status === 'exhausted';
+                const rawPct =
                   typeof db.usageRatio === 'number' && Number.isFinite(db.usageRatio)
-                    ? `${Math.round(db.usageRatio * 100)}% used`
-                    : null;
+                    ? Math.min(100, Math.max(0, Math.round(db.usageRatio * 100)))
+                    : isQuotaExhausted
+                      ? 100
+                      : null;
                 const pgVer =
                   db.metadata && typeof db.metadata.pgVersion === 'string'
                     ? `PG ${db.metadata.pgVersion}`
                     : 'PG 18';
+                const storageBytes =
+                  db.metadata && typeof db.metadata.storageBytes === 'number'
+                    ? db.metadata.storageBytes
+                    : null;
+                const writtenBytes =
+                  db.metadata && typeof db.metadata.writtenBytes === 'number'
+                    ? db.metadata.writtenBytes
+                    : null;
+                const ramLimitGb =
+                  db.metadata && typeof db.metadata.ramLimitGb === 'number'
+                    ? db.metadata.ramLimitGb
+                    : null;
                 const isSelectedDb = editingDb?.entryId === db.entryId;
                 return (
                   <div
@@ -890,7 +926,7 @@ export function ProviderPoolPanel({
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <ProviderAvatar provider={db.provider} kind="database" />
-                      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
                         <span className="text-[13px] font-mono font-semibold text-slate-100 truncate">
                           {db.label}
                         </span>
@@ -903,9 +939,38 @@ export function ProviderPoolPanel({
                         <span className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">
                           P{db.priority}
                         </span>
-                        {pct && (
-                          <span className="text-xs font-mono text-slate-300 tabular-nums whitespace-nowrap">
-                            {pct}
+                        {rawPct !== null && (
+                          <span
+                            className={`text-xs font-mono font-semibold tabular-nums whitespace-nowrap ${getQuotaPctColorClass(
+                              rawPct,
+                            )}`}
+                            title="Monthly compute usage"
+                          >
+                            {rawPct}% compute
+                          </span>
+                        )}
+                        {storageBytes !== null && storageBytes > 0 && (
+                          <span
+                            className="text-xs font-mono text-slate-300 tabular-nums whitespace-nowrap"
+                            title="Logical storage used across branches"
+                          >
+                            {formatBytesShort(storageBytes)} storage
+                          </span>
+                        )}
+                        {writtenBytes !== null && writtenBytes > 0 && (
+                          <span
+                            className="text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap"
+                            title="Written data this billing period"
+                          >
+                            {formatBytesShort(writtenBytes)} written
+                          </span>
+                        )}
+                        {ramLimitGb !== null && ramLimitGb > 0 && (
+                          <span
+                            className="text-xs font-mono text-slate-400 tabular-nums whitespace-nowrap"
+                            title="Autoscaling RAM ceiling"
+                          >
+                            {ramLimitGb} GB RAM max
                           </span>
                         )}
                         {isHealthy ? (
@@ -917,7 +982,7 @@ export function ProviderPoolPanel({
                             title={statusLabel}
                             aria-label={statusLabel}
                           />
-                        ) : (
+                        ) : !isQuotaExhausted ? (
                           <span
                             className={`px-1.5 py-0.5 rounded border text-[11px] font-medium shrink-0 self-center ${getStatusBadgeClass(
                               db.status,
@@ -926,7 +991,7 @@ export function ProviderPoolPanel({
                           >
                             {statusLabel}
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>

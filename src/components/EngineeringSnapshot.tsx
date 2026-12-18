@@ -23,11 +23,15 @@ export interface EngineeringSnapshotProps {
   collapsed: boolean;
   helpOpen: boolean;
   gridMode: boolean;
+  dailyCollapsed: boolean;
+  dailyHelpOpen: boolean;
   heatmapWidth: number;
   heatmapContainerRef: RefObject<HTMLDivElement | null>;
   onToggleCollapse: () => void;
   onToggleHelp: () => void;
   onToggleGridMode: () => void;
+  onToggleDailyCollapse: () => void;
+  onToggleDailyHelp: () => void;
   onOpenMemoryExplorer: (tab: 'graph' | 'docs' | 'lessons' | 'activity') => void;
   formatRepoLabel: (repoPath: string) => string;
   getHeatmapSquareClass: (count: number) => string;
@@ -98,10 +102,10 @@ function ArchitectureRingVisual({
   const totalKnowledge = totalCrates + totalDocs + totalLessons;
 
   return (
-    <div className="flex flex-col items-center justify-center flex-1 min-h-0">
+    <div className="flex flex-col items-center justify-center flex-1 w-full">
       <svg
-        viewBox="0 0 280 192"
-        className={`w-full ${large ? 'max-h-[260px]' : 'max-h-[178px]'} overflow-visible`}
+        viewBox="0 0 280 212"
+        className={`w-full h-auto ${large ? 'max-w-[540px]' : ''} overflow-visible`}
         role="img"
         aria-label="Architecture module constellation ring"
       >
@@ -302,10 +306,10 @@ function CodeTreemapVisual({
   }, [stats, memoryHealth?.codebaseMemory?.projects, formatRepoLabel]);
 
   return (
-    <div className="flex flex-col justify-between flex-1 min-h-0 gap-2">
+    <div className="flex flex-col justify-between flex-1 w-full gap-3">
       <svg
-        viewBox="0 0 280 156"
-        className={`w-full ${large ? 'max-h-[250px]' : 'max-h-[168px]'}`}
+        viewBox="0 0 280 172"
+        className={`w-full h-auto ${large ? 'max-w-[680px] mx-auto' : ''}`}
         role="img"
         aria-label="Proportional code symbol structure treemap"
       >
@@ -444,11 +448,15 @@ export function EngineeringSnapshot({
   collapsed,
   helpOpen,
   gridMode,
+  dailyCollapsed,
+  dailyHelpOpen,
   heatmapWidth,
   heatmapContainerRef,
   onToggleCollapse,
   onToggleHelp,
   onToggleGridMode,
+  onToggleDailyCollapse,
+  onToggleDailyHelp,
   onOpenMemoryExplorer,
   formatRepoLabel,
   getHeatmapSquareClass,
@@ -498,7 +506,7 @@ export function EngineeringSnapshot({
   );
 
   const renderArchCard = (large: boolean) => (
-    <div className={`p-4 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col justify-between gap-2 ${large ? 'min-h-[340px]' : 'min-h-[268px]'}`}>
+    <div className={`p-5 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col justify-between gap-3 ${large ? '' : 'min-h-[300px]'}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2.5 min-w-0">
           <span className="text-[13px] font-semibold text-[#e5e9f0] truncate">Architecture Memory</span>
@@ -548,7 +556,7 @@ export function EngineeringSnapshot({
   );
 
   const renderCodeCard = (large: boolean) => (
-    <div className={`p-4 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col justify-between gap-2 ${large ? 'min-h-[340px]' : 'min-h-[268px]'}`}>
+    <div className={`p-5 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col justify-between gap-3 ${large ? '' : 'min-h-[300px]'}`}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2.5 min-w-0">
           <span className="text-[13px] font-semibold text-[#e5e9f0] truncate">Code Structure Index</span>
@@ -573,30 +581,9 @@ export function EngineeringSnapshot({
     </div>
   );
 
-  const renderActivityCard = (large: boolean) => (
-    <div className={`p-4 rounded-lg border border-slate-800 bg-slate-950/50 flex flex-col justify-between gap-2 min-w-0 ${large ? 'min-h-[340px]' : 'min-h-[268px]'}`}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-semibold text-[#e5e9f0] truncate">
-          Daily Code &amp; Doc Activity
-        </span>
-        <span className="text-xs font-mono text-slate-400 shrink-0">
-          {state.repoBranch || 'main'}
-        </span>
-      </div>
-      <DailyActivityVisual
-        cells={state.activityHeatmap || []}
-        heatmapWidth={heatmapWidth}
-        heatmapContainerRef={heatmapContainerRef}
-        getHeatmapSquareClass={getHeatmapSquareClass}
-        large={large}
-      />
-    </div>
-  );
-
   const tabs: Array<{ id: SnapshotTabId; label: string; icon: typeof Database }> = [
     { id: 'architecture', label: 'Architecture Memory', icon: Database },
     { id: 'code', label: 'Code Structure Index', icon: Layers },
-    { id: 'activity', label: 'Daily Activity', icon: Activity },
   ];
 
   return (
@@ -604,7 +591,7 @@ export function EngineeringSnapshot({
       id="panel-overview-snapshot"
       title={`${state.activeProject?.name || 'Excalidraw-rs'} Engineering Snapshot`}
       titleClassName="text-sm font-semibold text-[#e5e9f0]"
-      explanation="A visual overview of your project's architecture ring, indexed code composition, and commit momentum. Use Tabs to expand one view at full width, or Grid to compare all three side by side. Hover any ring node, treemap tile, or heatmap square for exact counts."
+      explanation="Get a quick visual pulse on how your project is put together. The constellation ring maps your modules and their current status, the treemap shows the shape of your indexed code, and the collapsible activity grid below tracks commit momentum. Switch between Grid (side by side) and Tabs (full-width focus) anytime."
       collapsed={collapsed}
       helpOpen={helpOpen}
       onToggleCollapse={onToggleCollapse}
@@ -618,42 +605,69 @@ export function EngineeringSnapshot({
         </div>
       }
     >
-      {gridMode ? (
-        <div className="p-4 grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch">
-          {renderArchCard(false)}
-          {renderCodeCard(false)}
-          {renderActivityCard(false)}
-        </div>
-      ) : (
-        <div className="p-4 space-y-3">
-          <div role="tablist" aria-label="Engineering snapshot views" className="flex flex-wrap items-center gap-1 border-b border-slate-800 pb-2">
-            {tabs.map((t) => {
-              const Icon = t.icon;
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-slate-800 text-[#e5e9f0]'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+      <div className="p-4 space-y-4">
+        {gridMode ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            {renderArchCard(false)}
+            {renderCodeCard(false)}
           </div>
-          {activeTab === 'architecture' && renderArchCard(true)}
-          {activeTab === 'code' && renderCodeCard(true)}
-          {activeTab === 'activity' && renderActivityCard(true)}
-        </div>
-      )}
+        ) : (
+          <div className="space-y-3">
+            <div role="tablist" aria-label="Engineering snapshot views" className="flex flex-wrap items-center gap-1 border-b border-slate-800 pb-2">
+              {tabs.map((t) => {
+                const Icon = t.icon;
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setActiveTab(t.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-800 text-[#e5e9f0]'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {activeTab === 'architecture' && renderArchCard(true)}
+            {activeTab === 'code' && renderCodeCard(true)}
+          </div>
+        )}
+
+        <CollapsibleSectionCard
+          id="panel-overview-daily-activity"
+          title="Daily Code & Doc Activity"
+          titleClassName="text-xs font-semibold text-[#e5e9f0]"
+          icon={<Activity className="w-3.5 h-3.5 text-emerald-400" />}
+          explanation="Each square represents one day of repository momentum across code changes, documentation updates, and commits. Hover any square to see that day's exact breakdown, or collapse this strip when you want more room for the architecture visuals above."
+          collapsed={dailyCollapsed}
+          helpOpen={dailyHelpOpen}
+          onToggleCollapse={onToggleDailyCollapse}
+          onToggleHelp={onToggleDailyHelp}
+          rightMeta={
+            <span className="text-xs font-mono text-slate-400 shrink-0">
+              {state.repoBranch || 'main'}
+            </span>
+          }
+        >
+          <div className="p-4">
+            <DailyActivityVisual
+              cells={state.activityHeatmap || []}
+              heatmapWidth={heatmapWidth}
+              heatmapContainerRef={heatmapContainerRef}
+              getHeatmapSquareClass={getHeatmapSquareClass}
+              large
+            />
+          </div>
+        </CollapsibleSectionCard>
+      </div>
     </CollapsibleSectionCard>
   );
 }

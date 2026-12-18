@@ -77,11 +77,11 @@ export function GitActivitySectionHeader({
       className={className}
       rightMeta={
         <div
-          className="flex flex-wrap items-center gap-2 shrink-0"
+          className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0"
           onClick={(e) => e.stopPropagation()}
         >
           <div
-            className={`relative ${compactControls ? 'w-36 sm:w-44' : 'w-44 sm:w-56'}`}
+            className={`relative ${compactControls ? 'w-32 sm:w-40' : 'w-36 sm:w-44 xl:w-52'}`}
           >
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input

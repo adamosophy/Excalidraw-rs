@@ -254,12 +254,29 @@ async function probeNeonNodeQuota(entry) {
   const quota = Number(rawQuota || 0);
   const ratio = quota > 0 ? Math.min(1, Math.max(0, used / quota)) : 0;
   const exhausted = quota > 0 && used >= quota * 0.98;
+  const storageBytes = Number(proj.synthetic_storage_size ?? 0);
+  const writtenBytes = Number(proj.written_data_bytes ?? 0);
+  const storageByteHours = Number(proj.data_storage_bytes_hour ?? 0);
+  const defaultEp = proj.default_endpoint_settings || {};
+  const maxCu = Number(defaultEp.autoscaling_limit_max_cu ?? meta.maxCu ?? 0);
+  const storageLimitBytes = Number(meta.storageLimitBytes ?? 0);
   const result = {
     healthy: !exhausted,
     exhausted,
     usageRatio: ratio,
     pgVersion: String(proj.pg_version || '18'),
     quotaResetAt: proj.quota_reset_at || null,
+    metricsPatch: {
+      pgVersion: String(proj.pg_version || '18'),
+      computeUsedSec: Number.isFinite(used) ? used : null,
+      computeQuotaSec: quota > 0 ? quota : null,
+      storageBytes: storageBytes > 0 ? storageBytes : null,
+      storageLimitBytes: storageLimitBytes > 0 ? storageLimitBytes : null,
+      writtenBytes: writtenBytes > 0 ? writtenBytes : null,
+      storageByteHours: storageByteHours > 0 ? storageByteHours : null,
+      maxCu: maxCu > 0 ? maxCu : null,
+      ramLimitGb: maxCu > 0 ? Math.round(maxCu * 4 * 10) / 10 : null,
+    },
   };
   neonQuotaCache.set(entry.entry_id, { checkedAt: Date.now(), result });
   return result;
@@ -374,6 +391,7 @@ async function handleResolve(urlObj) {
              SET usage_ratio = COALESCE($2, usage_ratio),
                  status = $3,
                  quota_reset_at = COALESCE($4::timestamptz, quota_reset_at),
+                 metadata = COALESCE(metadata, '{}'::jsonb) || COALESCE($5::jsonb, '{}'::jsonb),
                  last_checked_at = NOW(),
                  updated_at = NOW()
              WHERE entry_id = $1`,
@@ -382,6 +400,7 @@ async function handleResolve(urlObj) {
               probe.usageRatio,
               probe.exhausted ? 'exhausted' : probe.healthy ? 'healthy' : 'offline',
               probe.quotaResetAt || null,
+              probe.metricsPatch ? JSON.stringify(probe.metricsPatch) : null,
             ],
           );
           if (!probe.healthy) continue;
