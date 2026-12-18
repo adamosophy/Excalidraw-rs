@@ -126,6 +126,18 @@ SEED_LESSONS = [
         "Record active session turns, architectural decisions, open questions, and compaction recovery centrally in DBOS session_events instead of appending to frozen docs/session.md.",
         "verified",
     ),
+    (
+        "professional-ui-docs-copy",
+        "governance",
+        "Use canonical, neutral software product labels in UI copy and direct engineering language in docs/ADRs; never leak chat dialogue or prompt phrasing into shipped UI or documentation.",
+        "verified",
+    ),
+    (
+        "adr-implementation-annotations",
+        "governance",
+        "Record all unstated implementation-time additions as explicit annotations inside the governing ADR and reclassify its status away from plain proposed/accepted.",
+        "verified",
+    ),
 ]
 
 

@@ -784,7 +784,7 @@ export function ActivityMetricsTabs({
           if (!gridMode) onToggleGridMode();
         }}
         aria-pressed={gridMode}
-        title="Show all 4 telemetry panels side by side"
+        title="Display telemetry panels in a multi-column grid"
         className={`inline-flex items-center justify-start gap-1.5 px-2 ${
           stacked ? 'py-0.5' : 'py-1'
         } rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
@@ -794,7 +794,7 @@ export function ActivityMetricsTabs({
         }`}
       >
         <LayoutGrid className="w-3 h-3 shrink-0" />
-        <span>4 Panels</span>
+        <span>Grid</span>
       </button>
     </div>
   );
@@ -804,7 +804,7 @@ export function ActivityMetricsTabs({
       <section aria-label="MCP Memory & Telemetry Insights" className="space-y-4">
         <div className="flex items-center justify-between gap-3 px-1">
           <span className="text-[11px] font-medium text-slate-400 truncate min-w-0">
-            Telemetry Overview · All 4 Panels
+            Telemetry Overview
           </span>
           {renderLayoutToggle(false)}
         </div>

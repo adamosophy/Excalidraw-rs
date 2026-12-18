@@ -63,4 +63,5 @@ Chosen option: "Single-engine `server.ts` operating as an authenticated remote G
   * `005-factory/007-row-interaction.md`
   * `005-factory/008-tool-upgrade-queue.md`
   * `005-factory/009-multi-provider-key-pool.md`
+  * `005-factory/010-unified-pool-db-sync.md`
 * Related files: `server.ts`, `src/hooks/useUserHeaderState.ts`, `src/components/CollapsibleSectionCard.tsx`, `src/components/GitActivitySectionHeader.tsx`, `src/components/MemoryExplorer.tsx`, `src/components/SpecsEditorPane.tsx`, `src/types.ts`, `.github/workflows/deploy-exofactory.yml`, `scripts/factory/session_dbos.py`, `scripts/factory/ladybug_memory_mcp.py`, `scripts/factory/setup-exosystems-host.sh`, `scripts/factory/rehydrate.sh`, `scripts/factory/record_tool_inventory.py`, `docs/tool-inventory.md`, `.env.example`, `.env.exosystems.example`, `index.html`, `public/assets/aistudio/exofactory-icon.svg`, `public/assets/aistudio/exofactory-icon.png`
