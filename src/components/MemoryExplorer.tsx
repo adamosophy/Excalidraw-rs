@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -94,6 +94,13 @@ function getDocStatusSelectClasses(status: string): string {
   }
   return 'border-slate-700 bg-slate-900 text-slate-300';
 }
+
+const INDEXED_DOCS_LIST_WIDTH_PX_KEY = 'exofactory.indexedDocsListWidthPx';
+const DEFAULT_DOCS_LIST_WIDTH_PX = 380;
+const MIN_DOCS_LIST_WIDTH_PX = 240;
+const MIN_DOCS_READER_WIDTH_PX = 360;
+const SIDE_BY_SIDE_MIN_DOCS_PX = 760;
+const DOCS_SPLITTER_WIDTH_PX = 12;
 
 const LAYER_ORDER: Array<{ key: string; label: string; subtitle: string; y: number }> = [
   { key: 'pure', label: 'Layer 0 · Pure Rust Core', subtitle: 'Zero browser dependency', y: 42 },
@@ -323,6 +330,22 @@ export function MemoryExplorer({
   const [selectedDocPath, setSelectedDocPath] = useState<string | null>(null);
   const [docPaneOpen, setDocPaneOpen] = useState(false);
   const [docListCollapsed, setDocListCollapsed] = useState(false);
+  const [docsListWidthPx, setDocsListWidthPx] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(INDEXED_DOCS_LIST_WIDTH_PX_KEY));
+      if (Number.isFinite(saved) && saved >= MIN_DOCS_LIST_WIDTH_PX) {
+        return Math.round(saved);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+    return DEFAULT_DOCS_LIST_WIDTH_PX;
+  });
+  const [docsContainerWidth, setDocsContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024,
+  );
+  const [resizingDocsSplit, setResizingDocsSplit] = useState(false);
+  const docsSplitContainerRef = useRef<HTMLDivElement | null>(null);
   const [docViewMode, setDocViewMode] = useState<'rendered' | 'raw' | 'edit'>('rendered');
   const [docContent, setDocContent] = useState('');
   const [loadedDocPath, setLoadedDocPath] = useState('');
@@ -333,6 +356,70 @@ export function MemoryExplorer({
   const [docSaveError, setDocSaveError] = useState<string | null>(null);
   const [updatingStatusByPath, setUpdatingStatusByPath] = useState<Record<string, boolean>>({});
   const [statusUpdateError, setStatusUpdateError] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || tab !== 'docs') return;
+    const el = docsSplitContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next > 0) setDocsContainerWidth(next);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [open, tab, graph, docPaneOpen, docListCollapsed]);
+
+  useEffect(() => {
+    if (!resizingDocsSplit) return;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'col-resize';
+
+    const handleMove = (e: PointerEvent) => {
+      const container = docsSplitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rawPx = e.clientX - rect.left - DOCS_SPLITTER_WIDTH_PX / 2;
+      const maxPx = Math.max(
+        MIN_DOCS_LIST_WIDTH_PX,
+        rect.width - MIN_DOCS_READER_WIDTH_PX - DOCS_SPLITTER_WIDTH_PX,
+      );
+      const clamped = Math.round(Math.min(maxPx, Math.max(MIN_DOCS_LIST_WIDTH_PX, rawPx)));
+      setDocsListWidthPx(clamped);
+    };
+
+    const handleUp = () => {
+      setResizingDocsSplit(false);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [resizingDocsSplit]);
+
+  useEffect(() => {
+    if (resizingDocsSplit) return;
+    try {
+      window.localStorage.setItem(
+        INDEXED_DOCS_LIST_WIDTH_PX_KEY,
+        String(Math.round(docsListWidthPx)),
+      );
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [docsListWidthPx, resizingDocsSplit]);
 
   // DBOS Session Stream state
   const [sessionStatus, setSessionStatus] = useState<SessionStreamStatus | null>(null);
@@ -1131,24 +1218,39 @@ export function MemoryExplorer({
     return { deps, dependents, upstream, docs };
   }, [graph, selectedCrate]);
 
-  const docKinds = useMemo(() => {
-    const kinds = new Set<string>();
-    for (const d of graph?.docs || []) kinds.add(d.kind);
-    return ['all', ...Array.from(kinds).sort()];
-  }, [graph]);
-
-  const filteredDocs = useMemo(() => {
+  const searchMatchedDocs = useMemo(() => {
+    const docs = graph?.docs || [];
     const q = docSearch.trim().toLowerCase();
-    return (graph?.docs || []).filter((d) => {
-      if (docKindFilter !== 'all' && d.kind !== docKindFilter) return false;
-      if (!q) return true;
-      return (
+    if (!q) return docs;
+    return docs.filter(
+      (d) =>
         d.title.toLowerCase().includes(q) ||
         d.path.toLowerCase().includes(q) ||
-        d.excerpt.toLowerCase().includes(q)
-      );
-    });
-  }, [graph, docSearch, docKindFilter]);
+        d.excerpt.toLowerCase().includes(q),
+    );
+  }, [graph, docSearch]);
+
+  const docKindStats = useMemo(() => {
+    const baseline = new Map<string, number>();
+    for (const d of graph?.docs || []) {
+      baseline.set(d.kind, (baseline.get(d.kind) || 0) + 1);
+    }
+    const matched = new Map<string, number>();
+    for (const d of searchMatchedDocs) {
+      matched.set(d.kind, (matched.get(d.kind) || 0) + 1);
+    }
+    return Array.from(baseline.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([kind]) => ({
+        kind,
+        count: matched.get(kind) || 0,
+      }));
+  }, [graph, searchMatchedDocs]);
+
+  const filteredDocs = useMemo(() => {
+    if (docKindFilter === 'all') return searchMatchedDocs;
+    return searchMatchedDocs.filter((d) => d.kind === docKindFilter);
+  }, [searchMatchedDocs, docKindFilter]);
 
   if (!open) return null;
 
@@ -1254,9 +1356,13 @@ export function MemoryExplorer({
         {/* Body */}
         <div
           className={`flex-1 min-h-0 p-5 ${
-            tab === 'graph' || (tab === 'docs' && docPaneOpen && Boolean(selectedDocPath))
+            tab === 'graph'
               ? 'overflow-y-auto lg:overflow-hidden lg:flex lg:flex-col'
-              : 'overflow-y-auto'
+              : tab === 'docs' && docPaneOpen && Boolean(selectedDocPath)
+                ? docsContainerWidth >= SIDE_BY_SIDE_MIN_DOCS_PX
+                  ? 'overflow-hidden flex flex-col'
+                  : 'overflow-y-auto'
+                : 'overflow-y-auto'
           }`}
         >
           {loading && !graph ? (
@@ -1578,7 +1684,16 @@ export function MemoryExplorer({
             const isDocDirty = docViewMode === 'edit' && docDraft !== docContent;
             const splitActive = docPaneOpen && Boolean(selectedDocPath);
             const showDocList = !(splitActive && docListCollapsed);
-            const useTwoColGrid = splitActive && showDocList;
+            const isSideBySide = docsContainerWidth >= SIDE_BY_SIDE_MIN_DOCS_PX;
+            const twoPaneSideBySide = splitActive && showDocList && isSideBySide;
+            const maxRenderListPx = Math.max(
+              MIN_DOCS_LIST_WIDTH_PX,
+              docsContainerWidth - MIN_DOCS_READER_WIDTH_PX - DOCS_SPLITTER_WIDTH_PX,
+            );
+            const renderedListWidthPx = Math.min(
+              maxRenderListPx,
+              Math.max(MIN_DOCS_LIST_WIDTH_PX, docsListWidthPx),
+            );
             const selectedDocSummary =
               selectedDocPath
                 ? (graph.docs || []).find((d) => d.path === selectedDocPath) || null
@@ -1586,52 +1701,111 @@ export function MemoryExplorer({
 
             return (
               <div
-                className={`grid grid-cols-1 ${
-                  useTwoColGrid ? 'lg:grid-cols-2' : ''
-                } gap-4 ${splitActive ? 'lg:flex-1 lg:min-h-0' : ''}`}
+                ref={docsSplitContainerRef}
+                className={
+                  splitActive
+                    ? isSideBySide
+                      ? 'flex-1 min-h-0 h-full flex flex-row gap-0'
+                      : 'flex flex-col gap-4'
+                    : 'flex flex-col'
+                }
               >
                 {showDocList && (
+                  <div
+                    style={twoPaneSideBySide ? { width: `${renderedListWidthPx}px` } : undefined}
+                    className={
+                      splitActive
+                        ? isSideBySide
+                          ? 'shrink-0 h-full flex flex-col min-h-0'
+                          : 'w-full max-h-72 flex flex-col min-h-0'
+                        : 'w-full flex flex-col'
+                    }
+                  >
                   <CollapsibleSectionCard
                     id="panel-indexed-docs"
                     title="Indexed Documents"
                     icon={<BookOpen className="w-3.5 h-3.5 text-blue-300 shrink-0" />}
                     explanation="Browse, filter, preview, and update workflow statuses across all architecture ADRs, specifications, guides, and session notes indexed in Architecture & Policy Memory. Click any row to open it beside this list, and click that row again to close it."
-                    collapsed={isPanelCollapsed('panel-indexed-docs')}
+                    collapsed={!splitActive && isPanelCollapsed('panel-indexed-docs')}
                     helpOpen={isHelpOpen('panel-indexed-docs')}
-                    onToggleCollapse={() => togglePanelCollapsed('panel-indexed-docs')}
+                    onToggleCollapse={() => {
+                      if (splitActive) {
+                        setDocListCollapsed(true);
+                      } else {
+                        togglePanelCollapsed('panel-indexed-docs');
+                      }
+                    }}
                     onToggleHelp={() => togglePanelHelp('panel-indexed-docs')}
-                    className={splitActive ? 'lg:min-h-0' : ''}
+                    fillHeight={splitActive}
+                    expandedClassName={splitActive ? 'h-full' : ''}
+                    className={splitActive ? 'h-full min-h-0' : ''}
                     rightMeta={
-                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                        {filteredDocs.length} of {graph.docs.length} docs
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          {filteredDocs.length} of {graph.docs.length} docs
+                        </span>
+                        {!splitActive && selectedDocPath && (
+                          <button
+                            type="button"
+                            onClick={() => setDocPaneOpen(true)}
+                            title="Reopen last document"
+                            aria-label="Reopen last document"
+                            className="p-1.5 rounded-md border border-slate-800 bg-slate-950/70 text-slate-400 hover:text-[#e5e9f0] hover:border-slate-700 transition-colors cursor-pointer"
+                          >
+                            <PanelRightOpen className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     }
                   >
                     <div className="px-4 py-3 border-b border-slate-800/80 bg-slate-950/35 space-y-2.5 shrink-0">
                       <div className="flex flex-wrap items-center justify-between gap-2.5">
                         <div className="relative flex-1 min-w-[200px]">
-                          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="text"
                             value={docSearch}
                             onChange={(e) => setDocSearch(e.target.value)}
                             placeholder="Search indexed ADRs, specs, guides, or session log..."
-                            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                            aria-label="Search Indexed Documents"
+                            className="w-full pl-8 pr-8 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-md text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                           />
-                        </div>
-                        <div className="flex items-center gap-1 overflow-x-auto">
-                          {docKinds.map((kind) => (
+                          {docSearch && (
                             <button
-                              key={kind}
                               type="button"
-                              onClick={() => setDocKindFilter(kind)}
-                              className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
-                                docKindFilter === kind
+                              onClick={() => setDocSearch('')}
+                              title="Clear search filter"
+                              aria-label="Clear search filter"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-200 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDocKindFilter('all')}
+                            className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
+                              docKindFilter === 'all'
+                                ? 'bg-slate-800 text-[#e5e9f0]'
+                                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                            }`}
+                          >
+                            All ({searchMatchedDocs.length})
+                          </button>
+                          {docKindStats.map((item) => (
+                            <button
+                              key={item.kind}
+                              type="button"
+                              onClick={() => setDocKindFilter(item.kind)}
+                              className={`px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
+                                docKindFilter === item.kind
                                   ? 'bg-slate-800 text-[#e5e9f0]'
                                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
                               }`}
                             >
-                              {kind}
+                              {item.kind} ({item.count})
                             </button>
                           ))}
                         </div>
@@ -1749,6 +1923,47 @@ export function MemoryExplorer({
                       )}
                     </div>
                   </CollapsibleSectionCard>
+                  </div>
+                )}
+
+                {twoPaneSideBySide && (
+                  <div
+                    role="separator"
+                    tabIndex={0}
+                    aria-orientation="vertical"
+                    aria-label="Resize indexed docs list width"
+                    aria-valuemin={MIN_DOCS_LIST_WIDTH_PX}
+                    aria-valuemax={Math.round(maxRenderListPx)}
+                    aria-valuenow={Math.round(renderedListWidthPx)}
+                    title="Drag to resize Indexed Docs list width"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      setResizingDocsSplit(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        setDocsListWidthPx((p) => Math.max(MIN_DOCS_LIST_WIDTH_PX, p - 16));
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        setDocsListWidthPx((p) => Math.min(maxRenderListPx, p + 16));
+                      }
+                    }}
+                    className={`flex group relative w-3 shrink-0 cursor-col-resize select-none touch-none items-center justify-center rounded transition-colors ${
+                      resizingDocsSplit ? 'bg-blue-500/15' : 'hover:bg-blue-500/10'
+                    }`}
+                  >
+                    <div
+                      className={`w-px h-full transition-colors ${
+                        resizingDocsSplit ? 'bg-blue-400' : 'bg-transparent group-hover:bg-blue-400/70'
+                      }`}
+                    />
+                    <div
+                      className={`absolute w-1 h-12 rounded-full transition-colors ${
+                        resizingDocsSplit ? 'bg-blue-400' : 'bg-slate-700 group-hover:bg-blue-400'
+                      }`}
+                    />
+                  </div>
                 )}
 
                 {splitActive && selectedDocPath && (
@@ -1761,7 +1976,13 @@ export function MemoryExplorer({
                     helpOpen={isHelpOpen('panel-indexed-doc-viewer')}
                     onToggleCollapse={() => togglePanelCollapsed('panel-indexed-doc-viewer')}
                     onToggleHelp={() => togglePanelHelp('panel-indexed-doc-viewer')}
-                    className="lg:min-h-0"
+                    fillHeight
+                    expandedClassName={isSideBySide ? 'h-full' : ''}
+                    className={
+                      isSideBySide
+                        ? 'flex-1 min-w-0 min-h-0 h-full'
+                        : 'w-full min-h-[24rem] max-h-[70vh]'
+                    }
                     leftControls={
                       <div
                         className="flex items-center gap-1"
@@ -1900,11 +2121,11 @@ export function MemoryExplorer({
                         {docSaveError}
                       </div>
                     )}
-                    <div className="p-5 flex-1 min-h-0 overflow-y-auto flex flex-col">
+                    <div className="p-5 flex-1 min-h-0 overflow-y-auto">
                       {docLoading || loadedDocPath !== selectedDocPath ? (
                         <p className="text-xs text-slate-400">Loading document...</p>
                       ) : docViewMode === 'edit' ? (
-                        <div className="space-y-2 flex-1 flex flex-col min-h-0">
+                        <div className="space-y-2 h-full flex flex-col min-h-0">
                           <textarea
                             value={docDraft}
                             onChange={(e) => {

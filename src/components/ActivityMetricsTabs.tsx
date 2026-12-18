@@ -750,11 +750,15 @@ export function ActivityMetricsTabs({
     </div>
   );
 
-  const renderLayoutToggle = () => (
+  const renderLayoutToggle = (stacked: boolean) => (
     <div
       role="group"
       aria-label="Telemetry layout mode"
-      className="flex flex-col items-stretch gap-0.5 rounded-md border border-slate-800 bg-slate-950/70 p-0.5 shrink-0"
+      className={
+        stacked
+          ? 'flex flex-col items-stretch gap-0.5 rounded-md border border-slate-800 bg-slate-950/70 p-0.5 shrink-0'
+          : 'inline-flex items-center rounded-md border border-slate-800 bg-slate-950/70 p-0.5 shrink-0'
+      }
     >
       <button
         type="button"
@@ -763,7 +767,9 @@ export function ActivityMetricsTabs({
         }}
         aria-pressed={!gridMode}
         title="Show one tabbed telemetry panel at a time"
-        className={`inline-flex items-center justify-start gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+        className={`inline-flex items-center justify-start gap-1.5 px-2 ${
+          stacked ? 'py-0.5' : 'py-1'
+        } rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
           !gridMode
             ? 'bg-slate-800 text-[#e5e9f0]'
             : 'text-slate-400 hover:text-slate-200'
@@ -779,7 +785,9 @@ export function ActivityMetricsTabs({
         }}
         aria-pressed={gridMode}
         title="Show all 4 telemetry panels side by side"
-        className={`inline-flex items-center justify-start gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+        className={`inline-flex items-center justify-start gap-1.5 px-2 ${
+          stacked ? 'py-0.5' : 'py-1'
+        } rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
           gridMode
             ? 'bg-slate-800 text-[#e5e9f0]'
             : 'text-slate-400 hover:text-slate-200'
@@ -794,13 +802,11 @@ export function ActivityMetricsTabs({
   if (gridMode) {
     return (
       <section aria-label="MCP Memory & Telemetry Insights" className="space-y-4">
-        <div className="flex items-center justify-between gap-3 px-1 flex-nowrap">
+        <div className="flex items-center justify-between gap-3 px-1">
           <span className="text-[11px] font-medium text-slate-400 truncate min-w-0">
             Telemetry Overview · All 4 Panels
           </span>
-          <div className="pl-3 border-l border-slate-800/80 flex items-center justify-end shrink-0">
-            {renderLayoutToggle()}
-          </div>
+          {renderLayoutToggle(false)}
         </div>
 
         {/* Row 2: Architecture vs. Code Coverage + Per-Module Spec-to-Code Coverage */}
@@ -967,7 +973,7 @@ export function ActivityMetricsTabs({
         </div>
 
         <div className="pl-3 border-l border-slate-800/80 flex items-center justify-end shrink-0">
-          {renderLayoutToggle()}
+          {renderLayoutToggle(true)}
         </div>
       </div>
 
