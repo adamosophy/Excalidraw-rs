@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  ChevronRight,
   Database,
+  Filter,
   KeyRound,
   Pause,
   Play,
@@ -10,13 +10,16 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { CollapsibleSectionCard } from './CollapsibleSectionCard';
 import type { PoolEntrySummary, ProviderPoolState } from '../types';
 
 export interface ProviderPoolPanelProps {
   pool: ProviderPoolState | null | undefined;
   readOnly?: boolean;
   chipsCollapsed: boolean;
+  chipsHelpOpen: boolean;
   onToggleChipsCollapsed: () => void;
+  onToggleChipsHelp: () => void;
   onRefresh: () => Promise<void> | void;
   onSaveEntry: (payload: {
     entryId?: string;
@@ -190,7 +193,9 @@ export function ProviderPoolPanel({
   pool,
   readOnly = false,
   chipsCollapsed,
+  chipsHelpOpen,
   onToggleChipsCollapsed,
+  onToggleChipsHelp,
   onRefresh,
   onSaveEntry,
   onDeleteEntry,
@@ -348,48 +353,36 @@ export function ProviderPoolPanel({
 
   return (
     <div className="p-4 space-y-4">
-      {/* Collapsible Multi-Select Provider Filter Chips (open/closed persisted in backend DB) */}
-      <div className="rounded-lg border border-slate-800/90 bg-slate-950/50 overflow-hidden">
-        <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 bg-slate-900/35">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={onToggleChipsCollapsed}
-              aria-expanded={!chipsCollapsed}
-              aria-controls="pool-provider-chips-body"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200 hover:text-white cursor-pointer"
-            >
-              <ChevronRight
-                className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                  chipsCollapsed ? '' : 'rotate-90'
-                }`}
-              />
-              <span>Providers</span>
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                ({filterChips.length})
-              </span>
-            </button>
-            {hasFilter && (
-              <>
-                <span className="text-[11px] font-mono text-blue-300 tabular-nums">
-                  {activeSet.size} selected
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedProviders([])}
-                  className="text-[11px] text-slate-400 hover:text-slate-200 underline underline-offset-2 cursor-pointer"
-                >
-                  Clear
-                </button>
-              </>
-            )}
-          </div>
-
+      {/* Collapsible Multi-Select Provider Filter Chips (canonical ExoFactory header, DB-persisted) */}
+      <CollapsibleSectionCard
+        id="panel-pool-provider-chips"
+        title="Providers"
+        icon={<Filter className="w-3.5 h-3.5 text-slate-300" />}
+        explanation="Select one or more providers to filter the inference keys and database nodes displayed below. Counts on each chip show healthy vs. total entries for that provider."
+        collapsed={chipsCollapsed}
+        helpOpen={chipsHelpOpen}
+        onToggleCollapse={onToggleChipsCollapsed}
+        onToggleHelp={onToggleChipsHelp}
+        titleSuffix={
+          hasFilter ? (
+            <span className="text-[11px] font-mono text-blue-300 tabular-nums">
+              · {activeSet.size} selected
+            </span>
+          ) : undefined
+        }
+        rightMeta={
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-mono text-slate-400">
-              {pool?.source === 'coordinator'
-                ? `${pool.nodeId || 'pg-alibaba-01'}`
-                : 'Host Store'}
+            {hasFilter && (
+              <button
+                type="button"
+                onClick={() => setSelectedProviders([])}
+                className="text-[11px] text-slate-300 hover:text-white underline underline-offset-2 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              {filterChips.length} providers · {entries.length} entries
             </span>
             <button
               type="button"
@@ -397,54 +390,52 @@ export function ProviderPoolPanel({
               onClick={() => void handleRefresh()}
               aria-label="Refresh pool status"
               title="Refresh"
-              className="inline-flex items-center justify-center p-1.5 rounded border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center justify-center p-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
           </div>
-        </div>
-
-        {!chipsCollapsed && (
-          <div
-            id="pool-provider-chips-body"
-            role="group"
-            aria-label="Filter entries by provider"
-            className="px-3 py-2.5 border-t border-slate-800/80 flex flex-wrap items-center gap-2"
-          >
-            {filterChips.map((chip) => {
-              const selected = activeSet.has(chip.provider);
-              return (
-                <button
-                  key={chip.provider}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => toggleProviderChip(chip.provider)}
-                  className={`px-2.5 py-1.5 rounded-md border flex items-center gap-2 text-xs transition-colors cursor-pointer ${
-                    selected
-                      ? 'border-blue-500/70 bg-blue-600/20 text-[#e5e9f0]'
-                      : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700 hover:bg-slate-800/70'
+        }
+      >
+        <div
+          id="pool-provider-chips-body"
+          role="group"
+          aria-label="Filter entries by provider"
+          className="px-3.5 py-3 flex flex-wrap items-center gap-2"
+        >
+          {filterChips.map((chip) => {
+            const selected = activeSet.has(chip.provider);
+            return (
+              <button
+                key={chip.provider}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => toggleProviderChip(chip.provider)}
+                className={`px-2.5 py-1.5 rounded-md border flex items-center gap-2 text-xs transition-colors cursor-pointer ${
+                  selected
+                    ? 'border-blue-500/70 bg-blue-600/20 text-[#e5e9f0]'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700 hover:bg-slate-800/70'
+                }`}
+              >
+                <ProviderAvatar provider={chip.provider} kind={chip.kind} size="xs" />
+                <span className="font-medium">{chip.label}</span>
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    chip.active > 0 ? 'text-emerald-400' : 'text-slate-500'
                   }`}
                 >
-                  <ProviderAvatar provider={chip.provider} kind={chip.kind} size="xs" />
-                  <span className="font-medium">{chip.label}</span>
-                  <span
-                    className={`font-mono text-[11px] tabular-nums ${
-                      chip.active > 0 ? 'text-emerald-400' : 'text-slate-500'
-                    }`}
-                  >
-                    {chip.active}/{chip.total}
+                  {chip.active}/{chip.total}
+                </span>
+                {chip.cooldown > 0 && (
+                  <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                    · {chip.cooldown}
                   </span>
-                  {chip.cooldown > 0 && (
-                    <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-                      · {chip.cooldown}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </CollapsibleSectionCard>
 
       {/* Two-Column Pool Layout: Inference Keys + Database Cluster */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">

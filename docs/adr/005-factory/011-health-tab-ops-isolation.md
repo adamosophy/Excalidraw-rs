@@ -58,11 +58,10 @@ All ExoFactory internal health, operational telemetry, infrastructure pools, and
 3. **Provider & Database Pool (`ProviderPoolPanel`):**
    * Relocates **`Provider & Database Pool`** (`005-factory/009-multi-provider-key-pool.md` and `005-factory/010-unified-pool-db-sync.md`) out of **Archon Runs** into **`Health`**.
    * Centralizes encrypted inference key slot management, cooldown/failover events, Pool Coordinator reachability (`pg-alibaba-01`), and PostgreSQL 18 cluster node health (`neon-eu-01`, `neon-eu-02`, `pg-alibaba-01`, plus manual **Sync Backup Peer** trigger).
-4. **Runtime, Host & Credential Readiness:**
-   * Moves **Environment & Diagnostics**, **Agent Execution Runtime** (formerly `"OpenCode Runtime"`), **Service Monitor** self-healing status, and **Archon Daemon Startup / Restart Diagnostics** into one diagnostics section:
-     * Host mode (`Direct Host`, `Remote`, `Thin Standby`, `Local Container`).
-     * Credential readiness (`GITHUB_PAT`, `GEMINI_API_KEY`, `NEON_API_KEY` / Pool Coordinator status without exposing secrets).
-     * Installed execution runtime versions, active Archon daemon status, log tail, and restart control.
+4. **Runtime & Orchestrator:**
+   * Consolidates the active execution runtime version, tier routing summary, **Service Monitor** status, host connectivity mode (in header metadata), and **Restart Orchestrator** action into one interactive card.
+   * Omits static read-only environment/secret checklists (keys are managed directly inside **Provider & Database Pool**).
+   * All collapsible panels follow the canonical ExoFactory header standard documented in `.agents/skills/exofactory-header/SKILL.md`.
 
 ### 3. Strict Removal from Outside `Health`
 

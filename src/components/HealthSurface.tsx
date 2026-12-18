@@ -184,6 +184,7 @@ export function HealthSurface({
   const poolCollapsed = isHeaderCollapsed('panel-health-pool', false);
   const runtimeCollapsed = isHeaderCollapsed('panel-health-runtime', false);
   const poolChipsCollapsed = isHeaderCollapsed('panel-pool-provider-chips', false);
+  const poolChipsHelpOpen = isHeaderHelpOpen('panel-pool-provider-chips');
 
   const connectedCount = effectiveMcpServers.filter((s) => s.status === 'connected').length;
 
@@ -573,7 +574,9 @@ export function HealthSurface({
           pool={pool}
           readOnly={readOnlyPool}
           chipsCollapsed={poolChipsCollapsed}
+          chipsHelpOpen={poolChipsHelpOpen}
           onToggleChipsCollapsed={() => toggleHeaderCollapsed('panel-pool-provider-chips', false)}
+          onToggleChipsHelp={() => toggleHeaderHelp('panel-pool-provider-chips')}
           onRefresh={onRefreshPool}
           onSaveEntry={onSavePoolEntry}
           onDeleteEntry={onDeletePoolEntry}
@@ -581,12 +584,12 @@ export function HealthSurface({
         />
       </CollapsibleSectionCard>
 
-      {/* 4. Runtime, Host & Credential Readiness */}
+      {/* 4. Runtime & Orchestrator */}
       <CollapsibleSectionCard
         id="panel-health-runtime"
-        title="Runtime, Host & Credential Readiness"
+        title="Runtime & Orchestrator"
         icon={<Terminal className="w-4 h-4 text-slate-300" />}
-        explanation="Host connectivity mode, installed execution runtime version, credential readiness flags, and self-healing monitor status."
+        explanation="Active execution runtime version, model tier routing summary, orchestrator restart control, and background service monitor status."
         collapsed={runtimeCollapsed}
         helpOpen={isHeaderHelpOpen('panel-health-runtime')}
         onToggleCollapse={() => toggleHeaderCollapsed('panel-health-runtime', false)}
@@ -603,101 +606,38 @@ export function HealthSurface({
           </span>
         }
       >
-        <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          <div className="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5 text-xs">
-            <div className="flex items-center justify-between">
-              <h4 className="font-semibold text-[#e5e9f0]">Agent Execution Runtime</h4>
-              {state.hostMode !== 'standby' && (
-                <button
-                  type="button"
-                  disabled={archonRestarting}
-                  onClick={() => void onRestartArchon()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-700 text-[11px] text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                >
-                  <RotateCcw className={`w-3 h-3 ${archonRestarting ? 'animate-spin' : ''}`} />
-                  <span>{archonRestarting ? 'Restarting...' : 'Restart Orchestrator'}</span>
-                </button>
-              )}
+        <div className="p-4">
+          <div className="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
+                  {state.archon.opencodeVersion}
+                </span>
+                <span className="text-[11px] text-blue-300 tabular-nums">
+                  {opencodeModelsCount} Free Tier Models
+                </span>
+                <span className="text-[11px] font-mono text-slate-400">
+                  L: {state.archon.tiers.large.model} · D: local/julia-1-onnx
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Service Monitor:{' '}
+                <span className="font-mono text-emerald-400">
+                  {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
+                </span>
+              </div>
             </div>
-            <div className="font-mono text-sm font-semibold text-[#e5e9f0] tabular-nums">
-              {state.archon.opencodeVersion}
-            </div>
-            <div className="text-[11px] text-blue-300 tabular-nums">
-              {opencodeModelsCount} Free Tier Models available
-            </div>
-            <div className="text-[11px] font-mono text-slate-400">
-              L: {state.archon.tiers.large.model} · D: local/julia-1-onnx
-            </div>
-            <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[11px]">
-              <span className="text-slate-400">Service Monitor</span>
-              <span className="font-mono text-emerald-400 truncate">
-                {state.monitor?.healingAction || `${state.bootstrap.status} · ${state.bootstrap.phase}`}
-              </span>
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2 text-xs">
-            <h4 className="font-semibold text-[#e5e9f0] mb-2">Environment &amp; Credentials</h4>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Host Mode</span>
-              <span className="font-mono text-emerald-400">
-                {state.hostMode === 'gateway'
-                  ? 'Direct Host (exosystems.net)'
-                  : state.hostMode === 'remote'
-                    ? `Remote (${state.remoteHost || 'exosystems.net'})`
-                    : state.hostMode === 'standby'
-                      ? 'Thin Standby'
-                      : 'Local Container'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">GITHUB_PAT</span>
-              <span
-                className={`font-mono ${
-                  state.github.authenticated ? 'text-emerald-400' : 'text-amber-400'
-                }`}
+            {state.hostMode !== 'standby' && (
+              <button
+                type="button"
+                disabled={archonRestarting}
+                onClick={() => void onRestartArchon()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50 shrink-0 cursor-pointer"
               >
-                {state.github.authenticated ? 'Present' : 'Not set'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">OPENCODE_API_KEY</span>
-              <span
-                className={`font-mono ${
-                  state.github.opencodeKeyPresent ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                {state.github.opencodeKeyPresent ? 'Present' : 'Pool / optional'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">GEMINI_API_KEY</span>
-              <span
-                className={`font-mono ${
-                  state.github.geminiKeyPresent ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                {state.github.geminiKeyPresent ? 'Present' : 'Not set'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Pool Coordinator</span>
-              <span
-                className={`font-mono ${
-                  pool?.coordinatorReachable
-                    ? 'text-emerald-400'
-                    : pool?.coordinatorConfigured
-                      ? 'text-amber-400'
-                      : 'text-slate-400'
-                }`}
-              >
-                {pool?.coordinatorReachable
-                  ? `Connected (${pool.nodeId || 'pg-alibaba-01'})`
-                  : pool?.coordinatorConfigured
-                    ? 'Unreachable'
-                    : 'Local host store'}
-              </span>
-            </div>
+                <RotateCcw className={`w-3.5 h-3.5 ${archonRestarting ? 'animate-spin' : ''}`} />
+                <span>{archonRestarting ? 'Restarting...' : 'Restart Orchestrator'}</span>
+              </button>
+            )}
           </div>
         </div>
       </CollapsibleSectionCard>
