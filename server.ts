@@ -2360,8 +2360,12 @@ function updateArchonTierInText(
   ].join('\n');
 }
 
-function syncOpenCodeWhitelist(freeModels: string[]): void {
-  if (freeModels.length === 0) return;
+function syncOpenCodeWhitelist(
+  freeModels: string[],
+  nvidiaIds: string[] = [],
+  openrouterIds: string[] = [],
+): void {
+  if (freeModels.length === 0 && nvidiaIds.length === 0 && openrouterIds.length === 0) return;
   try {
     const normalizedWhitelist = freeModels
       .map((id) => (id.startsWith('opencode/') ? id.slice('opencode/'.length) : id))
@@ -2370,13 +2374,13 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
       resolveBin(['/usr/local/bin/codebase-memory-mcp', path.join(CACHE_DIR, 'bin/codebase-memory-mcp')]) ||
       '/usr/local/bin/codebase-memory-mcp';
 
-    let existingProviders: Record<string, unknown> = {};
+    let existingProviders: Record<string, { whitelist?: string[]; [k: string]: unknown }> = {};
     let existingEnabled = ['opencode', 'nvidia', 'openrouter'];
     if (fs.existsSync(OPENCODE_CONFIG)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(OPENCODE_CONFIG, 'utf-8')) as {
           enabled_providers?: string[];
-          provider?: Record<string, unknown>;
+          provider?: Record<string, { whitelist?: string[]; [k: string]: unknown }>;
         };
         if (parsed.provider && typeof parsed.provider === 'object') {
           existingProviders = parsed.provider;
@@ -2389,19 +2393,29 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
       }
     }
 
+    const nextNvidiaWhitelist =
+      nvidiaIds.length > 0 ? nvidiaIds : existingProviders.nvidia?.whitelist ?? [];
+    const nextOpenRouterWhitelist =
+      openrouterIds.length > 0 ? openrouterIds : existingProviders.openrouter?.whitelist ?? [];
+    const nextOpencodeWhitelist =
+      normalizedWhitelist.length > 0 ? normalizedWhitelist : existingProviders.opencode?.whitelist ?? [];
+
     const configObj = {
       $schema: 'https://opencode.ai/config.json',
       enabled_providers: existingEnabled,
       provider: {
+        ...existingProviders,
         nvidia: {
-          whitelist: ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b-instruct'],
+          ...(existingProviders.nvidia || {}),
+          whitelist: nextNvidiaWhitelist,
         },
         openrouter: {
-          whitelist: ['meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-coder-32b-instruct:free', 'deepseek/deepseek-chat-v3-0324:free'],
+          ...(existingProviders.openrouter || {}),
+          whitelist: nextOpenRouterWhitelist,
         },
-        ...existingProviders,
         opencode: {
-          whitelist: normalizedWhitelist,
+          ...(existingProviders.opencode || {}),
+          whitelist: nextOpencodeWhitelist,
         },
       },
       mcp: {
@@ -2444,6 +2458,149 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
 
 let cachedModels: { fetchedAt: number; models: string[] } | null = null;
 let cachedFreeRegistry: { fetchedAt: number; freeIds: Set<string> } | null = null;
+let cachedNvidiaModels: { fetchedAt: number; ids: string[] } | null = null;
+let cachedOpenRouterModels: { fetchedAt: number; ids: string[] } | null = null;
+
+const NON_CHAT_NVIDIA_PATTERN =
+  /(embed|rerank|reward|parse|ocr|guard|shield|safety|clip|sdxl|flux|whisper|tts|asr|retriever|deplot|neva|kosmos|video-detector|gliner|pii|calibration|decider|translate)/i;
+
+function nvidiaModelRank(id: string): number {
+  const s = id.toLowerCase();
+  if (s.includes('glm-5')) return 1;
+  if (s.includes('nemotron-3.5-super')) return 2;
+  if (s.includes('nemotron-3.5-lightning')) return 3;
+  if (s.includes('nemotron-3-ultra')) return 4;
+  if (s.includes('kimi-k3')) return 5;
+  if (s.includes('qwen4')) return 6;
+  if (s.includes('minimax-m3')) return 7;
+  if (s.includes('step-5')) return 8;
+  if (s.includes('laguna')) return 9;
+  if (s.includes('nemotron-3-nano')) return 10;
+  if (s.includes('nemotron-3.5')) return 11;
+  if (s.includes('inkling-2')) return 12;
+  if (s.includes('cosmos-reason')) return 13;
+  if (s.includes('gemma-4')) return 14;
+  if (s.includes('gemma-3')) return 15;
+  if (s.includes('starcoder')) return 16;
+  return 50;
+}
+
+async function resolveProviderKeyForCatalog(provider: string): Promise<string> {
+  const env = loadFactoryEnv();
+  const envKey =
+    provider === 'nvidia'
+      ? (env.NVIDIA_API_KEY || '').trim()
+      : provider === 'openrouter'
+        ? (env.OPENROUTER_API_KEY || '').trim()
+        : '';
+  if (envKey) return envKey;
+  const coord = getCoordinatorConfig();
+  if (!coord) return '';
+  try {
+    const resp = await fetch(
+      `${coord.url}/api/pool/resolve?kind=inference&provider=${encodeURIComponent(provider)}`,
+      {
+        headers: { Authorization: `Bearer ${coord.token}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(3000),
+      },
+    );
+    if (!resp.ok) return '';
+    const data = (await resp.json()) as { ok?: boolean; secret?: string };
+    return data.ok && typeof data.secret === 'string' ? data.secret.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchLiveNvidiaFreeModels(force = false): Promise<string[]> {
+  if (!force && cachedNvidiaModels && Date.now() - cachedNvidiaModels.fetchedAt < 300_000) {
+    return cachedNvidiaModels.ids;
+  }
+  try {
+    const apiKey = await resolveProviderKeyForCatalog('nvidia');
+    const headers: Record<string, string> = {
+      'User-Agent': 'ExoFactory-MissionControl/1.0',
+      Accept: 'application/json',
+    };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetch('https://integrate.api.nvidia.com/v1/models', {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`NVIDIA HTTP ${res.status}`);
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    const rawIds = Array.isArray(data.data)
+      ? data.data.map((m) => String(m.id || '').trim()).filter(Boolean)
+      : [];
+    const filtered = Array.from(
+      new Set(rawIds.filter((id) => !NON_CHAT_NVIDIA_PATTERN.test(id))),
+    ).sort((a, b) => {
+      const ra = nvidiaModelRank(a);
+      const rb = nvidiaModelRank(b);
+      if (ra !== rb) return ra - rb;
+      return a.localeCompare(b);
+    });
+    if (filtered.length > 0) {
+      cachedNvidiaModels = { fetchedAt: Date.now(), ids: filtered };
+    }
+    return filtered;
+  } catch {
+    return cachedNvidiaModels?.ids ?? [];
+  }
+}
+
+async function fetchLiveOpenRouterFreeModels(force = false): Promise<string[]> {
+  if (!force && cachedOpenRouterModels && Date.now() - cachedOpenRouterModels.fetchedAt < 300_000) {
+    return cachedOpenRouterModels.ids;
+  }
+  try {
+    const apiKey = await resolveProviderKeyForCatalog('openrouter');
+    const headers: Record<string, string> = {
+      'User-Agent': 'ExoFactory-MissionControl/1.0',
+      Accept: 'application/json',
+    };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetch('https://openrouter.ai/api/v1/models', {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`OpenRouter HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        created?: number;
+        pricing?: { prompt?: string | number; completion?: string | number };
+        architecture?: { output_modalities?: string[] };
+      }>;
+    };
+    const items = Array.isArray(data.data) ? data.data : [];
+    const freeEntries = items
+      .filter((m) => {
+        const id = String(m.id || '').trim();
+        if (!id || id.startsWith('~')) return false;
+        if (/lyria/i.test(id)) return false;
+        const p = String(m.pricing?.prompt ?? '');
+        const c = String(m.pricing?.completion ?? '');
+        if (p !== '0' || c !== '0') return false;
+        const outs = m.architecture?.output_modalities;
+        if (Array.isArray(outs) && outs.length > 0 && !outs.includes('text')) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aRouter = a.id === 'openrouter/free' ? 1 : 0;
+        const bRouter = b.id === 'openrouter/free' ? 1 : 0;
+        if (aRouter !== bRouter) return aRouter - bRouter;
+        return (Number(b.created) || 0) - (Number(a.created) || 0);
+      });
+    const ids = Array.from(new Set(freeEntries.map((m) => String(m.id || '').trim()).filter(Boolean)));
+    if (ids.length > 0) {
+      cachedOpenRouterModels = { fetchedAt: Date.now(), ids };
+    }
+    return ids;
+  } catch {
+    return cachedOpenRouterModels?.ids ?? [];
+  }
+}
 
 async function fetchLiveFreeModelRegistry(force = false): Promise<Set<string>> {
   if (!force && cachedFreeRegistry && Date.now() - cachedFreeRegistry.fetchedAt < 300_000) {
@@ -2509,19 +2666,28 @@ async function readOpenCodeFreeModels(force = false): Promise<string[]> {
     }
     const env = { ...loadFactoryEnv(), XDG_CONFIG_HOME: probeDir };
 
-    const [cliResult, registryResult] = await Promise.allSettled([
+    const [cliResult, registryResult, nvidiaResult, openrouterResult] = await Promise.allSettled([
       bin
         ? execFileAsync(bin, ['models'], { env, timeout: 10000 }).catch(() =>
             execFileAsync(bin, ['models', 'opencode'], { env, timeout: 10000 }),
           )
         : Promise.reject(new Error('opencode not installed')),
       fetchLiveFreeModelRegistry(force),
+      fetchLiveNvidiaFreeModels(force),
+      fetchLiveOpenRouterFreeModels(force),
     ]);
 
     const freeRegistry =
       registryResult.status === 'fulfilled'
         ? registryResult.value
         : cachedFreeRegistry?.freeIds ?? new Set<string>();
+
+    const nvidiaIds =
+      nvidiaResult.status === 'fulfilled' ? nvidiaResult.value : cachedNvidiaModels?.ids ?? [];
+    const openrouterIds =
+      openrouterResult.status === 'fulfilled'
+        ? openrouterResult.value
+        : cachedOpenRouterModels?.ids ?? [];
 
     const liveCatalog =
       cliResult.status === 'fulfilled'
@@ -2541,15 +2707,26 @@ async function readOpenCodeFreeModels(force = false): Promise<string[]> {
       freeModels = Array.from(freeRegistry).sort();
     }
 
-    if (freeModels.length > 0) {
-      const mergedModels = Array.from(new Set([...freeModels, ...readExtraProviderModels()]));
+    const skipExtra = new Set<string>(['opencode']);
+    if (nvidiaIds.length > 0) skipExtra.add('nvidia');
+    if (openrouterIds.length > 0) skipExtra.add('openrouter');
+    const customExtra = readExtraProviderModels(skipExtra);
+
+    const prefixedNvidia = nvidiaIds.map((id) => (id.startsWith('nvidia/') ? id : `nvidia/${id}`));
+    const prefixedOpenRouter = openrouterIds.map((id) =>
+      id.startsWith('openrouter/') ? id : `openrouter/${id}`,
+    );
+
+    const mergedModels = Array.from(
+      new Set([...freeModels, ...prefixedNvidia, ...prefixedOpenRouter, ...customExtra]),
+    );
+    if (mergedModels.length > 0) {
       cachedModels = { fetchedAt: Date.now(), models: mergedModels };
-      syncOpenCodeWhitelist(freeModels);
+      syncOpenCodeWhitelist(freeModels, nvidiaIds, openrouterIds);
       return mergedModels;
     }
-    const extra = readExtraProviderModels();
     const fallback = cachedModels?.models ?? [];
-    return fallback.length > 0 ? Array.from(new Set([...fallback, ...extra])) : extra;
+    return fallback;
   })().finally(() => {
     modelsProbeInFlight = null;
   });
@@ -2557,7 +2734,7 @@ async function readOpenCodeFreeModels(force = false): Promise<string[]> {
   return modelsProbeInFlight;
 }
 
-function readExtraProviderModels(): string[] {
+function readExtraProviderModels(skipProviders: Set<string> = new Set(['opencode', 'nvidia', 'openrouter'])): string[] {
   const out: string[] = [];
   for (const cfgPath of [OPENCODE_CONFIG, path.join(SEED_DIR, 'opencode.jsonc')]) {
     try {
@@ -2568,7 +2745,7 @@ function readExtraProviderModels(): string[] {
       };
       const enabled = Array.isArray(parsed.enabled_providers) ? parsed.enabled_providers : [];
       for (const prov of enabled) {
-        if (prov === 'opencode') continue;
+        if (skipProviders.has(prov)) continue;
         const block = parsed.provider?.[prov];
         const items = block?.whitelist || Object.keys(block?.models || {});
         for (const item of items) {
@@ -7823,19 +8000,76 @@ async function startServer() {
     });
   });
 
+  const SESSION_STATUS_CACHE_TTL_MS = 60_000;
+  const sessionStatusCache = new Map<string, { fetchedAt: number; payload: Record<string, unknown> }>();
+  let coordinatorHealthCache: { fetchedAt: number; data: Record<string, unknown> | null } | null = null;
+
+  async function readCoordinatorHealthCached(force = false): Promise<Record<string, unknown> | null> {
+    if (
+      !force &&
+      coordinatorHealthCache &&
+      Date.now() - coordinatorHealthCache.fetchedAt < SESSION_STATUS_CACHE_TTL_MS
+    ) {
+      return coordinatorHealthCache.data;
+    }
+    const coord = getCoordinatorConfig();
+    if (!coord) return null;
+    try {
+      const resp = await fetch(`${coord.url}/health`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const json = (await resp.json()) as Record<string, unknown>;
+      coordinatorHealthCache = { fetchedAt: Date.now(), data: json };
+      return json;
+    } catch {
+      coordinatorHealthCache = { fetchedAt: Date.now(), data: coordinatorHealthCache?.data ?? null };
+      return coordinatorHealthCache.data;
+    }
+  }
+
   app.get('/api/session/status', async (req, res) => {
     const volCtx = resolveActiveVolumeContext(req);
     const repoId = typeof req.query.repoId === 'string' && req.query.repoId.trim()
       ? req.query.repoId.trim()
       : volCtx.repoId;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const cached = sessionStatusCache.get(repoId);
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < SESSION_STATUS_CACHE_TTL_MS) {
+      res.json({
+        ...cached.payload,
+        cachedAt: new Date(cached.fetchedAt).toISOString(),
+        cacheTtlSec: Math.round(SESSION_STATUS_CACHE_TTL_MS / 1000),
+      });
+      return;
+    }
     if (REMOTE_CONFIG) {
       try {
-        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
-          `/api/session/status?repoId=${encodeURIComponent(repoId)}`,
-          { headers: buildRemoteVolumeHeaders(volCtx) },
-        );
+        const remotePath = `/api/session/status?repoId=${encodeURIComponent(repoId)}${forceRefresh ? '&refresh=1' : ''}`;
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(remotePath, {
+          headers: buildRemoteVolumeHeaders(volCtx),
+        });
+        if (status >= 200 && status < 300 && data && data.ok) {
+          const enriched = {
+            ...data,
+            cachedAt: typeof data.cachedAt === 'string' ? data.cachedAt : new Date().toISOString(),
+            cacheTtlSec: typeof data.cacheTtlSec === 'number' ? data.cacheTtlSec : 60,
+          };
+          sessionStatusCache.set(repoId, { fetchedAt: Date.now(), payload: enriched });
+          res.status(status).json(enriched);
+          return;
+        }
         res.status(status).json(data);
       } catch (err) {
+        if (cached) {
+          res.json({
+            ...cached.payload,
+            cachedAt: new Date(cached.fetchedAt).toISOString(),
+            stale: true,
+          });
+          return;
+        }
         res.status(502).json({
           ok: false,
           error: err instanceof Error ? err.message : 'Remote /api/session/status failed',
@@ -7843,11 +8077,59 @@ async function startServer() {
       }
       return;
     }
-    const { status, data } = await callLocalSessionEngine<Record<string, unknown>>(
-      'GET',
-      `/session/status?repoId=${encodeURIComponent(repoId)}`,
-      ['status', '--repo', repoId],
-    );
+    const [{ status, data }, coordHealth, poolState] = await Promise.all([
+      callLocalSessionEngine<Record<string, unknown>>(
+        'GET',
+        `/session/status?repoId=${encodeURIComponent(repoId)}`,
+        ['status', '--repo', repoId],
+      ),
+      readCoordinatorHealthCached(forceRefresh),
+      readProviderPoolState().catch(() => null),
+    ]);
+    if (status >= 200 && status < 300 && data && data.ok) {
+      const activeNodeId =
+        typeof data.postgresNodeId === 'string' ? data.postgresNodeId.toLowerCase() : '';
+      const activeNodeEntry = poolState?.entries.find(
+        (e) =>
+          e.serviceKind === 'database' &&
+          (e.label.toLowerCase() === activeNodeId || e.entryId.toLowerCase() === activeNodeId),
+      );
+      const enriched: Record<string, unknown> = {
+        ...data,
+        cachedAt: new Date().toISOString(),
+        cacheTtlSec: Math.round(SESSION_STATUS_CACHE_TTL_MS / 1000),
+        activeNodeMetrics: activeNodeEntry
+          ? {
+              label: activeNodeEntry.label,
+              provider: activeNodeEntry.provider,
+              status: activeNodeEntry.status,
+              usageRatio: activeNodeEntry.usageRatio ?? null,
+              pgVersion:
+                typeof activeNodeEntry.metadata?.pgVersion === 'string'
+                  ? activeNodeEntry.metadata.pgVersion
+                  : null,
+              region:
+                typeof activeNodeEntry.metadata?.region === 'string'
+                  ? activeNodeEntry.metadata.region
+                  : null,
+              lastCheckedAt: activeNodeEntry.lastCheckedAt ?? null,
+            }
+          : null,
+        coordinatorHealth: coordHealth
+          ? {
+              ok: Boolean(coordHealth.ok),
+              nodeId: typeof coordHealth.nodeId === 'string' ? coordHealth.nodeId : 'pg-alibaba-01',
+              pgVersion: typeof coordHealth.pgVersion === 'string' ? coordHealth.pgVersion : null,
+              freeMb: typeof coordHealth.freeMb === 'number' ? coordHealth.freeMb : null,
+              totalMb: typeof coordHealth.totalMb === 'number' ? coordHealth.totalMb : null,
+              uptimeSec: typeof coordHealth.uptimeSec === 'number' ? coordHealth.uptimeSec : null,
+            }
+          : null,
+      };
+      sessionStatusCache.set(repoId, { fetchedAt: Date.now(), payload: enriched });
+      res.status(status).json(enriched);
+      return;
+    }
     res.status(status).json(data);
   });
 
@@ -8620,6 +8902,8 @@ async function startServer() {
     }
     cachedModels = null;
     cachedFreeRegistry = null;
+    cachedNvidiaModels = null;
+    cachedOpenRouterModels = null;
     cachedMcp = null;
     cachedCbm = null;
     ghCache.fetchedAt = 0;

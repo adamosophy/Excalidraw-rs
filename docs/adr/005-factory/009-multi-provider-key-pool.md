@@ -51,6 +51,11 @@ ExoFactory currently configures a single AI execution provider (**OpenCode**) ba
 
 * Good, because agents no longer stall on a single provider token cap, owners can mix free/paid allotments across OpenCode, NVIDIA, and OpenRouter (AOTA), Archon's Settings checklist accurately reflects every configured provider and credential slot, and ExoFactory shares one credential pool contract with ExoNovel (`005-factory/010-unified-pool-db-sync.md`).
 
+## Implementation Notes (2026-12-18)
+
+* **Dynamic Free-Tier Model Catalogs (`server.ts`, `scripts/factory/opencode.jsonc`):** Replaced hardcoded 3-model NVIDIA and OpenRouter whitelists with cached live discovery (5-minute TTL) from `https://integrate.api.nvidia.com/v1/models` (using the pooled/environment NVIDIA key when available) and `https://openrouter.ai/api/v1/models` (strictly `$0/$0` text-output models excluding dynamic `-1` routers and audio-only models, deduplicating alias entries, sorted newest first). Live discovery writes synchronized whitelists to `opencode.jsonc` and feeds the unified **Free Tier Models** catalog and `/api/archon/config` validation.
+* **Full Click-to-Edit CRUD (`src/components/ProviderPoolPanel.tsx`):** Clicking an existing inference key slot or database node row loads its fields (`provider`, `label`, `priority`, `enabled`, `status`) into the inline form below for editing and saving. Secret values remain optional during edit so existing AES-256-GCM encrypted credentials are preserved when left blank.
+
 ## More Information
 
 * Parent ADR: `005-factory.md`

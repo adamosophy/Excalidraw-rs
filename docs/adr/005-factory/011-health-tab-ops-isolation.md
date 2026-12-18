@@ -103,6 +103,11 @@ Once ExoFactory internals move to `Health`, **`Overview`** is reorganized into a
 
 * Good, because operators gain a single authoritative **Health** surface for all ExoFactory upgrades, MCP/DBOS services, **Provider & Database Pool** failover, and host readiness; project tabs become clean, distraction-free coding surfaces; and ExoFactory's UI presents neutral product capabilities without advertising third-party brands.
 
+## Implementation Notes (2026-12-18)
+
+* **Services Panel Refinement (`src/components/HealthSurface.tsx`, `server.ts`):** Renamed `MCP Services · Live Activity` to **`Services · Live Activity`** (and outer section title to **`Services & Live Telemetry`**), expanded panel and operations feed height by ~30% (`340px`), and made the **Durable Session Engine** row collapsible/expandable matching the service rows above it.
+* **Cached Live Database Metrics:** Added a 60-second server-side TTL cache around `/api/session/status` enriched with active pool node usage/version metadata and cached Pool Coordinator `/health` status (backup peer PG version and free RAM). Browsers read the cached snapshot rather than polling Neon directly, avoiding unnecessary serverless compute wake-ups.
+
 ## More Information
 
 * Parent ADR: `005-factory.md`

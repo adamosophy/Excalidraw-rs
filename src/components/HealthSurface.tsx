@@ -8,6 +8,7 @@ import {
   Clock,
   Database,
   ExternalLink,
+  RefreshCw,
   RotateCcw,
   Server,
   ShieldCheck,
@@ -30,9 +31,36 @@ import type {
 interface HealthSessionStatus {
   ok: boolean;
   engine?: string;
+  connectionSource?: string | null;
+  postgresHost?: string | null;
   postgresNodeId?: string | null;
   dbosSdkActive?: boolean;
   totalEvents?: number;
+  sharedEvents?: number;
+  personalEvents?: number;
+  dbosCheckpointedEvents?: number;
+  latestEventAt?: string | null;
+  authors?: Array<{ author: string; count: number; last_seen?: string }>;
+  cachedAt?: string;
+  cacheTtlSec?: number;
+  stale?: boolean;
+  activeNodeMetrics?: {
+    label?: string;
+    provider?: string;
+    status?: string;
+    usageRatio?: number | null;
+    pgVersion?: string | null;
+    region?: string | null;
+    lastCheckedAt?: string | null;
+  } | null;
+  coordinatorHealth?: {
+    ok?: boolean;
+    nodeId?: string;
+    pgVersion?: string | null;
+    freeMb?: number | null;
+    totalMb?: number | null;
+    uptimeSec?: number | null;
+  } | null;
 }
 
 export interface HealthSurfaceProps {
@@ -130,6 +158,28 @@ export function HealthSurface({
 }: HealthSurfaceProps) {
   const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
   const [sessionStatus, setSessionStatus] = useState<HealthSessionStatus | null>(null);
+  const [refreshingDbMetrics, setRefreshingDbMetrics] = useState(false);
+
+  const loadSessionStatus = async (force = false) => {
+    const headers: Record<string, string> = {};
+    if (sessionToken) headers['X-GitHub-Session'] = sessionToken;
+    const url = force ? '/api/session/status?refresh=1' : '/api/session/status';
+    if (force) setRefreshingDbMetrics(true);
+    try {
+      const res = await fetch(url, {
+        cache: 'no-store',
+        headers: Object.keys(headers).length ? headers : undefined,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as HealthSessionStatus | null;
+        if (data && data.ok) setSessionStatus(data);
+      }
+    } catch {
+      // Non-blocking health read
+    } finally {
+      if (force) setRefreshingDbMetrics(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -379,9 +429,9 @@ export function HealthSurface({
       {/* 2. Background Services & Live Telemetry */}
       <CollapsibleSectionCard
         id="panel-health-services"
-        title="MCP Services & Live Telemetry"
+        title="Services & Live Telemetry"
         icon={<Server className="w-4 h-4 text-emerald-400" />}
-        explanation="Live status for ExoFactory's background MCP services, durable session storage engine, recent service operations, and operational latency/offload metrics."
+        explanation="Live status for ExoFactory's background services, durable session storage engine with cached database metrics, recent service operations, and operational latency/offload metrics."
         collapsed={servicesCollapsed}
         helpOpen={isHeaderHelpOpen('panel-health-services')}
         onToggleCollapse={() => toggleHeaderCollapsed('panel-health-services', false)}
@@ -394,15 +444,15 @@ export function HealthSurface({
       >
         <div className="p-4 space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-            {/* MCP Services + DBOS Session Engine */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden">
-              <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-200">MCP Services · Live Activity</span>
+            {/* Services + DBOS Session Engine */}
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col min-h-[340px]">
+              <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs shrink-0">
+                <span className="font-semibold text-slate-200">Services · Live Activity</span>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {effectiveMcpServers.length + 1} engines
                 </span>
               </div>
-              <div className="divide-y divide-slate-800/70">
+              <div className="divide-y divide-slate-800/70 flex-1 overflow-y-auto max-h-[340px]">
                 {effectiveMcpServers.map((srv) => {
                   const connected = srv.status === 'connected';
                   const isExpanded = Boolean(expandedServers[srv.name]);
@@ -460,43 +510,173 @@ export function HealthSurface({
                   );
                 })}
 
-                {/* DBOS Session Engine Row */}
-                <div className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="font-medium text-slate-200 truncate">
-                      Durable Session Engine
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-400 truncate">
-                      {sessionStatus?.engine === 'postgres'
-                        ? sessionStatus.postgresNodeId || 'PostgreSQL'
-                        : 'SQLite WAL fallback'}
-                    </span>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0 ${
-                      sessionStatus?.engine === 'postgres'
-                        ? 'text-emerald-400'
-                        : sessionStatus?.ok
-                          ? 'text-amber-300'
-                          : 'text-slate-400'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>
-                      {sessionStatus
-                        ? sessionStatus.engine === 'postgres'
-                          ? 'PostgreSQL'
-                          : 'SQLite'
-                        : 'checking'}
-                    </span>
-                  </span>
-                </div>
+                {/* Collapsible Durable Session Engine Row with Cached Live DB Metrics */}
+                {(() => {
+                  const dbExpanded = Boolean(expandedServers['durable-session-engine']);
+                  const activeNodeLabel =
+                    sessionStatus?.engine === 'postgres'
+                      ? sessionStatus.postgresNodeId || 'PostgreSQL'
+                      : 'SQLite WAL fallback';
+                  const poolDbMatch = pool?.entries.find(
+                    (e) =>
+                      e.serviceKind === 'database' &&
+                      sessionStatus?.postgresNodeId &&
+                      e.label.toLowerCase() === sessionStatus.postgresNodeId.toLowerCase(),
+                  );
+                  const usageRatio =
+                    typeof sessionStatus?.activeNodeMetrics?.usageRatio === 'number'
+                      ? sessionStatus.activeNodeMetrics.usageRatio
+                      : typeof poolDbMatch?.usageRatio === 'number'
+                        ? poolDbMatch.usageRatio
+                        : null;
+                  const pgVer =
+                    sessionStatus?.activeNodeMetrics?.pgVersion ||
+                    (typeof poolDbMatch?.metadata?.pgVersion === 'string'
+                      ? poolDbMatch.metadata.pgVersion
+                      : null);
+                  const region =
+                    sessionStatus?.activeNodeMetrics?.region ||
+                    (typeof poolDbMatch?.metadata?.region === 'string'
+                      ? poolDbMatch.metadata.region
+                      : null);
+                  const coord = sessionStatus?.coordinatorHealth;
+                  return (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedServers((prev) => ({
+                            ...prev,
+                            'durable-session-engine': !prev['durable-session-engine'],
+                          }))
+                        }
+                        aria-expanded={dbExpanded}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-900/55 transition-colors text-xs cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {dbExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                          <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="font-medium text-slate-200 truncate">
+                            Durable Session Engine
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400 truncate hidden sm:inline">
+                            {activeNodeLabel}
+                          </span>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0 ${
+                            sessionStatus?.engine === 'postgres'
+                              ? 'text-emerald-400'
+                              : sessionStatus?.ok
+                                ? 'text-amber-300'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>
+                            {sessionStatus
+                              ? sessionStatus.engine === 'postgres'
+                                ? 'PostgreSQL'
+                                : 'SQLite'
+                              : 'checking'}
+                          </span>
+                        </span>
+                      </button>
+
+                      {dbExpanded && (
+                        <div className="px-4 py-3 bg-slate-900/45 border-t border-slate-800/60 space-y-2.5 text-xs">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
+                              <div className="text-slate-500">Active Node</div>
+                              <div className="font-mono text-slate-200 truncate">
+                                {activeNodeLabel}
+                                {pgVer ? ` · PG ${pgVer}` : ''}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
+                              <div className="text-slate-500">Session Events</div>
+                              <div className="font-mono text-slate-200 tabular-nums">
+                                {sessionStatus?.totalEvents ?? 0} total
+                                {typeof sessionStatus?.sharedEvents === 'number'
+                                  ? ` · ${sessionStatus.sharedEvents} shared`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
+                              <div className="text-slate-500">Compute Quota</div>
+                              <div className="font-mono text-slate-200 tabular-nums">
+                                {usageRatio !== null ? `${Math.round(usageRatio * 100)}% used` : 'Local / n/a'}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
+                              <div className="text-slate-500">Last Event</div>
+                              <div className="font-mono text-slate-200 tabular-nums">
+                                {sessionStatus?.latestEventAt
+                                  ? formatRelTime(sessionStatus.latestEventAt)
+                                  : 'None'}
+                                {sessionStatus?.authors?.length
+                                  ? ` · ${sessionStatus.authors.length} author${sessionStatus.authors.length === 1 ? '' : 's'}`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
+                              <div className="text-slate-500">Route / Region</div>
+                              <div className="font-mono text-slate-200 truncate">
+                                {sessionStatus?.connectionSource || 'direct'}
+                                {region ? ` · ${region}` : ''}
+                              </div>
+                            </div>
+                            <div className="p-2 rounded border border-slate-800 bg-slate-950/60">
+                              <div className="text-slate-500">Backup Peer</div>
+                              <div className="font-mono text-slate-200 truncate">
+                                {coord
+                                  ? `${coord.nodeId || 'pg-alibaba-01'}${
+                                      coord.freeMb != null ? ` · ${coord.freeMb}MB free` : ''
+                                    }`
+                                  : pool?.coordinatorReachable
+                                    ? pool.nodeId || 'pg-alibaba-01'
+                                    : 'Standby'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <span className="font-mono truncate">
+                              {sessionStatus?.postgresHost
+                                ? `Host: ${sessionStatus.postgresHost}`
+                                : 'Embedded local SQLite store'}
+                              {sessionStatus?.cachedAt
+                                ? ` · snapshot ${formatRelTime(sessionStatus.cachedAt)} (${sessionStatus.cacheTtlSec ?? 60}s cache)`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={refreshingDbMetrics}
+                              onClick={() => void loadSessionStatus(true)}
+                              aria-label="Refresh database metrics"
+                              title="Refresh cached snapshot"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${refreshingDbMetrics ? 'animate-spin' : ''}`}
+                              />
+                              <span>Refresh</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
             {/* Recent Service Operations */}
-            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 overflow-hidden flex flex-col min-h-[340px]">
               <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-xs shrink-0">
                 <span className="font-semibold text-slate-200 inline-flex items-center gap-2">
                   <Activity className="w-3.5 h-3.5 text-blue-400" />
@@ -506,7 +686,7 @@ export function HealthSurface({
                   {recentEvents.length}
                 </span>
               </div>
-              <div className="divide-y divide-slate-800/70 max-h-64 overflow-y-auto flex-1">
+              <div className="divide-y divide-slate-800/70 max-h-[340px] overflow-y-auto flex-1">
                 {recentEvents.map((ev: McpActivityEvent) => (
                   <div
                     key={ev.id}

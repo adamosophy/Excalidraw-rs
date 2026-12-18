@@ -7,8 +7,10 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Save,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { CollapsibleSectionCard } from './CollapsibleSectionCard';
 import type { PoolEntrySummary, ProviderPoolState } from '../types';
@@ -202,12 +204,22 @@ export function ProviderPoolPanel({
   onSyncNodes,
 }: ProviderPoolPanelProps) {
   const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [editingEnabled, setEditingEnabled] = useState(true);
+  const [editingStatus, setEditingStatus] = useState('healthy');
   const [selectedProvider, setSelectedProvider] = useState('opencode');
   const [customProvider, setCustomProvider] = useState('');
   const [label, setLabel] = useState('');
   const [secret, setSecret] = useState('');
   const [priority, setPriority] = useState('20');
   const [submitting, setSubmitting] = useState(false);
+
+  const [editingDb, setEditingDb] = useState<PoolEntrySummary | null>(null);
+  const [dbLabel, setDbLabel] = useState('');
+  const [dbPriority, setDbPriority] = useState('50');
+  const [dbEnabled, setDbEnabled] = useState(true);
+  const [savingDb, setSavingDb] = useState(false);
+
   const [syncingNodes, setSyncingNodes] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -303,31 +315,95 @@ export function ProviderPoolPanel({
     );
   };
 
-  const handleAddKey = async (e: FormEvent) => {
+  const startEditInference = (entry: PoolEntrySummary) => {
+    if (readOnly || entry.secretSource === 'env') return;
+    const norm = entry.provider.toLowerCase();
+    const isKnown = KNOWN_PROVIDERS.some((p) => p.id !== 'custom' && p.id === norm);
+    setEditingEntryId(entry.entryId);
+    setEditingEnabled(entry.enabled);
+    setEditingStatus(entry.status || (entry.enabled ? 'healthy' : 'disabled'));
+    setSelectedProvider(isKnown ? norm : 'custom');
+    setCustomProvider(isKnown ? '' : norm);
+    setLabel(entry.label);
+    setPriority(String(entry.priority ?? 20));
+    setSecret('');
+  };
+
+  const resetInferenceForm = () => {
+    setEditingEntryId(null);
+    setEditingEnabled(true);
+    setEditingStatus('healthy');
+    setSelectedProvider('opencode');
+    setCustomProvider('');
+    setLabel('');
+    setSecret('');
+    setPriority('20');
+  };
+
+  const handleSaveInference = async (e: FormEvent) => {
     e.preventDefault();
     if (readOnly || submitting) return;
     const resolvedProvider =
       selectedProvider === 'custom'
         ? customProvider.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
         : selectedProvider;
-    if (!resolvedProvider || !label.trim() || !secret.trim()) return;
+    const trimmedLabel = label.trim();
+    const trimmedSecret = secret.trim();
+    if (!resolvedProvider || !trimmedLabel) return;
+    if (!editingEntryId && !trimmedSecret) return;
     setSubmitting(true);
     try {
       const ok = await onSaveEntry({
+        ...(editingEntryId ? { entryId: editingEntryId } : {}),
         serviceKind: 'inference',
         provider: resolvedProvider,
-        label: label.trim(),
-        secret: secret.trim(),
+        label: trimmedLabel,
+        ...(trimmedSecret ? { secret: trimmedSecret } : {}),
         priority: Math.max(1, Math.min(999, Number(priority) || 20)),
-        enabled: true,
-        status: 'healthy',
+        enabled: editingEntryId ? editingEnabled : true,
+        status: editingEntryId ? editingStatus : 'healthy',
       });
       if (ok) {
-        setLabel('');
-        setSecret('');
+        resetInferenceForm();
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const startEditDb = (db: PoolEntrySummary) => {
+    if (readOnly) return;
+    setEditingDb(db);
+    setDbLabel(db.label);
+    setDbPriority(String(db.priority ?? 50));
+    setDbEnabled(db.enabled);
+  };
+
+  const handleSaveDb = async (e: FormEvent) => {
+    e.preventDefault();
+    if (readOnly || !editingDb || savingDb) return;
+    const cleanLabel = dbLabel.trim();
+    if (!cleanLabel) return;
+    setSavingDb(true);
+    try {
+      const ok = await onSaveEntry({
+        entryId: editingDb.entryId,
+        serviceKind: 'database',
+        provider: editingDb.provider,
+        label: cleanLabel,
+        priority: Math.max(1, Math.min(999, Number(dbPriority) || 50)),
+        enabled: dbEnabled,
+        status: dbEnabled
+          ? editingDb.status === 'disabled'
+            ? 'healthy'
+            : editingDb.status
+          : 'disabled',
+      });
+      if (ok) {
+        setEditingDb(null);
+      }
+    } finally {
+      setSavingDb(false);
     }
   };
 
@@ -464,10 +540,32 @@ export function ProviderPoolPanel({
               {visibleInference.map((entry) => {
                 const isHealthy = entry.enabled && entry.status === 'healthy';
                 const statusLabel = formatStatusLabel(entry);
+                const isEditable = !readOnly && entry.secretSource !== 'env';
+                const isSelected = editingEntryId === entry.entryId;
                 return (
                   <div
                     key={entry.entryId}
-                    className="px-3 py-2 rounded border border-slate-800 bg-slate-900/45 flex items-center justify-between gap-2 text-xs"
+                    role={isEditable ? 'button' : undefined}
+                    tabIndex={isEditable ? 0 : undefined}
+                    onClick={isEditable ? () => startEditInference(entry) : undefined}
+                    onKeyDown={
+                      isEditable
+                        ? (ev) => {
+                            if (ev.key === 'Enter' || ev.key === ' ') {
+                              ev.preventDefault();
+                              startEditInference(entry);
+                            }
+                          }
+                        : undefined
+                    }
+                    title={isEditable ? 'Click to edit slot' : undefined}
+                    className={`px-3 py-2 rounded border flex items-center justify-between gap-2 text-xs transition-colors ${
+                      isSelected
+                        ? 'border-blue-500/80 bg-blue-950/25'
+                        : isEditable
+                          ? 'border-slate-800 bg-slate-900/45 hover:border-slate-700 hover:bg-slate-900/80 cursor-pointer'
+                          : 'border-slate-800 bg-slate-900/45'
+                    }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <ProviderAvatar provider={entry.provider} kind="inference" />
@@ -506,7 +604,7 @@ export function ProviderPoolPanel({
                         </div>
                       </div>
                     </div>
-                    {!readOnly && entry.secretSource !== 'env' && (
+                    {isEditable && (
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
@@ -514,7 +612,8 @@ export function ProviderPoolPanel({
                             entry.enabled ? `Pause ${entry.label}` : `Resume ${entry.label}`
                           }
                           title={entry.enabled ? 'Pause' : 'Resume'}
-                          onClick={() =>
+                          onClick={(ev) => {
+                            ev.stopPropagation();
                             void onSaveEntry({
                               entryId: entry.entryId,
                               serviceKind: 'inference',
@@ -523,8 +622,8 @@ export function ProviderPoolPanel({
                               priority: entry.priority,
                               enabled: !entry.enabled,
                               status: !entry.enabled ? 'healthy' : 'disabled',
-                            })
-                          }
+                            });
+                          }}
                           className="p-1.5 rounded border border-slate-800 text-slate-400 hover:text-slate-100 hover:border-slate-600 hover:bg-slate-800/80 transition-colors cursor-pointer"
                         >
                           {entry.enabled ? (
@@ -537,7 +636,11 @@ export function ProviderPoolPanel({
                           type="button"
                           aria-label={`Remove ${entry.label}`}
                           title="Remove"
-                          onClick={() => void onDeleteEntry(entry.entryId)}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            if (editingEntryId === entry.entryId) resetInferenceForm();
+                            void onDeleteEntry(entry.entryId);
+                          }}
                           className="p-1.5 rounded border border-slate-800 text-slate-400 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-950/30 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -552,9 +655,22 @@ export function ProviderPoolPanel({
 
           {!readOnly && (
             <form
-              onSubmit={(e) => void handleAddKey(e)}
+              onSubmit={(e) => void handleSaveInference(e)}
               className="pt-2 border-t border-slate-800/80 space-y-2"
             >
+              {editingEntryId && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-blue-300">
+                  <span className="truncate font-medium">Editing: {label || editingEntryId}</span>
+                  <button
+                    type="button"
+                    onClick={resetInferenceForm}
+                    className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select
                   value={selectedProvider}
@@ -601,10 +717,10 @@ export function ProviderPoolPanel({
                 <input
                   type="password"
                   autoComplete="new-password"
-                  placeholder="API Key"
+                  placeholder={editingEntryId ? 'Leave blank to keep existing key' : 'API Key'}
                   value={secret}
                   onChange={(e) => setSecret(e.target.value)}
-                  required
+                  required={!editingEntryId}
                   className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                 />
                 <input
@@ -618,11 +734,17 @@ export function ProviderPoolPanel({
                 />
                 <button
                   type="submit"
-                  disabled={submitting || !label.trim() || !secret.trim()}
+                  disabled={submitting || !label.trim() || (!editingEntryId && !secret.trim())}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50 cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{submitting ? 'Saving...' : 'Add Key'}</span>
+                  {editingEntryId ? (
+                    <Save className="w-3.5 h-3.5" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {submitting ? 'Saving...' : editingEntryId ? 'Save Changes' : 'Add Key'}
+                  </span>
                 </button>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
@@ -677,10 +799,31 @@ export function ProviderPoolPanel({
                   db.metadata && typeof db.metadata.pgVersion === 'string'
                     ? `PG ${db.metadata.pgVersion}`
                     : 'PG 18';
+                const isSelectedDb = editingDb?.entryId === db.entryId;
                 return (
                   <div
                     key={db.entryId}
-                    className="px-3 py-2.5 rounded border border-slate-800 bg-slate-900/45 flex items-center justify-between gap-2 text-xs"
+                    role={!readOnly ? 'button' : undefined}
+                    tabIndex={!readOnly ? 0 : undefined}
+                    onClick={!readOnly ? () => startEditDb(db) : undefined}
+                    onKeyDown={
+                      !readOnly
+                        ? (ev) => {
+                            if (ev.key === 'Enter' || ev.key === ' ') {
+                              ev.preventDefault();
+                              startEditDb(db);
+                            }
+                          }
+                        : undefined
+                    }
+                    title={!readOnly ? 'Click to edit node settings' : undefined}
+                    className={`px-3 py-2.5 rounded border flex items-center justify-between gap-2 text-xs transition-colors ${
+                      isSelectedDb
+                        ? 'border-blue-500/80 bg-blue-950/25'
+                        : !readOnly
+                          ? 'border-slate-800 bg-slate-900/45 hover:border-slate-700 hover:bg-slate-900/80 cursor-pointer'
+                          : 'border-slate-800 bg-slate-900/45'
+                    }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <ProviderAvatar provider={db.provider} kind="database" />
@@ -721,6 +864,65 @@ export function ProviderPoolPanel({
                 );
               })}
             </div>
+          )}
+
+          {!readOnly && editingDb && (
+            <form
+              onSubmit={(e) => void handleSaveDb(e)}
+              className="pt-2 border-t border-slate-800/80 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] text-blue-300">
+                <span className="truncate font-medium">Editing node: {editingDb.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setEditingDb(null)}
+                  className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Cancel</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={dbLabel}
+                  onChange={(e) => setDbLabel(e.target.value)}
+                  placeholder="Node label"
+                  required
+                  className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-blue-500"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={999}
+                  title="Priority (lower selects first)"
+                  value={dbPriority}
+                  onChange={(e) => setDbPriority(e.target.value)}
+                  className="w-20 px-2.5 py-1.5 text-xs font-mono rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setDbEnabled((v) => !v)}
+                  aria-pressed={dbEnabled}
+                  title={dbEnabled ? 'Pause node' : 'Enable node'}
+                  className="p-1.5 rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  {dbEnabled ? (
+                    <Pause className="w-3.5 h-3.5" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingDb || !dbLabel.trim()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingDb ? 'Saving...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </div>
