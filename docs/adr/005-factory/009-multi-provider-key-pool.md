@@ -1,7 +1,8 @@
 ---
-status: "proposed"
+status: "accepted"
 date: 2026-12-14
-decision-makers: owner (adamosophy@gmail.com)
+updated: 2026-12-18
+decision-makers: owner (adamosophy@gmail.com, eurasiansonline@gmail.com)
 ---
 
 # Multi-Provider Agent Routing and Multi-Key Token Pool with Mid-Stream Rotation
@@ -17,28 +18,28 @@ ExoFactory currently configures a single AI execution provider (**OpenCode**) ba
 ## Decision Drivers
 
 * Follow the **All of the Above (AOTA)** principle (`AGENTS.md` Rule 6): register and support multiple model providers (**OpenCode**, **NVIDIA**, **OpenRouter**, and additional OpenAI-compatible/Anthropic/Google providers) so Archon workflows and orchestrator tiers (`L:`, `M:`, `S:`) can shift seamlessly between providers.
-* Maintain a **Multi-Key Token Pool per Provider** (for example, multiple `OpenCode` keys, multiple `NVIDIA` keys, multiple `OpenRouter` keys) stored encrypted / `0600` on the persistent host so exhausted keys rotate cleanly—including **mid-stream failover**—to keep active sessions running without token starvation.
+* Maintain a **Multi-Key Token Pool per Provider** (for example, multiple `OpenCode` keys, multiple `NVIDIA` keys, multiple `OpenRouter` keys) stored encrypted (`AES-256-GCM`) via the unified `sync_console.provider_pool` registry (`005-factory/010-unified-pool-db-sync.md`) with `0600` local fallback so exhausted keys rotate cleanly—including **mid-stream failover**—to keep active sessions running without token starvation.
 * Surface **accurate credential sub-rows and live health states** inside Archon's **Settings** checklist and ExoFactory's provider configuration UI so the owner sees which providers and pooled keys are configured, active, cooling down, or failing.
-* Keep all secret key material strictly server-side (`$FACTORY_HOME` / `/etc/exofactory/env` / encrypted runtime keystore; never exposed via `VITE_*` client bundles or committed to Git).
+* Keep all secret key material strictly server-side (`$FACTORY_HOME` / `/etc/exofactory/env` / encrypted PostgreSQL `provider_pool` + host keystore; never exposed via `VITE_*` client bundles or committed to Git).
 
 ## Considered Options
 
-* **Option A (Proposed for Review):** Host-managed Multi-Provider & Multi-Key Pool + Provider Routing Proxy (`OpenCode`, `NVIDIA`, `OpenRouter`, etc.) integrated with `opencode.jsonc`, Archon provider plugins with explicit credential sub-rows, and mid-stream rate-limit failover + Archon session resume
+* **Option A (Chosen):** Host- and Coordinator-managed Multi-Provider & Multi-Key Pool (`OpenCode`, `NVIDIA`, `OpenRouter`, etc.) backed by `sync_console.provider_pool` (`005-factory/010-unified-pool-db-sync.md`), `opencode.jsonc`, Archon provider plugins with explicit credential sub-rows, and mid-stream rate-limit failover + Archon session resume
 * **Option B:** Hardcode additional static `.env` key names one by one without automated rotation, mid-stream failover, or Archon Settings visibility
 * **Option C:** Keep a single `OPENCODE_API_KEY` only
 
-## Proposed Scope (Pending Owner Approval — Not Yet Implemented)
+## Decision Outcome & Approved Scope
 
 1. **Multi-Provider Catalog & Registry (`scripts/factory/opencode.jsonc`, `scripts/factory/archon-opencode-plugin/`, `server.ts`):**
    * Enable and configure **OpenCode**, **NVIDIA** (NIM OpenAI-compatible endpoint), **OpenRouter**, and extensible additional providers under a unified provider registry synchronized with `opencode.jsonc` and Archon's provider plugin registry.
    * Expose explicit **credential specs (`credentials.specs`) and `diagnose()` checks** inside registered Archon provider plugins (so Archon's **Settings** page displays sub-rows per provider and pooled key slot availability cleanly rather than an empty `specs: []` card).
-2. **Multi-Key Pool Storage & Operator Management (`server.ts`, `src/App.tsx`):**
-   * Store multiple labeled API keys per provider (`[{ id, providerId, label, maskedPreview, enabled, cooldownUntil, lastStatus, lastError, usageCount }]`) encrypted on the persistent host (`0600` keypool store inside `$FACTORY_RUNTIME_DIR/private/` or gateway DB) rather than overwriting a single env scalar.
+2. **Multi-Key Pool Storage & Operator Management (`sync_console.provider_pool`, `server.ts`, `src/App.tsx`):**
+   * Store multiple labeled API keys per provider in ExoNovel's unified `sync_console.provider_pool` schema (`entry_id`, `service_kind = 'inference'`, `provider`, `label`, `role_or_tier`, `priority`, `enabled`, `status`, `secret_ref`, `usage_ratio`, `cooldown_until`, `quota_reset_at`, `metadata`) backed by the shared Pool Coordinator (`pg-alibaba-01`) with `0600` local encrypted cache fallback.
    * Provide an Owner-only management panel in ExoFactory (`Archon Orchestrator Configuration` / Settings) to add, label, enable/disable, reorder priority, test (`checkCredential`), or remove keys for `OpenCode`, `NVIDIA`, `OpenRouter`, and additional providers without SSHing into the host.
 3. **Mid-Stream Rotation, Quota Cooldown & Session Failover:**
    * Classify `429`, rate-limit, quota exhaustion, and `401`/`403` authentication failures in the provider runner (`opencode-provider.ts` / local gateway provider router).
    * When a pooled key hits quota or rate limiting during execution:
-     1. Mark that specific key in timed cooldown (exponential or header-derived `Retry-After` backoff) and record a DBOS audit event without exposing secret key bytes.
+     1. Mark that specific key in timed cooldown (exponential or header-derived `Retry-After` backoff) via `provider_pool_events` without exposing secret key bytes.
      2. Automatically select the next healthy key in the same provider pool (or next configured fallback provider in the tier routing policy if all keys for the primary provider are cooling down).
      3. Seamlessly resume the interrupted turn using Archon/OpenCode `--session <sessionId>` continuation (or clean turn replay when a mid-stream provider boundary switch occurs) so work continues uninterrupted until completion or true exhaustion of all pooled keys/providers.
 4. **Telemetry & Token Pool Visibility:**
@@ -46,10 +47,9 @@ ExoFactory currently configures a single AI execution provider (**OpenCode**) ba
 
 ## Consequences
 
-* Neutral until approved: **no multi-key pool runtime code or Archon plugin schema changes are implemented yet**; this ADR defines the blueprint for owner review first.
-* Good once approved and implemented, because agents no longer stall on a single provider token cap, owners can mix free/paid allotments across OpenCode, NVIDIA, and OpenRouter (AOTA), and Archon's Settings checklist accurately reflects every configured provider and credential slot.
+* Good, because agents no longer stall on a single provider token cap, owners can mix free/paid allotments across OpenCode, NVIDIA, and OpenRouter (AOTA), Archon's Settings checklist accurately reflects every configured provider and credential slot, and ExoFactory shares one credential pool contract with ExoNovel (`005-factory/010-unified-pool-db-sync.md`).
 
 ## More Information
 
 * Parent ADR: `005-factory.md`
-* Companion ADRs: `005-factory/001-archon-opencode.md`, `005-factory/008-tool-upgrade-queue.md`
+* Companion ADRs: `005-factory/001-archon-opencode.md`, `005-factory/008-tool-upgrade-queue.md`, `005-factory/010-unified-pool-db-sync.md`

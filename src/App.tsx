@@ -38,6 +38,7 @@ import {
   type DateSortDirection,
 } from './components/GitActivitySectionHeader';
 import { MemoryExplorer, type ExplorerTab } from './components/MemoryExplorer';
+import { ProviderPoolPanel } from './components/ProviderPoolPanel';
 import { SpecsEditorPane } from './components/SpecsEditorPane';
 import { useUserHeaderState } from './hooks/useUserHeaderState';
 import type {
@@ -49,6 +50,7 @@ import type {
   MemoryLayerMode,
   PendingChangeFile,
   PendingChangesPayload,
+  ProviderPoolState,
   TabId,
   WorkspaceState,
 } from './types';
@@ -442,6 +444,7 @@ export default function App() {
       'panel-github-commits': false,
       'panel-github-pulls': false,
       'panel-github-workflows': false,
+      'panel-workflows-pool': false,
     },
   });
 
@@ -453,6 +456,8 @@ export default function App() {
   const commitsExpanded = !isHeaderCollapsed('panel-github-commits', false);
   const pullsExpanded = !isHeaderCollapsed('panel-github-pulls', false);
   const workflowsExpanded = !isHeaderCollapsed('panel-github-workflows', false);
+  const poolExpanded = !isHeaderCollapsed('panel-workflows-pool', false);
+  const [poolOverride, setPoolOverride] = useState<ProviderPoolState | null>(null);
 
   const [pushesFilter, setPushesFilter] = useState('');
   const [pushesSortDir, setPushesSortDir] = useState<DateSortDirection>('desc');
@@ -1370,6 +1375,75 @@ export default function App() {
     } finally {
       setSavingTier(false);
     }
+  };
+
+  const refreshPoolState = async () => {
+    const headers: Record<string, string> = {};
+    if (githubSessionRef.current) headers['X-GitHub-Session'] = githubSessionRef.current;
+    const resp = await fetch('/api/pool/entries', { cache: 'no-store', headers });
+    const { okJson, data } = await readJsonSafe<ProviderPoolState>(resp);
+    if (resp.ok && okJson && data) {
+      setPoolOverride(data);
+    }
+  };
+
+  const handleSavePoolEntry = async (payload: {
+    entryId?: string;
+    serviceKind: 'inference' | 'database';
+    provider: string;
+    label: string;
+    secret?: string;
+    priority: number;
+    enabled?: boolean;
+    status?: string;
+  }): Promise<boolean> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (githubSessionRef.current) headers['X-GitHub-Session'] = githubSessionRef.current;
+    const resp = await fetch('/api/pool/entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const { okJson, data, rawText } = await readJsonSafe<{ ok?: boolean; error?: string; pool?: ProviderPoolState }>(resp);
+    if (!resp.ok || !okJson || !data?.ok) {
+      setErrorMsg((okJson && data?.error) || summarizeNonJsonResponse(resp, rawText));
+      return false;
+    }
+    if (data.pool) setPoolOverride(data.pool);
+    await loadState(false);
+    return true;
+  };
+
+  const handleDeletePoolEntry = async (entryId: string) => {
+    const headers: Record<string, string> = {};
+    if (githubSessionRef.current) headers['X-GitHub-Session'] = githubSessionRef.current;
+    const resp = await fetch(`/api/pool/entries/${encodeURIComponent(entryId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    const { okJson, data, rawText } = await readJsonSafe<{ ok?: boolean; error?: string; pool?: ProviderPoolState }>(resp);
+    if (!resp.ok || !okJson || !data?.ok) {
+      setErrorMsg((okJson && data?.error) || summarizeNonJsonResponse(resp, rawText));
+      return;
+    }
+    if (data.pool) setPoolOverride(data.pool);
+    await loadState(false);
+  };
+
+  const handleSyncPoolNodes = async () => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (githubSessionRef.current) headers['X-GitHub-Session'] = githubSessionRef.current;
+    const resp = await fetch('/api/pool/sync-nodes', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ databases: ['exofactory', 'exonovel', 'exoflow'] }),
+    });
+    const { okJson, data, rawText } = await readJsonSafe<{ ok?: boolean; error?: string }>(resp);
+    if (!resp.ok || !okJson || !data?.ok) {
+      setErrorMsg((okJson && data?.error) || summarizeNonJsonResponse(resp, rawText));
+      return;
+    }
+    await refreshPoolState();
   };
 
   useEffect(() => {
@@ -3525,6 +3599,35 @@ export default function App() {
                       </div>
                     </div>
                   </section>
+
+                  <CollapsibleSectionCard
+                    id="workflows-pool"
+                    title="Provider & Database Pool"
+                    icon={<Database className="w-4 h-4 text-blue-400" />}
+                    explanation="Encrypted multi-key inference pool (OpenCode, NVIDIA, OpenRouter) with automatic mid-session rotation and PostgreSQL 18 cluster failover."
+                    collapsed={!poolExpanded}
+                    helpOpen={isHeaderHelpOpen('panel-workflows-pool')}
+                    onToggleCollapse={() => toggleHeaderCollapsed('panel-workflows-pool', false)}
+                    onToggleHelp={() => toggleHeaderHelp('panel-workflows-pool')}
+                    rightMeta={
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {(poolOverride || state.providerPool)?.entries.length ?? 0} entries
+                      </span>
+                    }
+                  >
+                    <ProviderPoolPanel
+                      pool={poolOverride || state.providerPool}
+                      readOnly={Boolean(
+                        gatewaySession?.gatewayRequired &&
+                          !gatewaySession.operatorAccess &&
+                          state.activeProject?.canWriteCanonical === false,
+                      )}
+                      onRefresh={refreshPoolState}
+                      onSaveEntry={handleSavePoolEntry}
+                      onDeleteEntry={handleDeletePoolEntry}
+                      onSyncNodes={handleSyncPoolNodes}
+                    />
+                  </CollapsibleSectionCard>
                 </div>
               )}
 

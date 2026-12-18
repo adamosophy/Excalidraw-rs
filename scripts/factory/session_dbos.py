@@ -68,10 +68,11 @@ DBOS_SYS_SQLITE_PATH = Path(
     os.environ.get("EXOFACTORY_DBOS_SYS_SQLITE", str(DBOS_DIR / "dbos-system.sqlite"))
 )
 DEFAULT_REPO_ID = os.environ.get("FACTORY_DEFAULT_REPO_ID", "excalidraw-rs")
-DEFAULT_NEON_PROJECT_ID = (os.environ.get("NEON_PROJECT_ID") or "curly-pine-66858617").strip()
-DEFAULT_NEON_BRANCH_NAME = (os.environ.get("NEON_BRANCH_NAME") or "production").strip()
+DEFAULT_NEON_PROJECT_ID = (os.environ.get("NEON_PROJECT_ID") or "").strip()
+DEFAULT_NEON_BRANCH_NAME = (os.environ.get("NEON_BRANCH_NAME") or "").strip()
 DEFAULT_NEON_DATABASE_NAME = (os.environ.get("NEON_DATABASE_NAME") or "exofactory").strip()
-DEFAULT_NEON_ROLE_NAME = (os.environ.get("NEON_ROLE_NAME") or "exonovel_owner").strip()
+DEFAULT_NEON_ROLE_NAME = (os.environ.get("NEON_ROLE_NAME") or "").strip()
+DEFAULT_NEON_QUOTA_SECONDS = 360000.0
 
 ALLOWED_VISIBILITIES = ("shared", "personal")
 ALLOWED_ACTION_TYPES = (
@@ -239,6 +240,7 @@ _postgres_attempted = False
 _postgres_source = "none"
 _postgres_host: str | None = None
 _postgres_database: str | None = None
+_postgres_node_id: str | None = None
 
 
 def _read_optional_env_file() -> dict[str, str]:
@@ -319,77 +321,226 @@ def _neon_api_request(method: str, path: str, api_key: str, body: dict[str, Any]
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _resolve_neon_api_url() -> tuple[str | None, str | None]:
-    api_key = _get_setting("NEON_API_KEY")
-    if not api_key:
-        return None, None
-    project_id = _get_setting("NEON_PROJECT_ID", DEFAULT_NEON_PROJECT_ID)
-    branch_name = _get_setting("NEON_BRANCH_NAME", DEFAULT_NEON_BRANCH_NAME)
-    db_name = _get_setting("NEON_DATABASE_NAME", DEFAULT_NEON_DATABASE_NAME)
-    role_name = _get_setting("NEON_ROLE_NAME", DEFAULT_NEON_ROLE_NAME)
-    try:
-        branches_res = _neon_api_request("GET", f"/projects/{urllib.parse.quote(project_id)}/branches", api_key)
-        branches = branches_res.get("branches") or []
-        chosen = next(
-            (b for b in branches if str(b.get("name") or "").strip().lower() == branch_name.lower()),
-            None,
-        ) or next((b for b in branches if b.get("primary")), None) or (branches[0] if branches else None)
-        if not chosen or not chosen.get("id"):
-            return None, f"Neon project {project_id} has no matching branch '{branch_name}'"
-        branch_id = str(chosen["id"])
-        uri_qs = urllib.parse.urlencode(
-            {
-                "branch_id": branch_id,
-                "database_name": db_name,
-                "role_name": role_name,
-                "pooled": "false",
-            }
-        )
-        uri_path = f"/projects/{urllib.parse.quote(project_id)}/connection_uri?{uri_qs}"
+def _split_setting_list(raw: str) -> list[str]:
+    if not raw.strip():
+        return []
+    if raw.strip().startswith("["):
         try:
-            uri_res = _neon_api_request("GET", uri_path, api_key)
-        except urllib.error.HTTPError as http_err:
-            if http_err.code == 404:
-                # Ensure the isolated database (e.g., exofactory) exists without altering sibling DBs.
-                _neon_api_request(
-                    "POST",
-                    f"/projects/{urllib.parse.quote(project_id)}/branches/{urllib.parse.quote(branch_id)}/databases",
-                    api_key,
-                    {"database": {"name": db_name, "owner_name": role_name}},
-                )
-                uri_res = _neon_api_request("GET", uri_path, api_key)
-            else:
-                raise
-        uri = str(uri_res.get("uri") or "").strip()
-        if not uri:
-            return None, "Neon connection_uri response omitted URI"
-        return _derive_unpooled_pg_url(uri), None
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    out: list[str] = []
+    for part in re.split(r"[\s,;]+", raw.strip()):
+        cleaned = part.strip()
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
+def _resolve_pool_coordinator_url(db_name: str) -> tuple[str | None, str | None, str | None]:
+    coord_url = _get_setting("EXOSYSTEMS_POOL_COORDINATOR_URL").rstrip("/")
+    coord_token = _get_setting("EXOSYSTEMS_POOL_COORDINATOR_TOKEN") or _get_setting("POOL_COORDINATOR_TOKEN")
+    if not coord_url or not coord_token:
+        return None, None, None
+    try:
+        qs = urllib.parse.urlencode({"kind": "database", "database": db_name})
+        req = urllib.request.Request(
+            f"{coord_url}/api/pool/resolve?{qs}",
+            headers={
+                "Authorization": f"Bearer {coord_token}",
+                "Accept": "application/json",
+                "User-Agent": "ExoFactory-SessionDBOS/1.0",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        uri = str(data.get("connectionUri") or "").strip()
+        node_id = str(data.get("nodeId") or data.get("entryId") or "").strip() or None
+        if uri:
+            return _derive_unpooled_pg_url(uri), node_id, None
+        return None, None, str(data.get("error") or "Pool coordinator returned no URI")
     except Exception as exc:
-        return None, f"Neon API lookup skipped: {exc}"
+        return None, None, f"Pool coordinator lookup skipped: {exc}"
+
+
+def _resolve_neon_project_uri(
+    api_key: str,
+    project: dict[str, Any],
+    preferred_branch: str,
+    db_name: str,
+    preferred_role: str,
+) -> tuple[str | None, str | None]:
+    project_id = str(project.get("id") or "").strip()
+    if not project_id:
+        return None, "Missing Neon project ID"
+    branches_res = _neon_api_request("GET", f"/projects/{urllib.parse.quote(project_id)}/branches", api_key)
+    branches = branches_res.get("branches") or []
+    chosen = None
+    if preferred_branch:
+        chosen = next(
+            (b for b in branches if str(b.get("name") or "").strip().lower() == preferred_branch.lower()),
+            None,
+        )
+    if chosen is None:
+        chosen = (
+            next((b for b in branches if str(b.get("name") or "").strip().lower() == "main"), None)
+            or next((b for b in branches if b.get("primary")), None)
+            or (branches[0] if branches else None)
+        )
+    if not chosen or not chosen.get("id"):
+        return None, f"Neon project {project_id} has no available branch"
+    branch_id = str(chosen["id"])
+
+    role_name = preferred_role
+    if not role_name:
+        roles_res = _neon_api_request(
+            "GET",
+            f"/projects/{urllib.parse.quote(project_id)}/branches/{urllib.parse.quote(branch_id)}/roles",
+            api_key,
+        )
+        roles = roles_res.get("roles") or []
+        role = (
+            next((r for r in roles if str(r.get("name") or "") == "neondb_owner"), None)
+            or next((r for r in roles if not str(r.get("name") or "").startswith("cloud_")), None)
+            or (roles[0] if roles else None)
+        )
+        role_name = str(role.get("name") or "neondb_owner") if role else "neondb_owner"
+
+    uri_qs = urllib.parse.urlencode(
+        {
+            "branch_id": branch_id,
+            "database_name": db_name,
+            "role_name": role_name,
+            "pooled": "false",
+        }
+    )
+    uri_path = f"/projects/{urllib.parse.quote(project_id)}/connection_uri?{uri_qs}"
+    try:
+        uri_res = _neon_api_request("GET", uri_path, api_key)
+    except urllib.error.HTTPError as http_err:
+        if http_err.code == 404:
+            _neon_api_request(
+                "POST",
+                f"/projects/{urllib.parse.quote(project_id)}/branches/{urllib.parse.quote(branch_id)}/databases",
+                api_key,
+                {"database": {"name": db_name, "owner_name": role_name}},
+            )
+            uri_res = _neon_api_request("GET", uri_path, api_key)
+        else:
+            raise
+    uri = str(uri_res.get("uri") or "").strip()
+    if not uri:
+        return None, f"Neon project {project_id} omitted connection_uri"
+    return _derive_unpooled_pg_url(uri), None
+
+
+def _resolve_neon_api_url() -> tuple[str | None, str | None, str | None]:
+    raw_keys: list[str] = []
+    for k in _split_setting_list(_get_setting("NEON_API_KEYS")):
+        if k not in raw_keys:
+            raw_keys.append(k)
+    for env_name in ("NEON_API_KEY_BACKUP", "NEON_API_KEY"):
+        val = _get_setting(env_name)
+        if val and val not in raw_keys:
+            raw_keys.append(val)
+    if not raw_keys:
+        return None, None, None
+
+    explicit_projects = _split_setting_list(_get_setting("NEON_PROJECT_IDS"))
+    single_proj = _get_setting("NEON_PROJECT_ID", DEFAULT_NEON_PROJECT_ID)
+    if single_proj and single_proj not in explicit_projects:
+        explicit_projects.append(single_proj)
+
+    preferred_branch = _get_setting("NEON_BRANCH_NAME", DEFAULT_NEON_BRANCH_NAME)
+    db_name = _get_setting("NEON_DATABASE_NAME", DEFAULT_NEON_DATABASE_NAME)
+    preferred_role = _get_setting("NEON_ROLE_NAME", DEFAULT_NEON_ROLE_NAME)
+
+    candidates: list[tuple[float, str, dict[str, Any]]] = []
+    errors: list[str] = []
+
+    for api_key in raw_keys:
+        try:
+            proj_res = _neon_api_request("GET", "/projects", api_key)
+            projs = proj_res.get("projects") or []
+            if explicit_projects:
+                filtered = [p for p in projs if str(p.get("id") or "") in explicit_projects]
+                if filtered:
+                    projs = filtered
+            for p in projs:
+                pid = str(p.get("id") or "").strip()
+                if not pid:
+                    continue
+                try:
+                    detail = _neon_api_request("GET", f"/projects/{urllib.parse.quote(pid)}", api_key).get("project") or p
+                except urllib.error.HTTPError as http_err:
+                    errors.append(f"{pid}: HTTP {http_err.code}")
+                    continue
+                used = float(detail.get("compute_time_seconds") or 0.0)
+                quota = float(detail.get("compute_time_quota") or DEFAULT_NEON_QUOTA_SECONDS)
+                ratio = (used / quota) if quota > 0 else 0.0
+                if quota > 0 and used >= quota * 0.98:
+                    errors.append(f"{pid}: compute quota exhausted ({used:.0f}/{quota:.0f}s)")
+                    continue
+                candidates.append((ratio, api_key, detail))
+        except Exception as exc:
+            errors.append(f"Neon project discovery failed: {exc}")
+
+    candidates.sort(key=lambda item: item[0])
+    for _ratio, api_key, detail in candidates:
+        pid = str(detail.get("id") or "").strip()
+        try:
+            uri, err = _resolve_neon_project_uri(api_key, detail, preferred_branch, db_name, preferred_role)
+            if uri:
+                return uri, f"neon:{pid}", None
+            if err:
+                errors.append(err)
+        except Exception as exc:
+            errors.append(f"{pid}: {exc}")
+
+    return None, None, "; ".join(errors) if errors else "No healthy Neon project found"
 
 
 def _resolve_postgres_url() -> str | None:
-    global _resolved_postgres_url, _postgres_attempted, _postgres_source, _postgres_host, _postgres_database, _dbos_error
+    global _resolved_postgres_url, _postgres_attempted, _postgres_source, _postgres_host, _postgres_database, _postgres_node_id, _dbos_error
     with _init_lock:
         if _postgres_attempted:
             return _resolved_postgres_url
         _postgres_attempted = True
 
+        db_name = _get_setting("NEON_DATABASE_NAME", DEFAULT_NEON_DATABASE_NAME)
         direct = _get_setting("DBOS_DATABASE_URL")
         if direct:
-            resolved = _derive_unpooled_pg_url(direct)
-            _resolved_postgres_url = resolved
+            _resolved_postgres_url = _derive_unpooled_pg_url(direct)
             _postgres_source = "dbos_database_url"
+            _postgres_node_id = "direct"
         else:
-            neon_url, neon_err = _resolve_neon_api_url()
-            if neon_url:
-                _resolved_postgres_url = neon_url
-                _postgres_source = "neon_api"
+            coord_uri, coord_node, coord_err = _resolve_pool_coordinator_url(db_name)
+            if coord_uri:
+                _resolved_postgres_url = coord_uri
+                _postgres_source = "pool_coordinator"
+                _postgres_node_id = coord_node or "pool-coordinator"
             else:
-                if neon_err:
-                    _dbos_error = neon_err
-                _resolved_postgres_url = None
-                _postgres_source = "none"
+                neon_url, neon_node, neon_err = _resolve_neon_api_url()
+                if neon_url:
+                    _resolved_postgres_url = neon_url
+                    _postgres_source = "neon_api_pool"
+                    _postgres_node_id = neon_node
+                else:
+                    pg_fallback = _get_setting("EXOFACTORY_PG_FALLBACK_URL")
+                    if pg_fallback:
+                        _resolved_postgres_url = _derive_unpooled_pg_url(pg_fallback)
+                        _postgres_source = "pg_fallback"
+                        _postgres_node_id = "pg-alibaba-01"
+                    else:
+                        errs = [e for e in (coord_err, neon_err) if e]
+                        if errs:
+                            _dbos_error = " | ".join(errs)
+                        _resolved_postgres_url = None
+                        _postgres_source = "none"
+                        _postgres_node_id = None
 
         if _resolved_postgres_url:
             try:
@@ -866,6 +1017,131 @@ else:
         return _persist_sqlite_event({**record, "durable_via_dbos": False})
 
 
+def migrate_sqlite_to_postgres(pg_url: str | None = None) -> dict[str, Any]:
+    target_url = pg_url or _resolve_postgres_url()
+    if not target_url or not HAS_PSYCOPG:
+        return {"ok": False, "migrated": False, "reason": "postgres_unavailable"}
+    if not SQLITE_DB_PATH.is_file():
+        return {"ok": True, "migrated": False, "reason": "sqlite_not_present", "events": 0, "questions": 0, "preferences": 0}
+
+    _init_postgres_schema(target_url)
+    migrated_events = 0
+    migrated_questions = 0
+    migrated_prefs = 0
+    with _connect_sqlite(read_only=True) as sconn:
+        ev_rows = [dict(r) for r in sconn.execute("SELECT * FROM session_events ORDER BY id ASC").fetchall()]
+        q_rows = [dict(r) for r in sconn.execute("SELECT * FROM resolved_questions ORDER BY resolved_at ASC").fetchall()]
+        p_rows = [dict(r) for r in sconn.execute("SELECT * FROM user_preferences ORDER BY updated_at ASC").fetchall()]
+
+    with psycopg.connect(target_url, connect_timeout=10) as pconn:
+        with pconn.cursor() as cur:
+            for r in ev_rows:
+                fc_raw = r.get("files_changed")
+                try:
+                    fc_json = json.dumps(json.loads(fc_raw) if isinstance(fc_raw, str) else (fc_raw or []))
+                except Exception:
+                    fc_json = "[]"
+                md_raw = r.get("metadata")
+                try:
+                    md_json = json.dumps(json.loads(md_raw) if isinstance(md_raw, str) else (md_raw or {}))
+                except Exception:
+                    md_json = "{}"
+                cur.execute(
+                    """
+                    INSERT INTO session_events (
+                        event_id, workflow_id, repo_id, branch, visibility, author_email, github_login,
+                        session_id, action_type, title, summary, files_changed, files_text,
+                        status, metadata, metadata_search_text, durable_via_dbos, created_at
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s::timestamptz
+                    )
+                    ON CONFLICT (event_id) DO NOTHING
+                    """,
+                    (
+                        r.get("event_id"),
+                        r.get("workflow_id"),
+                        r.get("repo_id") or DEFAULT_REPO_ID,
+                        r.get("branch") or "main",
+                        r.get("visibility") or "shared",
+                        r.get("author_email") or "operator@exosystems.net",
+                        r.get("github_login") or "",
+                        r.get("session_id") or "",
+                        r.get("action_type") or "turn",
+                        r.get("title") or "",
+                        r.get("summary") or "",
+                        fc_json,
+                        r.get("files_text") or "",
+                        r.get("status") or "ok",
+                        md_json,
+                        r.get("metadata_search_text") or "",
+                        bool(r.get("durable_via_dbos")),
+                        r.get("created_at") or _iso_now(),
+                    ),
+                )
+                migrated_events += cur.rowcount or 0
+            cur.execute(
+                "SELECT setval(pg_get_serial_sequence('session_events', 'id'), COALESCE((SELECT MAX(id) FROM session_events), 1), true)"
+            )
+
+            for q in q_rows:
+                cur.execute(
+                    """
+                    INSERT INTO resolved_questions (
+                        question_key, parent_event_id, question_text, resolution_decision_id,
+                        answer_text, resolved_by_login, resolved_by_email, doc_path,
+                        repo_id, branch, visibility, resolved_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz)
+                    ON CONFLICT (question_key) DO NOTHING
+                    """,
+                    (
+                        q.get("question_key"),
+                        q.get("parent_event_id"),
+                        q.get("question_text"),
+                        q.get("resolution_decision_id") or "",
+                        q.get("answer_text") or "",
+                        q.get("resolved_by_login") or "",
+                        q.get("resolved_by_email") or "",
+                        q.get("doc_path") or "",
+                        q.get("repo_id") or DEFAULT_REPO_ID,
+                        q.get("branch") or "main",
+                        q.get("visibility") or "shared",
+                        q.get("resolved_at") or _iso_now(),
+                    ),
+                )
+                migrated_questions += cur.rowcount or 0
+
+            for p in p_rows:
+                pv_raw = p.get("pref_value")
+                try:
+                    pv_json = json.dumps(json.loads(pv_raw) if isinstance(pv_raw, str) else (pv_raw or {}))
+                except Exception:
+                    pv_json = "{}"
+                cur.execute(
+                    """
+                    INSERT INTO user_preferences (user_key, pref_key, pref_value, updated_at)
+                    VALUES (%s, %s, %s::jsonb, %s::timestamptz)
+                    ON CONFLICT (user_key, pref_key) DO NOTHING
+                    """,
+                    (
+                        p.get("user_key"),
+                        p.get("pref_key"),
+                        pv_json,
+                        p.get("updated_at") or _iso_now(),
+                    ),
+                )
+                migrated_prefs += cur.rowcount or 0
+        pconn.commit()
+    return {
+        "ok": True,
+        "migrated": True,
+        "sourceSqlite": str(SQLITE_DB_PATH),
+        "sqliteEvents": len(ev_rows),
+        "insertedEvents": migrated_events,
+        "insertedQuestions": migrated_questions,
+        "insertedPreferences": migrated_prefs,
+    }
+
+
 def ensure_initialized() -> dict[str, Any]:
     global _schema_ready, _dbos_launched, _dbos_mode, _dbos_error
     with _init_lock:
@@ -877,6 +1153,10 @@ def ensure_initialized() -> dict[str, Any]:
                     _init_postgres_schema(pg_url)
                     _dbos_mode = "postgres"
                     _dbos_error = None
+                    try:
+                        migrate_sqlite_to_postgres(pg_url)
+                    except Exception as mig_exc:
+                        logger.warning("SQLite->Postgres boot reconciliation skipped: %s", mig_exc)
                 except Exception as exc:
                     _dbos_mode = "sqlite"
                     _dbos_error = f"Postgres unreachable ({exc}); using durable SQLite"
@@ -912,6 +1192,7 @@ def ensure_initialized() -> dict[str, Any]:
         "connectionSource": _postgres_source if _dbos_mode == "postgres" else "sqlite",
         "postgresHost": _postgres_host if _dbos_mode == "postgres" else None,
         "postgresDatabase": _postgres_database if _dbos_mode == "postgres" else None,
+        "postgresNodeId": _postgres_node_id if _dbos_mode == "postgres" else None,
         "sqlitePath": str(SQLITE_DB_PATH),
         "error": _dbos_error,
     }
@@ -2080,13 +2361,22 @@ def _load_opencode_free_whitelist() -> list[str]:
             continue
         try:
             data = json.loads(cfg.read_text(encoding="utf-8"))
-            whitelist = data.get("provider", {}).get("opencode", {}).get("whitelist", [])
-            if isinstance(whitelist, list) and whitelist:
-                return [
-                    item if str(item).startswith("opencode/") else f"opencode/{item}"
-                    for item in whitelist
-                    if str(item).strip()
-                ]
+            out: list[str] = []
+            providers = data.get("provider", {}) or {}
+            enabled = data.get("enabled_providers") or list(providers.keys())
+            for prov_name in enabled:
+                prov_cfg = providers.get(prov_name) or {}
+                whitelist = prov_cfg.get("whitelist") or list((prov_cfg.get("models") or {}).keys())
+                if isinstance(whitelist, list):
+                    for item in whitelist:
+                        raw = str(item).strip()
+                        if not raw:
+                            continue
+                        full = raw if raw.startswith(f"{prov_name}/") else f"{prov_name}/{raw}"
+                        if full not in out:
+                            out.append(full)
+            if out:
+                return out
         except Exception:
             continue
     return ["opencode/hy4-flash-free"]
@@ -2096,12 +2386,15 @@ def _resolve_tier_model(tier: str, explicit_model: str | None = None) -> tuple[s
     allowed = _load_opencode_free_whitelist()
     if explicit_model and explicit_model.strip():
         chosen = explicit_model.strip()
-        if not chosen.startswith("opencode/"):
+        if "/" not in chosen:
             chosen = f"opencode/{chosen}"
-        if chosen not in allowed:
-            raise ValueError(
-                f"Rejected '{chosen}': only live-verified free OpenCode models are permitted ({', '.join(allowed)})"
-            )
+        if allowed and chosen not in allowed:
+            # Permit any explicitly enabled provider prefix configured in opencode.jsonc
+            prov = chosen.split("/", 1)[0]
+            if not any(m.startswith(f"{prov}/") for m in allowed):
+                raise ValueError(
+                    f"Rejected '{chosen}': only configured provider models are permitted ({', '.join(allowed)})"
+                )
         return chosen, allowed
 
     tier_norm = (tier or "L").strip().upper()
@@ -2330,6 +2623,8 @@ def _cli_main(argv: list[str]) -> int:
     p_app_meta = sub.add_parser("append-metadata")
     p_app_meta.add_argument("--json-stdin", action="store_true")
 
+    sub.add_parser("migrate-to-pg")
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "status":
@@ -2483,6 +2778,8 @@ def _cli_main(argv: list[str]) -> int:
         elif args.cmd == "append-metadata":
             am = json.loads(sys.stdin.read() or "{}") if args.json_stdin else {}
             out = append_event_metadata(am.get("eventId") or "", am.get("metadata") or {})
+        elif args.cmd == "migrate-to-pg":
+            out = migrate_sqlite_to_postgres()
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 

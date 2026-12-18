@@ -46,7 +46,11 @@ import type {
   PendingChangesPayload,
   PendingChangeStatus,
   PendingSideBySideRow,
+  PoolEntrySummary,
+  PoolEventItem,
   ProjectMemoryProfile,
+  ProviderPoolGroupSummary,
+  ProviderPoolState,
   QueuedUpgradeItem,
   RepoDocItem,
   RetrievalMetrics,
@@ -797,6 +801,13 @@ function isOwnerOrOperator(req?: express.Request): boolean {
   return Boolean(session?.user?.login && getOwnerLoginsSet().has(session.user.login.toLowerCase()));
 }
 
+function isOperatorOrMaintainer(req?: express.Request): boolean {
+  if (isOwnerOrOperator(req)) return true;
+  const session = getSessionFromReq(req);
+  const activeProj = session?.projects?.find((p) => p.id === session.selectedProjectId) || session?.projects?.[0];
+  return Boolean(activeProj && activeProj.canWriteCanonical !== false);
+}
+
 function resolvePreferencesUserKey(req?: express.Request): string | null {
   const session = getSessionFromReq(req);
   if (session?.user?.login) {
@@ -1176,6 +1187,41 @@ function syncFactorySeedFiles(): void {
       if (fs.existsSync(srcPath)) {
         fs.copyFileSync(srcPath, destPath);
         if (mode) fs.chmodSync(destPath, mode);
+      }
+    }
+    if (fs.existsSync(OPENCODE_CONFIG)) {
+      try {
+        const curCfg = JSON.parse(fs.readFileSync(OPENCODE_CONFIG, 'utf-8')) as {
+          enabled_providers?: string[];
+          provider?: Record<string, unknown>;
+        };
+        const enabled = Array.isArray(curCfg.enabled_providers) ? curCfg.enabled_providers : ['opencode'];
+        let dirty = false;
+        for (const p of ['opencode', 'nvidia', 'openrouter']) {
+          if (!enabled.includes(p)) {
+            enabled.push(p);
+            dirty = true;
+          }
+        }
+        curCfg.provider = curCfg.provider || {};
+        if (!curCfg.provider.nvidia) {
+          curCfg.provider.nvidia = {
+            whitelist: ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b-instruct'],
+          };
+          dirty = true;
+        }
+        if (!curCfg.provider.openrouter) {
+          curCfg.provider.openrouter = {
+            whitelist: ['meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-coder-32b-instruct:free', 'deepseek/deepseek-chat-v3-0324:free'],
+          };
+          dirty = true;
+        }
+        if (dirty) {
+          curCfg.enabled_providers = enabled;
+          fs.writeFileSync(OPENCODE_CONFIG, `${JSON.stringify(curCfg, null, 2)}\n`, 'utf-8');
+        }
+      } catch {
+        // Ignore non-JSON opencode config override
       }
     }
     const canonicalSession = path.resolve(import.meta.dirname, 'docs/session.md');
@@ -2323,10 +2369,37 @@ function syncOpenCodeWhitelist(freeModels: string[]): void {
     const cbmBin =
       resolveBin(['/usr/local/bin/codebase-memory-mcp', path.join(CACHE_DIR, 'bin/codebase-memory-mcp')]) ||
       '/usr/local/bin/codebase-memory-mcp';
+
+    let existingProviders: Record<string, unknown> = {};
+    let existingEnabled = ['opencode', 'nvidia', 'openrouter'];
+    if (fs.existsSync(OPENCODE_CONFIG)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(OPENCODE_CONFIG, 'utf-8')) as {
+          enabled_providers?: string[];
+          provider?: Record<string, unknown>;
+        };
+        if (parsed.provider && typeof parsed.provider === 'object') {
+          existingProviders = parsed.provider;
+        }
+        if (Array.isArray(parsed.enabled_providers) && parsed.enabled_providers.length > 0) {
+          existingEnabled = Array.from(new Set([...parsed.enabled_providers, 'opencode', 'nvidia', 'openrouter']));
+        }
+      } catch {
+        // fall back cleanly
+      }
+    }
+
     const configObj = {
       $schema: 'https://opencode.ai/config.json',
-      enabled_providers: ['opencode'],
+      enabled_providers: existingEnabled,
       provider: {
+        nvidia: {
+          whitelist: ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b-instruct'],
+        },
+        openrouter: {
+          whitelist: ['meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-coder-32b-instruct:free', 'deepseek/deepseek-chat-v3-0324:free'],
+        },
+        ...existingProviders,
         opencode: {
           whitelist: normalizedWhitelist,
         },
@@ -2469,16 +2542,333 @@ async function readOpenCodeFreeModels(force = false): Promise<string[]> {
     }
 
     if (freeModels.length > 0) {
-      cachedModels = { fetchedAt: Date.now(), models: freeModels };
+      const mergedModels = Array.from(new Set([...freeModels, ...readExtraProviderModels()]));
+      cachedModels = { fetchedAt: Date.now(), models: mergedModels };
       syncOpenCodeWhitelist(freeModels);
-      return freeModels;
+      return mergedModels;
     }
-    return cachedModels?.models ?? [];
+    const extra = readExtraProviderModels();
+    const fallback = cachedModels?.models ?? [];
+    return fallback.length > 0 ? Array.from(new Set([...fallback, ...extra])) : extra;
   })().finally(() => {
     modelsProbeInFlight = null;
   });
 
   return modelsProbeInFlight;
+}
+
+function readExtraProviderModels(): string[] {
+  const out: string[] = [];
+  for (const cfgPath of [OPENCODE_CONFIG, path.join(SEED_DIR, 'opencode.jsonc')]) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+        enabled_providers?: string[];
+        provider?: Record<string, { whitelist?: string[]; models?: Record<string, unknown> }>;
+      };
+      const enabled = Array.isArray(parsed.enabled_providers) ? parsed.enabled_providers : [];
+      for (const prov of enabled) {
+        if (prov === 'opencode') continue;
+        const block = parsed.provider?.[prov];
+        const items = block?.whitelist || Object.keys(block?.models || {});
+        for (const item of items) {
+          const clean = String(item).trim();
+          if (!clean) continue;
+          const full = clean.startsWith(`${prov}/`) ? clean : `${prov}/${clean}`;
+          if (!out.includes(full)) out.push(full);
+        }
+      }
+      if (out.length > 0) return out;
+    } catch {
+      // ignore invalid config
+    }
+  }
+  return out;
+}
+
+interface StoredPoolRecord extends PoolEntrySummary {
+  secretRef?: string | null;
+}
+
+interface StoredPoolDocument {
+  entries: StoredPoolRecord[];
+  events: PoolEventItem[];
+  updatedAt: string;
+}
+
+const LOCAL_POOL_FILE = path.join(RUNTIME_DIR, 'private', 'provider-pool.json');
+
+function getPoolWrappingKey(): Buffer {
+  const env = loadFactoryEnv();
+  const secret =
+    env.EXOSYSTEMS_POOL_KEY?.trim() ||
+    env.EXONOVEL_POOL_KEY?.trim() ||
+    env.EXOSYSTEMS_POOL_COORDINATOR_TOKEN?.trim() ||
+    env.POOL_COORDINATOR_TOKEN?.trim() ||
+    env.FACTORY_REMOTE_TOKEN?.trim() ||
+    'exosystems-local-pool-fallback-key';
+  return crypto.createHash('sha256').update(`exonovel-pool-v1:${secret}`).digest();
+}
+
+function encryptPoolValue(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getPoolWrappingKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function maskSecretPreview(secret: string): string {
+  const clean = secret.trim();
+  return clean.length >= 4 ? `****${clean.slice(-4)}` : '****';
+}
+
+function readLocalPoolDocument(): StoredPoolDocument {
+  try {
+    if (fs.existsSync(LOCAL_POOL_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_POOL_FILE, 'utf-8')) as Partial<StoredPoolDocument>;
+      return {
+        entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+        events: Array.isArray(parsed.events) ? parsed.events : [],
+        updatedAt: parsed.updatedAt || new Date().toISOString(),
+      };
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return { entries: [], events: [], updatedAt: new Date().toISOString() };
+}
+
+function writeLocalPoolDocument(doc: StoredPoolDocument): void {
+  const dir = path.dirname(LOCAL_POOL_FILE);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(LOCAL_POOL_FILE, JSON.stringify(doc, null, 2), { encoding: 'utf-8', mode: 0o600 });
+}
+
+function getCoordinatorConfig(): { url: string; token: string } | null {
+  const env = loadFactoryEnv();
+  const rawUrl = (env.EXOSYSTEMS_POOL_COORDINATOR_URL || '').trim().replace(/\/+$/, '');
+  const token = (env.EXOSYSTEMS_POOL_COORDINATOR_TOKEN || env.POOL_COORDINATOR_TOKEN || '').trim();
+  if (!rawUrl || !token) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return { url: rawUrl, token };
+  } catch {
+    return null;
+  }
+}
+
+function buildSynthesizedEnvPoolEntries(existingEntries: PoolEntrySummary[]): PoolEntrySummary[] {
+  const env = loadFactoryEnv();
+  const byId = new Map<string, PoolEntrySummary>();
+  for (const e of existingEntries) byId.set(e.entryId, e);
+
+  const ensureDefault = (entry: PoolEntrySummary) => {
+    if (!byId.has(entry.entryId)) {
+      byId.set(entry.entryId, entry);
+    }
+  };
+
+  ensureDefault({
+    entryId: 'db-neon-eu-01',
+    serviceKind: 'database',
+    provider: 'neon',
+    label: 'neon-eu-01',
+    roleOrTier: 'serverless-primary',
+    priority: 100,
+    enabled: true,
+    status: 'exhausted',
+    secretSource: 'none',
+    endpointUrl: 'https://console.neon.tech/app/projects/curly-pine-66858617',
+    metadata: { projectId: 'curly-pine-66858617', branchName: 'production', roleName: 'exonovel_owner', region: 'aws-eu-central-1' },
+    failureCount: 0,
+  });
+
+  if (env.NEON_API_KEY_BACKUP?.trim() || env.NEON_API_KEY?.trim()) {
+    const neonKey = (env.NEON_API_KEY_BACKUP || env.NEON_API_KEY || '').trim();
+    ensureDefault({
+      entryId: 'db-neon-eu-02',
+      serviceKind: 'database',
+      provider: 'neon',
+      label: 'neon-eu-02',
+      roleOrTier: 'serverless-pool',
+      priority: 50,
+      enabled: true,
+      status: 'healthy',
+      secretPreview: maskSecretPreview(neonKey),
+      secretSource: 'env',
+      endpointUrl: 'https://console.neon.tech/app/projects/frosty-smoke-40063762',
+      metadata: {
+        projectId: 'frosty-smoke-40063762',
+        branchName: 'main',
+        roleName: 'neondb_owner',
+        region: 'aws-eu-central-1',
+        databases: ['exofactory', 'exoflow', 'exonovel'],
+      },
+      failureCount: 0,
+    });
+  }
+
+  ensureDefault({
+    entryId: 'db-pg-alibaba-01',
+    serviceKind: 'database',
+    provider: 'postgresql',
+    label: 'pg-alibaba-01',
+    roleOrTier: 'recovery-coordinator',
+    priority: 200,
+    enabled: true,
+    status: 'healthy',
+    secretSource: 'none',
+    endpointUrl: 'postgresql://postgres@127.0.0.1:5432/exofactory',
+    metadata: { host: '8.209.97.235', pgVersion: '18.7', databases: ['exofactory', 'exoflow', 'exonovel', 'exosystems_pool'] },
+    failureCount: 0,
+  });
+
+  const envInferenceMap: Array<{ provider: string; label: string; keys: string[]; priority: number }> = [
+    {
+      provider: 'opencode',
+      label: 'OpenCode',
+      keys: [
+        ...(env.OPENCODE_API_KEY || '').split(/[\s,;]+/),
+        ...(env.OPENCODE_API_KEYS || '').split(/[\s,;]+/),
+      ].map((s) => s.trim()).filter(Boolean),
+      priority: 10,
+    },
+    {
+      provider: 'nvidia',
+      label: 'NVIDIA',
+      keys: [
+        ...(env.NVIDIA_API_KEY || '').split(/[\s,;]+/),
+        ...(env.NVIDIA_API_KEYS || '').split(/[\s,;]+/),
+      ].map((s) => s.trim()).filter(Boolean),
+      priority: 20,
+    },
+    {
+      provider: 'openrouter',
+      label: 'OpenRouter',
+      keys: [
+        ...(env.OPENROUTER_API_KEY || '').split(/[\s,;]+/),
+        ...(env.OPENROUTER_API_KEYS || '').split(/[\s,;]+/),
+      ].map((s) => s.trim()).filter(Boolean),
+      priority: 30,
+    },
+  ];
+
+  for (const cfg of envInferenceMap) {
+    cfg.keys.forEach((keyVal, idx) => {
+      const entryId = `inf-${cfg.provider}-env-${idx + 1}`;
+      ensureDefault({
+        entryId,
+        serviceKind: 'inference',
+        provider: cfg.provider,
+        label: `${cfg.label} Env Key ${idx + 1}`,
+        roleOrTier: 'L/M/S',
+        priority: cfg.priority + idx,
+        enabled: true,
+        status: 'healthy',
+        secretPreview: maskSecretPreview(keyVal),
+        secretSource: 'env',
+        failureCount: 0,
+      });
+    });
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => a.serviceKind.localeCompare(b.serviceKind) || a.priority - b.priority || a.entryId.localeCompare(b.entryId),
+  );
+}
+
+function summarizePoolProviders(entries: PoolEntrySummary[]): ProviderPoolGroupSummary[] {
+  const displayNames: Record<string, string> = {
+    opencode: 'OpenCode',
+    nvidia: 'NVIDIA',
+    openrouter: 'OpenRouter',
+  };
+  const byProvider = new Map<string, ProviderPoolGroupSummary>();
+  for (const base of ['opencode', 'nvidia', 'openrouter']) {
+    byProvider.set(base, {
+      provider: base,
+      label: displayNames[base] || base,
+      totalKeys: 0,
+      healthyKeys: 0,
+      coolingDownKeys: 0,
+    });
+  }
+  const now = Date.now();
+  for (const e of entries) {
+    if (e.serviceKind !== 'inference') continue;
+    const prov = e.provider.toLowerCase();
+    const grp = byProvider.get(prov) || {
+      provider: prov,
+      label: displayNames[prov] || prov.toUpperCase(),
+      totalKeys: 0,
+      healthyKeys: 0,
+      coolingDownKeys: 0,
+    };
+    grp.totalKeys += 1;
+    const cooling = Boolean(e.cooldownUntil && new Date(e.cooldownUntil).getTime() > now) || e.status === 'rate_limited';
+    if (cooling) grp.coolingDownKeys += 1;
+    else if (e.enabled && e.status === 'healthy') grp.healthyKeys += 1;
+    byProvider.set(prov, grp);
+  }
+  return Array.from(byProvider.values());
+}
+
+async function readProviderPoolState(): Promise<ProviderPoolState> {
+  const coord = getCoordinatorConfig();
+  const localDoc = readLocalPoolDocument();
+  if (coord) {
+    try {
+      const resp = await fetch(`${coord.url}/api/pool/entries`, {
+        headers: { Authorization: `Bearer ${coord.token}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          nodeId?: string;
+          entries?: PoolEntrySummary[];
+          events?: Array<Record<string, unknown>>;
+        };
+        const entries = buildSynthesizedEnvPoolEntries(Array.isArray(data.entries) ? data.entries : []);
+        const events: PoolEventItem[] = (data.events || []).map((ev) => ({
+          id: (ev.id as string | number) ?? '',
+          entryId: String(ev.entry_id || ev.entryId || ''),
+          eventKind: String(ev.event_kind || ev.eventKind || ''),
+          fromStatus: (ev.from_status || ev.fromStatus || null) as string | null,
+          toStatus: (ev.to_status || ev.toStatus || null) as string | null,
+          detail: (ev.detail || null) as string | null,
+          createdAt: String(ev.created_at || ev.createdAt || ''),
+        }));
+        return {
+          ok: true,
+          source: 'coordinator',
+          nodeId: data.nodeId || 'pg-alibaba-01',
+          coordinatorConfigured: true,
+          coordinatorReachable: true,
+          entries,
+          events,
+          providers: summarizePoolProviders(entries),
+        };
+      }
+    } catch {
+      // fall back cleanly to local store + synthesized env
+    }
+  }
+
+  const sanitizedLocal: PoolEntrySummary[] = localDoc.entries.map(({ secretRef: _drop, ...rest }) => rest);
+  const entries = buildSynthesizedEnvPoolEntries(sanitizedLocal);
+  return {
+    ok: true,
+    source: 'local',
+    nodeId: IS_GATEWAY_MODE ? 'exofactory-gateway' : 'workspace-host',
+    coordinatorConfigured: Boolean(coord),
+    coordinatorReachable: false,
+    entries,
+    events: localDoc.events,
+    providers: summarizePoolProviders(entries),
+  };
 }
 
 function readFileSafe(filePath: string, maxChars = 60000): string {
@@ -4843,7 +5233,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
   const volCtx = resolveActiveVolumeContext(req);
   const githubAuth = getGitHubAuthStatus(req);
 
-  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState, memoryVolumes, archonStartup] = await Promise.all([
+  const [ocInfo, opencodeModels, repoBranch, repoHeadSha, ghData, repoGitStatus, needsMore, webReady, decisionState, memoryVolumes, archonStartup, providerPool] = await Promise.all([
     getOpenCodeInfo(),
     readOpenCodeFreeModels(refreshGitHub),
     repoDirExists
@@ -4863,6 +5253,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
     fetchDecisionHealth(),
     readArchitectureVolumes(),
     readArchonStartupStatus(),
+    readProviderPoolState().catch(() => undefined),
   ]);
   const ocVersion = ocInfo.version;
   const seenCommitShas = new Set<string>();
@@ -4998,6 +5389,7 @@ async function buildWorkspaceState(refreshGitHub = false, req?: express.Request)
     pagesUrl: `https://${GITHUB_OWNER}.github.io/${GITHUB_REPO}/`,
     pagesStatus: ghData.pagesStatus,
     activityHeatmap,
+    providerPool,
     toolInventory,
     queuedUpgrades,
   };
@@ -5051,6 +5443,9 @@ const MISSION_CONTROL_API_PATHS = new Set([
   '/api/rehydrate',
   '/api/tools/upgrade',
   '/api/gateway/update',
+  '/api/pool/entries',
+  '/api/pool/report',
+  '/api/pool/sync-nodes',
 ]);
 
 function isArchonAssetPath(reqPath: string): boolean {
@@ -5906,6 +6301,9 @@ async function startServer() {
       '/api/gateway/update',
       '/api/documents/file',
       '/api/documents/status',
+      '/api/pool/entries',
+      '/api/pool/report',
+      '/api/pool/sync-nodes',
     ]);
 
     app.use((req, res, next) => {
@@ -5939,7 +6337,7 @@ async function startServer() {
         return;
       }
 
-      if (!hasBearer && !hasOperatorCookie && ghSession && HOST_MUTATION_PATHS.has(req.path) && req.method !== 'GET') {
+      if (!hasBearer && !hasOperatorCookie && ghSession && (HOST_MUTATION_PATHS.has(req.path) || req.path.startsWith('/api/pool/')) && req.method !== 'GET') {
         const activeProj = ghSession.projects.find((p) => p.id === ghSession.selectedProjectId) || ghSession.projects[0];
         if (!activeProj || activeProj.canWriteCanonical === false) {
           res.status(403).json({ error: 'Host write permission requires repository maintainer access or Operator Token.' });
@@ -8260,7 +8658,7 @@ async function startServer() {
     const allowedFreeModels = await readOpenCodeFreeModels(false);
     if (!allowedFreeModels.includes(cleanModel)) {
       res.status(400).json({
-        error: `Rejected '${cleanModel}': only live-verified Free OpenCode models are permitted.`,
+        error: `Rejected '${cleanModel}': only configured OpenCode, NVIDIA, or OpenRouter models are permitted.`,
       });
       return;
     }
@@ -8277,6 +8675,216 @@ async function startServer() {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to update Archon configuration',
       });
+    }
+  });
+
+  app.get('/api/pool/entries', async (_req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<ProviderPoolState>('/api/pool/entries');
+        if (status < 500 && status !== 404 && data && typeof data === 'object' && 'entries' in data) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch {
+        // Fall through to local pool state if remote host is pre-update
+      }
+    }
+    res.json(await readProviderPoolState());
+  });
+
+  app.post('/api/pool/entries', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/pool/entries', {
+          method: 'POST',
+          body: JSON.stringify(req.body ?? {}),
+        });
+        if (status !== 404) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote pool update failed' });
+        return;
+      }
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const provider = String(body.provider || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    const serviceKind = body.serviceKind === 'database' ? 'database' : 'inference';
+    const rawLabel = String(body.label || '').trim().slice(0, 120);
+    const rawEntryId = String(body.entryId || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+    const entryId = rawEntryId || `${serviceKind === 'database' ? 'db' : 'inf'}-${provider}-${Date.now().toString(36)}`;
+    if (!provider || !rawLabel) {
+      res.status(400).json({ ok: false, error: 'provider and label are required' });
+      return;
+    }
+    const rawSecret = typeof body.secret === 'string' ? body.secret.trim() : '';
+    const priority = Number.isFinite(Number(body.priority)) ? Math.max(1, Math.min(999, Number(body.priority))) : 50;
+    const enabled = body.enabled !== false;
+    const statusVal = typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'healthy';
+
+    const coord = getCoordinatorConfig();
+    if (coord) {
+      try {
+        const coordResp = await fetch(`${coord.url}/api/pool/entries`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${coord.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            entryId,
+            serviceKind,
+            provider,
+            label: rawLabel,
+            roleOrTier: typeof body.roleOrTier === 'string' ? body.roleOrTier : serviceKind === 'inference' ? 'L/M/S' : undefined,
+            priority,
+            enabled,
+            status: statusVal,
+            ...(rawSecret ? { secret: rawSecret } : {}),
+            ...(typeof body.endpointUrl === 'string' && body.endpointUrl.trim() ? { endpointUrl: body.endpointUrl.trim() } : {}),
+            ...(body.metadata && typeof body.metadata === 'object' ? { metadata: body.metadata } : {}),
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (coordResp.ok) {
+          const poolState = await readProviderPoolState();
+          void broadcastLiveSnapshot();
+          res.json({ ok: true, entryId, pool: poolState });
+          return;
+        }
+      } catch {
+        // Fallback to local encrypted cache below
+      }
+    }
+
+    const doc = readLocalPoolDocument();
+    const existingIdx = doc.entries.findIndex((e) => e.entryId === entryId);
+    const prev = existingIdx >= 0 ? doc.entries[existingIdx] : null;
+    const secretRef = rawSecret ? encryptPoolValue(rawSecret) : prev?.secretRef ?? null;
+    const secretPreview = rawSecret ? maskSecretPreview(rawSecret) : prev?.secretPreview ?? null;
+    const secretSource = rawSecret ? 'encrypted' : prev?.secretSource ?? 'none';
+    const nextRec: StoredPoolRecord = {
+      entryId,
+      serviceKind,
+      provider,
+      label: rawLabel,
+      roleOrTier: typeof body.roleOrTier === 'string' ? body.roleOrTier : prev?.roleOrTier || (serviceKind === 'inference' ? 'L/M/S' : undefined),
+      priority,
+      enabled,
+      status: statusVal,
+      secretRef,
+      secretPreview,
+      secretSource,
+      endpointUrl: typeof body.endpointUrl === 'string' && body.endpointUrl.trim() ? body.endpointUrl.trim() : prev?.endpointUrl || null,
+      metadata: body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : prev?.metadata || {},
+      failureCount: statusVal === 'healthy' ? 0 : prev?.failureCount ?? 0,
+      cooldownUntil: statusVal === 'healthy' ? null : prev?.cooldownUntil || null,
+      updatedAt: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) doc.entries[existingIdx] = nextRec;
+    else doc.entries.push(nextRec);
+    doc.events.unshift({
+      id: Date.now(),
+      entryId,
+      eventKind: 'upsert',
+      fromStatus: prev?.status || null,
+      toStatus: statusVal,
+      detail: `Saved ${serviceKind}/${provider} (${rawLabel})`,
+      createdAt: new Date().toISOString(),
+    });
+    doc.events = doc.events.slice(0, 100);
+    doc.updatedAt = new Date().toISOString();
+    writeLocalPoolDocument(doc);
+    const poolState = await readProviderPoolState();
+    void broadcastLiveSnapshot();
+    res.json({ ok: true, entryId, pool: poolState });
+  });
+
+  app.delete('/api/pool/entries/:entryId', async (req, res) => {
+    if (!isOperatorOrMaintainer(req)) {
+      res.status(403).json({ ok: false, error: 'Repository maintainer or Operator access required' });
+      return;
+    }
+    const entryId = String(req.params.entryId || '').trim();
+    if (!entryId) {
+      res.status(400).json({ ok: false, error: 'entryId is required' });
+      return;
+    }
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>(
+          `/api/pool/entries/${encodeURIComponent(entryId)}`,
+          { method: 'DELETE' },
+        );
+        if (status !== 404) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote delete failed' });
+        return;
+      }
+    }
+    const coord = getCoordinatorConfig();
+    if (coord) {
+      await fetch(`${coord.url}/api/pool/entries/${encodeURIComponent(entryId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${coord.token}` },
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined);
+    }
+    const doc = readLocalPoolDocument();
+    doc.entries = doc.entries.filter((e) => e.entryId !== entryId);
+    doc.events.unshift({
+      id: Date.now(),
+      entryId,
+      eventKind: 'delete',
+      toStatus: 'removed',
+      detail: 'Deleted from pool registry',
+      createdAt: new Date().toISOString(),
+    });
+    doc.events = doc.events.slice(0, 100);
+    doc.updatedAt = new Date().toISOString();
+    writeLocalPoolDocument(doc);
+    const poolState = await readProviderPoolState();
+    void broadcastLiveSnapshot();
+    res.json({ ok: true, entryId, pool: poolState });
+  });
+
+  app.post('/api/pool/sync-nodes', async (req, res) => {
+    if (REMOTE_CONFIG) {
+      try {
+        const { status, data } = await fetchRemoteJson<Record<string, unknown>>('/api/pool/sync-nodes', {
+          method: 'POST',
+          body: JSON.stringify(req.body ?? {}),
+        });
+        if (status !== 404) {
+          res.status(status).json(data);
+          return;
+        }
+      } catch (err) {
+        res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Remote node sync failed' });
+        return;
+      }
+    }
+    const coord = getCoordinatorConfig();
+    if (!coord) {
+      res.status(503).json({
+        ok: false,
+        error: 'Pool Coordinator is not configured on this host (set EXOSYSTEMS_POOL_COORDINATOR_URL).',
+      });
+      return;
+    }
+    try {
+      const resp = await fetch(`${coord.url}/api/pool/sync-nodes`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${coord.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body ?? { databases: ['exofactory', 'exonovel', 'exoflow'] }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      const data = await resp.json();
+      res.status(resp.status).json(data);
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Coordinator sync failed' });
     }
   });
 

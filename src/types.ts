@@ -614,6 +614,63 @@ export interface UserPreferencesPayload {
   error?: string;
 }
 
+export type PoolServiceKind = 'database' | 'inference';
+
+export interface PoolEntrySummary {
+  entryId: string;
+  serviceKind: PoolServiceKind | string;
+  provider: string;
+  label: string;
+  roleOrTier?: string | null;
+  priority: number;
+  enabled: boolean;
+  status: string;
+  secretPreview?: string | null;
+  secretSource?: 'env' | 'encrypted' | 'none' | string;
+  endpointUrl?: string | null;
+  metadata?: Record<string, unknown>;
+  usageRatio?: number | null;
+  quotaResetAt?: string | null;
+  cooldownUntil?: string | null;
+  nextProbeAt?: string | null;
+  failureCount: number;
+  lastError?: string | null;
+  lastUsedAt?: string | null;
+  lastSuccessAt?: string | null;
+  lastCheckedAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface PoolEventItem {
+  id: number | string;
+  entryId: string;
+  eventKind: string;
+  fromStatus?: string | null;
+  toStatus?: string | null;
+  detail?: string | null;
+  createdAt: string;
+}
+
+export interface ProviderPoolGroupSummary {
+  provider: string;
+  label: string;
+  totalKeys: number;
+  healthyKeys: number;
+  coolingDownKeys: number;
+}
+
+export interface ProviderPoolState {
+  ok: boolean;
+  source: 'coordinator' | 'local' | 'remote' | string;
+  nodeId?: string | null;
+  coordinatorConfigured: boolean;
+  coordinatorReachable: boolean;
+  entries: PoolEntrySummary[];
+  events: PoolEventItem[];
+  providers: ProviderPoolGroupSummary[];
+  error?: string | null;
+}
+
 export interface WorkspaceState {
   updatedAt: string;
   repoDirExists: boolean;
@@ -638,6 +695,7 @@ export interface WorkspaceState {
   activityHeatmap?: DailyActivityCell[];
   toolInventory?: ToolInventorySummary;
   queuedUpgrades?: QueuedUpgradeItem[];
+  providerPool?: ProviderPoolState;
   hostMode?: 'gateway' | 'remote' | 'local' | 'standby';
   remoteHost?: string | null;
   remoteConnected?: boolean;

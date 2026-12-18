@@ -22,7 +22,7 @@ This directory maintains the architectural and product decisions for **Excalidra
 | [005/006](005-factory/006-ui-standards.md) | Universal Persistent Collapsible Header Pattern, DB-Backed Per-User Preferences, Human-Oriented Operational UI Copy, and Vendor-Neutral Codebase Abstraction | Accepted | 2026-12-12 |
 | [005/007](005-factory/007-row-interaction.md) | Row-Level Expandable Drawer Consistency and Persistence | Proposed | 2026-12-12 |
 | [005/008](005-factory/008-tool-upgrade-queue.md) | Interactive Tool Inventory, Multi-Version Sequential Upgrade Queue, and ADR/Context-Aware Approval Workflow | Proposed | 2026-12-14 |
-| [005/009](005-factory/009-multi-provider-key-pool.md) | Multi-Provider Agent Routing and Multi-Key Token Pool with Mid-Stream Rotation | Proposed | 2026-12-14 |
-| [005/010](005-factory/010-unified-pool-db-sync.md) | Unified Pool Registry, Canonical Database Naming, Session History Migration, and Dedicated Pool Coordinator | Proposed | 2026-12-18 |
+| [005/009](005-factory/009-multi-provider-key-pool.md) | Multi-Provider Agent Routing and Multi-Key Token Pool with Mid-Stream Rotation | Accepted | 2026-12-14 (updated 2026-12-18) |
+| [005/010](005-factory/010-unified-pool-db-sync.md) | Unified Pool Registry, Canonical Database Naming, Session History Migration, and Dedicated Pool Coordinator | Amended | 2026-12-18 |
 
 
