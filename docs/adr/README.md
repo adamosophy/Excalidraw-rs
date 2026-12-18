@@ -24,5 +24,7 @@ This directory maintains the architectural and product decisions for **Excalidra
 | [005/008](005-factory/008-tool-upgrade-queue.md) | Interactive Tool Inventory, Multi-Version Sequential Upgrade Queue, and ADR/Context-Aware Approval Workflow | Proposed | 2026-12-14 |
 | [005/009](005-factory/009-multi-provider-key-pool.md) | Multi-Provider Agent Routing and Multi-Key Token Pool with Mid-Stream Rotation | Accepted | 2026-12-14 (updated 2026-12-18) |
 | [005/010](005-factory/010-unified-pool-db-sync.md) | Unified Pool Registry, Canonical Database Naming, Session History Migration, and Dedicated Pool Coordinator | Amended | 2026-12-18 |
+| [005/011](005-factory/011-health-tab-ops-isolation.md) | Dedicated Health Tab, Complete ExoFactory Operations Isolation, Vendor-Neutral UI Branding, and Project-First Overview Layout | Proposed | 2026-12-18 |
+
 
 
