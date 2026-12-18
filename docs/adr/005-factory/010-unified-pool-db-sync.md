@@ -40,8 +40,10 @@ ExoFactory, ExoNovel, and ExoFlow share managed PostgreSQL clusters and multi-pr
    * Remove hardcoded primary project/branch assumptions from `scripts/factory/session_dbos.py`, resolving the active healthy PostgreSQL 18 writer dynamically (`exofactory` database on `neon-eu-02` or the lowest-compute healthy peer).
    * Migrate all existing local SQLite `session_events` and `resolved_questions` idempotently into the PostgreSQL `exofactory` database with sequence reconciliation so total history remains intact.
 4. **Alibaba PostgreSQL 18 Backup Peer & Shared Pool Coordinator (`8.209.97.235`):**
-   * Provision **PostgreSQL 18** (tracking the active Neon major version `18.x`) on `8.209.97.235` (`pg-alibaba-01`) with `exofactory`, `exonovel`, and `exoflow` backup databases participating in loop-free bidirectional pulsed logical sync (`WITH (origin = 'none')` + `dblink`/`NOTIFY`).
-   * Host the centralized shared **Pool Coordinator** on `8.209.97.235` to track Neon compute consumption via metadata-only API checks (without waking idle serverless databases), direct writes/reads to the least-consumed healthy database node, quarantine exhausted peers until `quota_reset_at`, and coordinate mid-stream credential rotation across inference and database pools.
+   * Verified host baseline (`iZgw847pz5hr77jauex8r8Z`, SSH via `ALIBABA_PEM` with line-wrap normalization): **Alibaba Cloud Linux 4.0.8 (OpenAnolis Edition)**, 2 vCPUs, 1.6 GiB RAM (0 B configured swap), 40 GB root volume (34 GB available), `glibc 2.38`, `OpenSSL 3.0.12`, native `docker` (`24.0.9`), and native `nodejs` (`24.22.3`).
+   * Because the OS package repositories only ship PostgreSQL `15.20` (and `libicu 72.1`, whereas external RHEL-9 RPMs target `libicu 67`), deploy **PostgreSQL 18** (`pg-alibaba-01`, pinned to track the active Neon `18.x` cluster version) using an isolated official `postgres:18` container with persistent local volume storage plus compressed swap/`zram` headroom so logical replication, `pg_dump`, and `pg_restore` stay version-locked with zero OS library conflicts.
+   * Provision `exofactory`, `exonovel`, and `exoflow` backup databases on `pg-alibaba-01` participating in loop-free bidirectional pulsed logical sync (`WITH (origin = 'none')` + `dblink`/`NOTIFY`).
+   * Host the centralized shared **Pool Coordinator** (`nodejs` 24 service) on `8.209.97.235` to track Neon compute consumption via metadata-only API checks (without waking idle serverless databases), direct writes/reads to the least-consumed healthy database node, quarantine exhausted peers until `quota_reset_at`, and coordinate mid-stream credential rotation across inference and database pools.
 5. **Implementation-Time Annotations Rule:**
    * Any non-trivial constraints, configuration adjustments, or emergent requirements discovered during execution are appended under an explicit `Implementation Notes` section in this ADR with status reclassified away from plain `proposed`/`accepted` for unambiguous audit traceability.
 
@@ -49,7 +51,7 @@ ExoFactory, ExoNovel, and ExoFlow share managed PostgreSQL clusters and multi-pr
 
 * Good, because ExoFactory, ExoNovel, and ExoFlow share one canonical naming scheme, one unified credential and database registry, and one version-locked PostgreSQL 18 backup and coordination tier on `8.209.97.235`.
 * Good, because moving ExoFactory session history into pooled PostgreSQL 18 eliminates container-local data loss while leaving `exonovel` and `exoflow` databases isolated.
-* Neutral until execution: deploying PostgreSQL 18 and the coordinator onto `8.209.97.235` requires container refresh so the updated `ALIBABA_API_KEY` PEM private key is visible to the runtime.
+* Good, because verifying `8.209.97.235` before installation prevented installing an incompatible PostgreSQL 15 OS package or mismatched RHEL-9 library build.
 
 ## More Information
 
